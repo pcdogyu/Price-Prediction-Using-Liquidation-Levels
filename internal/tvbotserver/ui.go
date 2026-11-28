@@ -3425,6 +3425,7 @@ const tvbotHTML = `<!doctype html>
       { id: "margin", title: "保证金（USDT）", render: (row) => analysisAmountText(row.margin) },
       { id: "position_amount", title: "持仓金额（USDT）", render: (row) => analysisAmountText(row.position_amount) },
       { id: "pnl", title: "已实现盈亏", render: (row) => analysisAmountText(row.fill_pnl) },
+      { id: "pnl_ratio", title: "盈亏比", render: (row) => analysisRecordPnLRatioText(row) },
       { id: "fee", title: "手续费", render: (row) => (row.fee || "-") + (row.fee_ccy ? " " + row.fee_ccy : "") }
     ];
 
@@ -8552,6 +8553,18 @@ const tvbotHTML = `<!doctype html>
       return ratio === null ? "-" : formatPct(ratio);
     }
 
+    function analysisRecordPnLRatioValue(row) {
+      const pnl = Number(row && row.fill_pnl);
+      const margin = Number(row && row.margin);
+      if (!Number.isFinite(pnl) || !Number.isFinite(margin) || margin <= 0) return null;
+      return pnl / margin;
+    }
+
+    function analysisRecordPnLRatioText(row) {
+      const ratio = analysisRecordPnLRatioValue(row);
+      return ratio === null ? "-" : formatPct(ratio);
+    }
+
     function renderAnalysisTradeHead() {
       const head = $("analysis-trade-head");
       const cols = $("analysis-trade-cols");
@@ -8623,7 +8636,11 @@ const tvbotHTML = `<!doctype html>
       const rows = Array.isArray(packet.trades) ? packet.trades : [];
       const amount = (value) => value === null || value === undefined || String(value).trim() === "" ? "-" : analysisAmountText(value);
       rowsEl.innerHTML = rows.map((row) => {
-        if (exchange === "binance") return "<tr>" + recordColumns.map((col) => '<td' + (col.id === "pnl" ? ' class="' + escapeHTML(signedToneClass(row.fill_pnl)) + '"' : '') + '>' + escapeHTML(col.render(row)) + '</td>').join("") + "</tr>";
+        if (exchange === "binance") return "<tr>" + recordColumns.map((col) => {
+          const toneValue = col.id === "pnl" ? row.fill_pnl : col.id === "pnl_ratio" ? analysisRecordPnLRatioValue(row) : null;
+          const tone = toneValue === null ? "" : signedToneClass(toneValue);
+          return '<td' + (tone ? ' class="' + escapeHTML(tone) + '"' : '') + '>' + escapeHTML(col.render(row)) + '</td>';
+        }).join("") + "</tr>";
         const values = [analysisTimeText(row.fill_time), row.inst_id || "-", row.trade_id || "-", row.ord_id || "-", row.side || "-", row.pos_side || "-", amount(row.fill_px), amount(row.fill_sz), amount(row.fill_pnl), amount(row.fee) + (row.fee_ccy ? " " + row.fee_ccy : "")];
         return "<tr>" + values.map((value, index) => '<td' + (index === 8 ? ' class="' + escapeHTML(signedToneClass(row.fill_pnl)) + '"' : '') + '>' + escapeHTML(value) + '</td>').join("") + "</tr>";
       }).join("") || '<tr><td colspan="' + (exchange === "binance" ? recordColumns.length : 10) + '" class="muted">暂无逐笔成交记录</td></tr>';

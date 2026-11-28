@@ -217,7 +217,7 @@ type UIConfig struct {
 	PositionOpenModes map[string]string  `json:"position_open_modes,omitempty"`
 }
 
-var DefaultAnalysisRecordsColumns = []string{"time", "symbol", "side", "entry", "exit", "quantity", "margin", "position_amount", "pnl", "fee"}
+var DefaultAnalysisRecordsColumns = []string{"time", "symbol", "side", "entry", "exit", "quantity", "margin", "position_amount", "pnl", "pnl_ratio", "fee"}
 
 type TableColumnsConfig struct {
 	AnalysisRecords []string `json:"analysis_records"`

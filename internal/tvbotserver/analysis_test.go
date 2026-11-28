@@ -2116,7 +2116,7 @@ func TestAnalysisRecordColumnConfigPreservedByOtherUpdates(t *testing.T) {
 
 func TestAnalysisRecordColumnsRejectInvalidAndPersist(t *testing.T) {
 	srv := &Server{ConfigStore: config.NewStore("", config.Config{})}
-	valid := `{"columns":["fee","time","symbol","side","entry","exit","quantity","margin","position_amount","pnl"]}`
+	valid := `{"columns":["fee","time","symbol","side","entry","exit","quantity","margin","position_amount","pnl","pnl_ratio"]}`
 	response := httptest.NewRecorder()
 	srv.handleAnalysisRecordColumns(response, httptest.NewRequest("PUT", "/tvbot/analysis/record-columns", strings.NewReader(valid)))
 	if response.Code != 200 || srv.ConfigStore.Get().UI.TableColumns.AnalysisRecords[0] != "fee" {

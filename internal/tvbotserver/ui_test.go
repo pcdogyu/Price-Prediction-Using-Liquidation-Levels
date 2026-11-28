@@ -536,7 +536,7 @@ func TestRenderTVBotAnalysisAddsTradeTimeColumns(t *testing.T) {
 
 func TestRenderTVBotAnalysisShowsIndividualFills(t *testing.T) {
 	page := renderTVBotHTML(BuildInfo{CommitHash: "test"}, httptest.NewRequest("GET", "/tvbot", nil))
-	for _, want := range []string{`/tvbot/analysis/records`, `id="analysis-trade-aggregate-toggle" hidden`, `逐笔成交盈亏`, `<th>已实现盈亏</th><th>手续费</th>`, `amount(row.fill_pnl)`, `amount(row.fee)`, `if (section) section.hidden = false;`} {
+	for _, want := range []string{`/tvbot/analysis/records`, `id="analysis-trade-aggregate-toggle" hidden`, `逐笔成交盈亏`, `id: "pnl_ratio", title: "盈亏比"`, `analysisRecordPnLRatioText(row)`, `amount(row.fill_pnl)`, `amount(row.fee)`, `if (section) section.hidden = false;`} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("analysis fill history missing %q", want)
 		}
