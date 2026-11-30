@@ -226,15 +226,24 @@
       const existing = groups.get(key);
       if (!existing) {
         const copy = Object.assign({}, marker, { collapsed_count: 1 });
+        if (marker.phase === 'exit') copy.collapsed_operations = [String(marker.operation || 'close').toLowerCase()];
         groups.set(key, copy);
         result.push(copy);
         continue;
       }
       existing.collapsed_count += 1;
+      if (existing.phase === 'exit') {
+        const operations = Array.isArray(existing.collapsed_operations)
+          ? existing.collapsed_operations
+          : [String(existing.operation || 'close').toLowerCase()];
+        const operation = String(marker.operation || 'close').toLowerCase();
+        if (!operations.includes(operation)) operations.push(operation);
+        existing.collapsed_operations = operations;
+        if (operations.length > 1) existing.operation = 'mixed';
+      }
       existing.selected = existing.selected || marker.selected === true;
       if (['alert', 'alert_signal'].includes(existing.phase)) existing.notional_usd = (Number(existing.notional_usd) || 0) + (Number(marker.notional_usd) || 0);
       if (existing.operation_source !== marker.operation_source) existing.operation_source = 'mixed';
-      if (existing.phase === 'exit' && existing.operation !== marker.operation) existing.operation = 'mixed';
       if (existing.phase === 'signal' && existing.status !== marker.status) existing.status = 'mixed';
       if (['alert', 'alert_signal'].includes(existing.phase) && existing.status !== marker.status) existing.status = 'mixed';
       if (existing.phase === 'entry' && existing.open_position !== marker.open_position) existing.open_position = false;
@@ -282,6 +291,24 @@
     if (marker && marker.phase === 'alert_signal') {
       const kind = { aggressive: '激', steady: '稳', value_area: '区' }[marker.kind] || '信';
       return kind + (marker.operation === 'close' ? '平' : '') + side;
+    }
+    if (marker && marker.actual_order === true && (marker.phase === 'entry' || marker.phase === 'exit')) {
+      const action = String(marker.action || '').toLowerCase();
+      if (action === 'buy' || action === 'sell') {
+        if (marker.phase === 'entry') return action.toUpperCase();
+        const operations = Array.isArray(marker.collapsed_operations)
+          ? marker.collapsed_operations
+          : [String(marker.operation || 'close').toLowerCase()];
+        const reasons = new Set(operations.map(operation => {
+          switch (String(operation || 'close').toLowerCase()) {
+            case 'take_profit': return 'TP';
+            case 'stop_loss': return 'SL';
+            default: return 'CLOSE';
+          }
+        }));
+        const reason = ['TP', 'SL', 'CLOSE'].filter(label => reasons.has(label)).join('/');
+        return reason && reason !== 'CLOSE' ? action.toUpperCase() + ' ' + reason : action.toUpperCase();
+      }
     }
     if (!marker || marker.phase !== 'exit') {
       return marker && marker.phase === 'entry' && marker.actual_order === true ? englishSide : '开' + side;
