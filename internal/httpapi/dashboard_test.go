@@ -308,10 +308,13 @@ func TestBubbleChartHasManualChartHeightControls(t *testing.T) {
 	}
 	for _, marker := range []string{
 		"tvbotAPI",
-		"analysis/trades?' + query + '&page=1&page_size=100",
+		"const pageSize = 100;",
+		"tvbotJSON('analysis/trades?' + query + '&page=1&page_size=' + pageSize)",
 		"analysis/open-positions?' + query",
-		"Array.isArray(packet?.trades) ? packet.trades : []",
-		"Array.isArray(openPacket?.positions) ? openPacket.positions : []",
+		"appendRows(firstPage?.trades, 'closed', 1)",
+		"appendRows(openRows, 'open')",
+		"Promise.allSettled(pages.map",
+		"tradeView.historyComplete = true",
 		"历史开平点",
 		"tradeView.historyRows",
 		"tradeView.referenceMarkers",

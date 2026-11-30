@@ -82,6 +82,7 @@ const tradeView = {
   historyRows: [],
   openHistoryCount: 0,
   historyLoaded: false,
+  historyComplete: false,
   historyLoading: false,
   historyRetryTimer: 0,
   historyRetryCount: 0,
@@ -346,41 +347,57 @@ function loadTradeView() {
 loadTradeView();
 
 async function loadHistoricalTradeView() {
-  if (embeddedChart || tradeView.historyLoaded || tradeView.historyLoading) return;
+  if (embeddedChart || tradeView.historyComplete || tradeView.historyLoading) return;
   tradeView.historyLoading = true;
   tradeView.historyError = '';
   showFailures(lastFailures);
   try {
+    const pageSize = 100;
     const query = 'price_days=1&pnl_days=30';
-    const firstPage = await tvbotJSON('analysis/trades?' + query + '&page=1&page_size=100');
-    const pageCount = Math.max(1, Number(firstPage?.total_pages) || 1);
-    const [openPacket, ...laterPages] = await Promise.all([
-      tvbotJSON('analysis/open-positions?' + query),
-      ...Array.from({ length: Math.min(10, pageCount - 1) }, (_, index) =>
-        tvbotJSON('analysis/trades?' + query + '&page=' + (index + 2) + '&page_size=100')
-      )
-    ]);
-    for (let start = laterPages.length + 1; start < pageCount; start += 10) {
-      const batch = Array.from({ length: Math.min(10, pageCount - start) }, (_, index) =>
-        tvbotJSON('analysis/trades?' + query + '&page=' + (start + index + 1) + '&page_size=100')
-      );
-      laterPages.push(...await Promise.all(batch));
-    }
-    // An account with no closed trades is valid: older TVBot responses and
-    // cached payloads may encode the empty list as null. Treat both forms as
-    // an empty history so the bubble chart remains usable.
-    const closedRows = [firstPage, ...laterPages].flatMap(packet => Array.isArray(packet?.trades) ? packet.trades : []);
-    const openRows = Array.isArray(openPacket?.positions) ? openPacket.positions : [];
     const exchangeMatches = row => !tradeView.exchange || normalizeTradeExchange(row?.exchange) === tradeView.exchange;
-    const withMarkerKey = (row, kind, index) => Object.assign({}, row, {
-      row_key: String(row?.row_key || row?.key || kind + ':' + index),
-      open_position: kind === 'open'
-    });
-    tradeView.historyRows = [
-      ...closedRows.map((row, index) => withMarkerKey(row, 'closed', index)),
-      ...openRows.map((row, index) => withMarkerKey(row, 'open', index))
-    ].filter(exchangeMatches);
+    const appendRows = (rows, kind, page = 1) => {
+      if (!Array.isArray(rows)) return;
+      const offset = (Math.max(1, page) - 1) * pageSize;
+      const merged = new Map(tradeView.historyRows.map((row, index) => [
+        (row?.open_position === true ? 'open' : 'closed') + ':' + String(row?.row_key || row?.key || index), row
+      ]));
+      rows.forEach((row, index) => {
+        const rowKey = String(row?.row_key || row?.key || kind + ':' + (offset + index));
+        const normalized = Object.assign({}, row, { row_key: rowKey, open_position: kind === 'open' });
+        if (exchangeMatches(normalized)) merged.set(kind + ':' + rowKey, normalized);
+      });
+      tradeView.historyRows = Array.from(merged.values());
+      tradeView.historyLoaded = true;
+      refreshTradeMarkers();
+      if (cache.market) draw(cache.market, cache.map, cache.signal, cache.volume);
+    };
+
+    const firstPagePromise = tvbotJSON('analysis/trades?' + query + '&page=1&page_size=' + pageSize);
+    const openResultPromise = tvbotJSON('analysis/open-positions?' + query)
+      .then(packet => ({ packet }), error => ({ error }));
+    const firstPage = await firstPagePromise;
+    const pageCount = Math.max(1, Number(firstPage?.total_pages) || 1);
+    // Draw the first page immediately so the visible chart does not wait for
+    // every historical page to finish fetching.
+    appendRows(firstPage?.trades, 'closed', 1);
+
+    const openResult = await openResultPromise;
+    if (openResult.error) throw openResult.error;
+    const openRows = Array.isArray(openResult.packet?.positions) ? openResult.packet.positions : [];
     tradeView.openHistoryCount = openRows.filter(exchangeMatches).length;
+    appendRows(openRows, 'open');
+
+    for (let start = 2; start <= pageCount; start += 10) {
+      const pages = Array.from({ length: Math.min(10, pageCount - start + 1) }, (_, index) => start + index);
+      const results = await Promise.allSettled(pages.map(async page => {
+        const packet = await tvbotJSON('analysis/trades?' + query + '&page=' + page + '&page_size=' + pageSize);
+        appendRows(packet?.trades, 'closed', page);
+      }));
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    }
+
+    tradeView.historyComplete = true;
     tradeView.historyLoaded = true;
     tradeView.historyError = '';
     tradeView.historyRetryCount = 0;
@@ -702,7 +719,7 @@ function updateTicker(view) {
   const updatedAt = new Date(summary.updated_at).getTime();
   const ageSeconds = Number.isFinite(updatedAt) ? Math.max(0, (Date.now() - updatedAt) / 1000) : NaN;
   const freshness = Number.isFinite(ageSeconds) ? (ageSeconds <= 3 ? ' · 实时' : ' · 延迟 ' + Math.round(ageSeconds) + '秒') : '';
-  $('ticker-updated').textContent = '更新 ' + when(summary.updated_at) + freshness + (view.backfill_complete ? '' : ' · 180天历史回填中');
+  $('ticker-updated').textContent = '更新 ' + when(summary.updated_at) + freshness + (view.backfill_complete ? '' : ' · 历史K线回补中');
   const change = finite(summary.change_pct_24h) ? summary.change_pct_24h : 0;
   const up = change >= 0;
   $('ticker-change').textContent = (up ? '+' : '') + change.toFixed(2) + '%';
@@ -1600,7 +1617,7 @@ function draw(view, map, signal, volume) {
   const tradeText = tradeView.historyLoading && !tradeView.historyLoaded
     ? ' · 历史开平点加载中'
     : tradeView.enabled
-      ? ' · 历史开平点 ' + tradeExchangeSummary(visibleTradeRows) + ' 共 ' + visibleTradeRows.length + '个 · 屏内 ' + tradeMarkers.visible + '个 · 视野外 ' + tradeMarkers.outside + '个'
+      ? ' · 历史开平点 ' + tradeExchangeSummary(visibleTradeRows) + ' 共 ' + visibleTradeRows.length + '个 · 屏内 ' + tradeMarkers.visible + '个 · 视野外 ' + tradeMarkers.outside + '个' + (tradeView.historyLoading ? ' · 其余记录加载中' : '')
       : '';
   const signalText = historicalSignalView.loading && historicalSignalView.symbol === symbol
     ? ' · TVBot历史信号加载中'

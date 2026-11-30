@@ -945,6 +945,47 @@ with sync_playwright() as playwright:
     assert page.evaluate("() => document.documentElement.dataset.theme") == "light"
     assert page.evaluate("() => localStorage.getItem('liquidation.theme')") == "light"
     if not production:
+        progressive_setup = page.evaluate("""() => {
+          const closedRows = tradeView.historyRows.filter(row => !row.open_position);
+          const openRows = tradeView.historyRows.filter(row => row.open_position);
+          let releasePageTwo;
+          const pendingPageTwo = new Promise(resolve => { releasePageTwo = resolve; });
+          window.__releaseHistoryPageTwo = () => releasePageTwo({total_pages: 2, trades: closedRows.slice(1)});
+          tradeView.historyRows = [];
+          tradeView.openHistoryCount = 0;
+          tradeView.historyLoaded = false;
+          tradeView.historyComplete = false;
+          tradeView.historyLoading = false;
+          tradeView.historyError = '';
+          tvbotJSON = async path => {
+            if (path.startsWith('analysis/trades?')) {
+              const pageNumber = Number(new URLSearchParams(path.split('?')[1]).get('page') || 1);
+              if (pageNumber === 1) return {total_pages: 2, trades: closedRows.slice(0, 1)};
+              if (pageNumber === 2) return pendingPageTwo;
+            }
+            if (path.startsWith('analysis/open-positions?')) return {positions: openRows};
+            throw new Error('unexpected fixture request: ' + path);
+          };
+          void loadHistoricalTradeView();
+          return {closedRows: closedRows.length, openRows: openRows.length};
+        }""")
+        assert progressive_setup["closedRows"] >= 2 and progressive_setup["openRows"] >= 1, progressive_setup
+        page.wait_for_function("""() => tradeView.historyLoaded && tradeView.historyLoading && !tradeView.historyComplete &&
+          Number(document.getElementById('market-chart').dataset.tradeMarkerCount) > 0 &&
+          document.getElementById('chart-context').textContent.includes('其余记录加载中')""", timeout=15000)
+        progressive_view = page.evaluate("""() => ({
+          labels: Array.from(document.querySelectorAll('[data-trade-marker] text'), node => node.textContent),
+          count: Number(document.getElementById('market-chart').dataset.tradeMarkerCount),
+          context: document.getElementById('chart-context').textContent
+        })""")
+        assert "BUY" in progressive_view["labels"] and "SELL" in progressive_view["labels"], progressive_view
+        assert progressive_view["count"] > 0 and "其余记录加载中" in progressive_view["context"], progressive_view
+        page.evaluate("() => window.__releaseHistoryPageTwo()")
+        page.wait_for_function("() => tradeView.historyComplete && !tradeView.historyLoading", timeout=15000)
+        page.evaluate("""() => {
+          tvbotJSON = async path => { throw new Error('unexpected fixture request: ' + path); };
+        }""")
+
         state["history_fail"] = True
         page.goto(base + "/bubbles", wait_until="domcontentloaded")
         idle()
