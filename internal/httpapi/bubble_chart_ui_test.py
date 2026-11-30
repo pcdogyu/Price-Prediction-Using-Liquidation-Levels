@@ -508,6 +508,9 @@ with sync_playwright() as playwright:
         snapshot_requests = [(query.get("symbol"), query.get("interval"), query.get("before")) for path, query in requests if path.endswith("/market-history")]
         assert set(interval for _, interval, _ in snapshot_requests) == set(intervals), snapshot_requests
         assert all(not before for _, _, before in snapshot_requests), snapshot_requests
+        assert any(path.startswith("/liquidation/api/v1/market") for path, _ in requests), requests
+        assert any(path.startswith("/liquidation/tvbot/analysis/trades") for path, _ in requests), requests
+        assert not any(path.startswith("/api/v1/market") or path.startswith("/tvbot/analysis/trades") for path, _ in requests), requests
         assert state["history_max_active"] == 1, state
         assert any(interval == "30m" and before for _, interval, before, _ in market_requests), market_requests
         assert page.locator("#market-backfill-state").inner_text() == "后台回补完成：11 个周期"

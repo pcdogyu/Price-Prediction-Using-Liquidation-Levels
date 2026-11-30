@@ -154,8 +154,11 @@ let logCursor = '';
 let logEntries = [];
 let captureStateHoldUntil = 0;
 
-const api = path => new URL('api/v1/' + path, document.baseURI).toString();
-const tvbotAPI = path => new URL('tvbot/' + path, document.baseURI).toString();
+const applicationBase = new URL(document.querySelector('meta[name="app-base"]')?.content || '/', window.location.origin);
+if (!applicationBase.pathname.endsWith('/')) applicationBase.pathname += '/';
+const applicationURL = path => new URL(String(path || '').replace(/^\/+/, ''), applicationBase).toString();
+const api = path => applicationURL('api/v1/' + path);
+const tvbotAPI = path => applicationURL('tvbot/' + path);
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const moneyFormat = Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const compactFormat = Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
