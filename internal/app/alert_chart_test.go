@@ -110,7 +110,7 @@ func TestDrawWarningDiamondIsHollow(t *testing.T) {
 	}
 }
 
-func TestAlertChartUsesUTCPlus8AndSupportsZSymbols(t *testing.T) {
+func TestAlertChartUsesUTCPlus8AndSupportsAllSymbolLetters(t *testing.T) {
 	at := time.Date(2026, 10, 16, 3, 50, 0, 0, time.UTC)
 	if got := at.In(alertChartLocation).Format("2006-01-02 15:04:05 UTC+8"); got != "2026-10-16 11:50:00 UTC+8" {
 		t.Fatalf("chart time = %q, want UTC+8 rendering", got)
@@ -118,8 +118,10 @@ func TestAlertChartUsesUTCPlus8AndSupportsZSymbols(t *testing.T) {
 	if got := at.In(alertChartLocation).Format("15:04"); got != "11:50" {
 		t.Fatalf("chart x-axis time = %q, want time without date", got)
 	}
-	if _, ok := chartGlyphs['Z']; !ok {
-		t.Fatal("chart glyphs must include Z so ZECUSDT is not rendered as ?")
+	for char := 'A'; char <= 'Z'; char++ {
+		if _, ok := chartGlyphs[char]; !ok {
+			t.Fatalf("chart glyphs must include %q so valid coin pair names are not rendered with ?", char)
+		}
 	}
 	for _, char := range "预警激进稳健多单空" {
 		if _, ok := chartGlyphs[char]; !ok {
