@@ -2661,7 +2661,7 @@ function coinGlassBrowserURL() {
   const baseMeta = document.querySelector('meta[name="app-base"]');
   const base = new URL(baseMeta?.content || '/', window.location.origin);
   if (!base.pathname.endsWith('/')) base.pathname += '/';
-  const socketPath = base.pathname.replace(/^\/+/, '') + 'coinglass-login/websockify';
+  const socketPath = new URL('coinglass-login/websockify', base).pathname;
   const target = new URL('coinglass-login/vnc.html', base);
   target.searchParams.set('autoconnect', 'true');
   target.searchParams.set('resize', 'scale');
