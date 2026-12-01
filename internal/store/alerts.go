@@ -555,8 +555,24 @@ func (s *Store) TradeSignals(ctx context.Context, symbol, kind string, limit int
 		last := out.Rows[len(out.Rows)-1]
 		out.NextCursor = EncodeCursor(last.CreatedAt, last.ID)
 	}
-	err = s.alerts().QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(kind='aggressive'),0),COALESCE(SUM(kind='steady'),0),COALESCE(SUM(kind='value_area'),0) FROM trade_signals WHERE `+where, args...).Scan(&out.SignalCount, &out.AggressiveCount, &out.SteadyCount, &out.ValueAreaCount)
-	return out, err
+	if err = s.alerts().QueryRowContext(ctx, `SELECT COUNT(*) FROM trade_signals WHERE `+where, args...).Scan(&out.SignalCount); err != nil {
+		return out, err
+	}
+	for _, count := range []struct {
+		kind   string
+		target *int64
+	}{
+		{kind: domain.SignalAggressive, target: &out.AggressiveCount},
+		{kind: domain.SignalSteady, target: &out.SteadyCount},
+		{kind: domain.SignalValueArea, target: &out.ValueAreaCount},
+	} {
+		countWhere := where + " AND kind=?"
+		countArgs := append(append([]any(nil), args...), count.kind)
+		if err = s.alerts().QueryRowContext(ctx, `SELECT COUNT(*) FROM trade_signals WHERE `+countWhere, countArgs...).Scan(count.target); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // AlertTimeline merges alert triggers and the signals produced from them into
