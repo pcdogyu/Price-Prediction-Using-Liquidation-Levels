@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/app"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
 	tvbotbinance "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotbinance"
 	tvbotconfig "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
@@ -113,6 +115,37 @@ func TestWebhookTokenForUserMatchesUsernameScopedPayload(t *testing.T) {
 	}
 	if !bridge.Handler.Token.Validate(signal.CanonicalNonceWebhookTokenPayload(), token) {
 		t.Fatal("tenant webhook token does not validate for the username-scoped payload")
+	}
+}
+
+func TestAlertWatchPolicyForUserReadsTenantConfigWithoutCreatingOrderStore(t *testing.T) {
+	root := t.TempDir()
+	rootConfig := tvbotconfig.NewStore(filepath.Join(root, "root-config.json"), tvbotconfig.Default())
+	rootOrders, err := tvbotstorage.NewSQLiteOrderStore(filepath.Join(root, "root.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rootOrders.Close()
+	manager := newTenantManager(filepath.Join(root, "tenants"), "admin", rootConfig, rootOrders, nil)
+	defer manager.Close()
+	configPath := filepath.Join(root, "tenants", userDirectoryName("alice"), "tvbot-config.json")
+	cfg := tvbotconfig.Default()
+	cfg.Trading.MarketTurnoverScope = tvbotconfig.MarketTurnoverScopeTop20
+	cfg.Trading.CoinpairWhitelist = []string{"eth", "BTC-USDT"}
+	if err := tvbotconfig.Save(configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	bridge := &Bridge{Tenants: manager}
+	policy, err := bridge.AlertWatchPolicyForUser("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := app.AlertWatchPolicy{MarketTurnoverLimit: 20, CoinpairWhitelist: []string{"ETH", "BTC-USDT"}}
+	if !reflect.DeepEqual(policy, want) {
+		t.Fatalf("alert watch policy=%+v, want %+v", policy, want)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tenants", userDirectoryName("alice"), "tvbot.db")); !os.IsNotExist(err) {
+		t.Fatalf("reading alert watch policy created tenant order store: %v", err)
 	}
 }
 

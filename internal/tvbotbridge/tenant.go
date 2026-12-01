@@ -139,6 +139,31 @@ func (m *tenantManager) readOnlyTenantConfigs(ctx context.Context) ([]tenantConf
 	return rows, nil
 }
 
+func (m *tenantManager) readOnlyConfigForUser(username string) (tvbotconfig.Config, error) {
+	if m == nil {
+		return tvbotconfig.Config{}, errors.New("tenant manager is unavailable")
+	}
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return tvbotconfig.Config{}, errors.New("username is required for tenant config")
+	}
+	if strings.EqualFold(username, m.legacyOwner) {
+		if m.rootConfig != nil {
+			return m.rootConfig.Get(), nil
+		}
+		return m.baseConfig, nil
+	}
+	path := filepath.Join(m.rootPath, userDirectoryName(username), "tvbot-config.json")
+	cfg, err := tvbotconfig.Load(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return m.defaultConfig, nil
+	}
+	if err != nil {
+		return tvbotconfig.Config{}, fmt.Errorf("load tenant config for %s: %w", username, err)
+	}
+	return cfg, nil
+}
+
 func (m *tenantManager) readOnlyScope(username string, cfg tvbotconfig.Config) (tvbotserver.UserScope, error) {
 	if m == nil || m.credentials == nil {
 		return tvbotserver.UserScope{}, errors.New("tenant credential resolver is unavailable")

@@ -1156,7 +1156,9 @@ func TestTVBotConfigSavesOrderSettingsWithIncompleteLegacySymbol(t *testing.T) {
 func TestTVBotConfigSavesMarketTurnoverScopeAndRejectsInvalidValue(t *testing.T) {
 	srv := newTestServer(t)
 	changed := 0
+	watchPolicyChanged := 0
 	srv.SetMarketTurnoverScopeChangedHandler(func() { changed++ })
+	srv.SetAlertWatchPolicyChangedHandler(func() { watchPolicyChanged++ })
 	for _, scope := range []string{"top5", "top10", "top20", "top50", "top100", "top200", "top500", "all"} {
 		req := httptest.NewRequest(http.MethodPut, "/tvbot/config", bytes.NewReader([]byte(`{"trading":{"market_turnover_scope":"`+scope+`"}}`)))
 		req.SetBasicAuth("admin", "Admin123")
@@ -1175,6 +1177,26 @@ func TestTVBotConfigSavesMarketTurnoverScopeAndRejectsInvalidValue(t *testing.T)
 	}
 	if changed != 8 {
 		t.Fatalf("scope change notifications=%d, want 8", changed)
+	}
+	if watchPolicyChanged != 8 {
+		t.Fatalf("scope changes refreshed watch policy %d times, want 8", watchPolicyChanged)
+	}
+	whitelistReq := httptest.NewRequest(http.MethodPatch, "/tvbot/config", bytes.NewReader([]byte(`{"trading":{"coinpair_whitelist":["ETH"]}}`)))
+	whitelistReq.SetBasicAuth("admin", "Admin123")
+	whitelistResp := httptest.NewRecorder()
+	srv.ServeHTTP(whitelistResp, whitelistReq)
+	if whitelistResp.Code != http.StatusOK {
+		t.Fatalf("whitelist update status=%d body=%s", whitelistResp.Code, whitelistResp.Body.String())
+	}
+	if watchPolicyChanged != 9 {
+		t.Fatalf("whitelist change notifications=%d, want 9", watchPolicyChanged)
+	}
+	unchangedWhitelistReq := httptest.NewRequest(http.MethodPatch, "/tvbot/config", bytes.NewReader([]byte(`{"trading":{"coinpair_whitelist":["ETH"]}}`)))
+	unchangedWhitelistReq.SetBasicAuth("admin", "Admin123")
+	unchangedWhitelistResp := httptest.NewRecorder()
+	srv.ServeHTTP(unchangedWhitelistResp, unchangedWhitelistReq)
+	if unchangedWhitelistResp.Code != http.StatusOK || watchPolicyChanged != 9 {
+		t.Fatalf("unchanged whitelist update status=%d notifications=%d body=%s", unchangedWhitelistResp.Code, watchPolicyChanged, unchangedWhitelistResp.Body.String())
 	}
 
 	badReq := httptest.NewRequest(http.MethodPut, "/tvbot/config", bytes.NewReader([]byte(`{"trading":{"market_turnover_scope":"top75"}}`)))

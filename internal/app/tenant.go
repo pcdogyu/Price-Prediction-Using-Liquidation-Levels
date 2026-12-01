@@ -142,9 +142,8 @@ func (s *Service) ensureTenantAlertRuntime(ctx context.Context, tenantID string)
 	watch := append([]domain.WatchSymbol(nil), s.alerts.watch...)
 	watchAt, watchErr := s.alerts.watchAt, s.alerts.watchErr
 	s.alerts.mu.RUnlock()
-	if len(watch) > 0 {
-		rtm.applyWatch(rowsToEntries(watch), watch, watchAt, watchErr)
-	}
+	watch = s.tenantAlertWatchRows(tenantID, watch)
+	rtm.applyWatch(rowsToEntries(watch), watch, watchAt, watchErr)
 	// The root store is the shared market source. Only the derived alert and
 	// signal rows produced with this tenant's strategy are written to rtm.store.
 	if events, historyErr := s.store.RecentLiquidationEvents(ctx, time.Now().UTC().Add(-(rtm.engine.Config().Window + rtm.cfg.Quiet)), 60000); historyErr == nil && len(events) > 0 {
@@ -174,9 +173,9 @@ func (s *Service) syncTenantAlertWatches(rows []domain.WatchSymbol, at time.Time
 		runtimes = append(runtimes, rtm)
 	}
 	s.alertTenantsMu.Unlock()
-	entries := rowsToEntries(rows)
 	for _, rtm := range runtimes {
-		rtm.applyWatch(entries, rows, at, failure)
+		watch := s.tenantAlertWatchRows(rtm.tenantID, rows)
+		rtm.applyWatch(rowsToEntries(watch), watch, at, failure)
 	}
 }
 

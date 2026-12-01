@@ -116,6 +116,8 @@ type Service struct {
 	webhookTarget          WebhookTargetResolver
 	gammaPolicyMu          sync.RWMutex
 	gammaPolicy            GammaPolicyResolver
+	alertWatchPolicyMu     sync.RWMutex
+	alertWatchPolicy       AlertWatchPolicyResolver
 	tvbotRetention         TVBotRetentionPruner
 }
 

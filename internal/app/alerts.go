@@ -488,9 +488,7 @@ func (rtm *alertRuntime) tickLoop(ctx context.Context) {
 func (rtm *alertRuntime) applyWatch(entries []alert.WatchEntry, rows []domain.WatchSymbol, at time.Time, failure string) {
 	rtm.engine.Watch(entries)
 	rtm.mu.Lock()
-	if len(rows) > 0 {
-		rtm.watch = rows
-	}
+	rtm.watch = append([]domain.WatchSymbol(nil), rows...)
 	if !at.IsZero() {
 		rtm.watchAt = at
 	}

@@ -80,6 +80,26 @@ func (b *Bridge) RefreshBackgroundCandidates(ctx context.Context, configured []s
 	return snapshot, nil
 }
 
+// AlertWatchPolicyForUser exposes only the user's market scope and pair
+// whitelist to the liquidation alert service. It reads configuration without
+// creating tenant stores or starting trading monitors.
+func (b *Bridge) AlertWatchPolicyForUser(username string) (app.AlertWatchPolicy, error) {
+	if b == nil || b.Tenants == nil {
+		return app.AlertWatchPolicy{}, errors.New("TVBot tenant manager is unavailable")
+	}
+	if strings.TrimSpace(username) == "" {
+		username = b.Tenants.legacyOwner
+	}
+	cfg, err := b.Tenants.readOnlyConfigForUser(username)
+	if err != nil {
+		return app.AlertWatchPolicy{}, err
+	}
+	return app.AlertWatchPolicy{
+		MarketTurnoverLimit: tvbotconfig.MarketTurnoverScopeLimit(cfg.Trading.MarketTurnoverScope),
+		CoinpairWhitelist:   append([]string(nil), cfg.Trading.CoinpairWhitelist...),
+	}, nil
+}
+
 func orderScopeBackfillRankLimit(scopes []string, fallbackScope string) int {
 	limit := 0
 	if len(scopes) == 0 {

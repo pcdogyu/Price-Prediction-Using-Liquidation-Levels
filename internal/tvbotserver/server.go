@@ -69,6 +69,7 @@ type Server struct {
 	valueAreaOpenConflictChecker func(context.Context, trading.Signal, config.Config) (bool, error)
 	positionEntryCache           *positionEntryFillCache
 	onMarketTurnoverScopeChanged func()
+	onAlertWatchPolicyChanged    func()
 }
 
 type UserCredentials struct {
@@ -121,6 +122,12 @@ func (s *Server) SetTopMenuProvider(provider func(*http.Request) []TopMenuItem) 
 func (s *Server) SetMarketTurnoverScopeChangedHandler(handler func()) {
 	if s != nil {
 		s.onMarketTurnoverScopeChanged = handler
+	}
+}
+
+func (s *Server) SetAlertWatchPolicyChangedHandler(handler func()) {
+	if s != nil {
+		s.onAlertWatchPolicyChanged = handler
 	}
 }
 
@@ -625,6 +632,18 @@ func normalizeCoinpairFilter(value string) string {
 		}
 	}
 	return normalized.String()
+}
+
+func equalCoinpairWhitelist(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func applySignalSourceExchangeRouting(signal *trading.Signal, targetExchangeProvided bool) {
@@ -1412,8 +1431,13 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_config", err.Error())
 			return
 		}
-		if previous.Trading.MarketTurnoverScope != cfg.Trading.MarketTurnoverScope && s.onMarketTurnoverScopeChanged != nil {
+		marketScopeChanged := previous.Trading.MarketTurnoverScope != cfg.Trading.MarketTurnoverScope
+		whitelistChanged := !equalCoinpairWhitelist(previous.Trading.CoinpairWhitelist, cfg.Trading.CoinpairWhitelist)
+		if marketScopeChanged && s.onMarketTurnoverScopeChanged != nil {
 			s.onMarketTurnoverScopeChanged()
+		}
+		if (marketScopeChanged || whitelistChanged) && s.onAlertWatchPolicyChanged != nil {
+			s.onAlertWatchPolicyChanged()
 		}
 		if s.Orders != nil {
 			if previous.Trading.LossCooldown.Enabled && !cfg.Trading.LossCooldown.Enabled {
