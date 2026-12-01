@@ -27,6 +27,25 @@ func TestArchiveSnapshotsDoNotUseFutureTrades(t *testing.T) {
 	}
 }
 
+func TestArchiveAccumulatorRefreshesSessionAtBoundary(t *testing.T) {
+	day := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+	accumulator := newArchiveAccumulator("BTCUSDT", day, func(context.Context, domain.VolumeProfileSnapshot) error {
+		return nil
+	})
+	ctx := context.Background()
+	first := domain.AggregateTrade{ID: 1, Symbol: "BTCUSDT", Time: day.Add(13*time.Hour + 25*time.Minute), Price: 100, Quantity: 1}
+	if err := accumulator.Add(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	boundary := accumulator.session.End
+	if err := accumulator.Add(ctx, domain.AggregateTrade{ID: 2, Symbol: "BTCUSDT", Time: boundary, Price: 101, Quantity: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !accumulator.session.Start.Equal(boundary) || accumulator.session.ResetKind != "new_york_0930" {
+		t.Fatalf("session was not refreshed at its boundary: %+v", accumulator.session)
+	}
+}
+
 func TestNextVolumeArchiveNight(t *testing.T) {
 	china := time.FixedZone("Beijing", 8*60*60)
 	for _, tc := range []struct{ now, want time.Time }{

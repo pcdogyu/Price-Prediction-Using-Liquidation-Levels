@@ -195,13 +195,20 @@ func newArchiveAccumulator(symbol string, day time.Time, save func(context.Conte
 }
 
 func (a *archiveAccumulator) Add(ctx context.Context, trade domain.AggregateTrade) error {
-	session, err := volumeprofile.SessionAt(trade.Time)
-	if err != nil {
-		return err
+	// Binance archive rows arrive in timestamp order, so nearly every trade is
+	// inside the session already selected by the previous row. Resolve timezone
+	// boundaries only for the first trade or after crossing a session edge.
+	session := a.session
+	if session.Start.IsZero() || trade.Time.Before(session.Start) || !trade.Time.Before(session.End) {
+		var err error
+		session, err = volumeprofile.SessionAt(trade.Time)
+		if err != nil {
+			return err
+		}
 	}
 	if a.session.Start.IsZero() || !a.session.Start.Equal(session.Start) {
 		if !a.session.Start.IsZero() {
-			if err = a.flushUntil(ctx, a.session.End, false); err != nil {
+			if err := a.flushUntil(ctx, a.session.End, false); err != nil {
 				return err
 			}
 		}
@@ -209,7 +216,7 @@ func (a *archiveAccumulator) Add(ctx context.Context, trade domain.AggregateTrad
 		a.levels = make(map[float64]float64)
 		a.next = session.Start.Add(5 * time.Minute)
 	}
-	if err = a.flushUntil(ctx, trade.Time, true); err != nil {
+	if err := a.flushUntil(ctx, trade.Time, true); err != nil {
 		return err
 	}
 	a.levels[trade.Price] += trade.Price * trade.Quantity
