@@ -711,7 +711,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "binance_rest_paused_until_seconds %.0f\n", pausedUntil)
 	for _, endpoint := range snapshot.Endpoints {
 		labels := fmt.Sprintf("host=%q,path=%q,class=%q", endpoint.Host, endpoint.Path, endpoint.Class)
-		fmt.Fprintf(w, "binance_rest_requests_total{%s} %d\nbinance_rest_completed_total{%s} %d\nbinance_rest_errors_total{%s} %d\nbinance_rest_blocked_endpoint_total{%s} %d\nbinance_rest_last_status{%s} %d\nbinance_rest_last_response_weight{%s} %d\n", labels, endpoint.Requests, labels, endpoint.Completed, labels, endpoint.Errors, labels, endpoint.Blocked, labels, endpoint.LastStatus, labels, endpoint.LastResponseWeight)
+		fmt.Fprintf(w, "binance_rest_requests_total{%s} %d\nbinance_rest_estimated_weight_total{%s} %d\nbinance_rest_completed_total{%s} %d\nbinance_rest_errors_total{%s} %d\nbinance_rest_blocked_endpoint_total{%s} %d\nbinance_rest_last_status{%s} %d\nbinance_rest_last_response_weight{%s} %d\n", labels, endpoint.Requests, labels, endpoint.EstimatedWeight, labels, endpoint.Completed, labels, endpoint.Errors, labels, endpoint.Blocked, labels, endpoint.LastStatus, labels, endpoint.LastResponseWeight)
 	}
 	for name, h := range s.svc.Health() {
 		connected := 0

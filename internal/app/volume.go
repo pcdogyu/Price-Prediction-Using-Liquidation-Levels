@@ -685,8 +685,12 @@ func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target t
 }
 
 func (s *Service) firstAggregateTrade(ctx context.Context, symbol string, start, target time.Time) (int64, error) {
-	for cursor := start; cursor.Before(target); cursor = cursor.Add(time.Minute) {
-		end := cursor.Add(time.Minute)
+	// Binance requires startTime/endTime windows to be shorter than one hour.
+	// Query the widest safe window, then let firstTradeInWindow recursively
+	// split dense windows until each response can identify its earliest trade.
+	window := time.Hour - time.Millisecond
+	for cursor := start; !cursor.After(target); {
+		end := cursor.Add(window)
 		if end.After(target) {
 			end = target
 		}
@@ -697,6 +701,12 @@ func (s *Service) firstAggregateTrade(ctx context.Context, symbol string, start,
 		if found {
 			return id, nil
 		}
+		if !end.Before(target) {
+			break
+		}
+		// Binance treats both bounds as inclusive; resume one millisecond after
+		// the previous end so adjacent windows neither overlap nor leave a gap.
+		cursor = end.Add(time.Millisecond)
 	}
 	return 0, nil
 }

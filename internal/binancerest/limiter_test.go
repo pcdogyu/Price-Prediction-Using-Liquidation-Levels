@@ -9,7 +9,7 @@ import (
 
 func TestSchedulerReservesWeightForExecution(t *testing.T) {
 	s := New(8, 8, 0)
-	background := Request{Host: "fapi.binance.com", Path: "/fapi/v1/klines", Class: ClassBackground, Priority: PriorityBackground}
+	background := Request{Host: "fapi.binance.com", Path: "/fapi/v1/time", Class: ClassBackground, Priority: PriorityBackground}
 	for i := 0; i < 6; i++ {
 		release, err := s.Acquire(context.Background(), background)
 		if err != nil {
@@ -200,6 +200,7 @@ func TestSchedulerReconcilesIPWideResponseWeight(t *testing.T) {
 
 func TestWeightForDepthQuery(t *testing.T) {
 	for raw, want := range map[string]int{
+		"/fapi/v1/depth?symbol=BTCUSDT&limit=50":   2,
 		"/fapi/v1/depth?symbol=BTCUSDT&limit=100":  5,
 		"/fapi/v1/depth?limit=500":                 10,
 		"/fapi/v1/depth?limit=1000&symbol=BTCUSDT": 20,
@@ -208,5 +209,61 @@ func TestWeightForDepthQuery(t *testing.T) {
 		if got := WeightForPath(raw); got != want {
 			t.Errorf("WeightForPath(%q) = %d, want %d", raw, got, want)
 		}
+	}
+}
+
+func TestWeightForPathUsesBinanceEndpointWeights(t *testing.T) {
+	for raw, want := range map[string]int{
+		"/fapi/v1/aggTrades?symbol=BTCUSDT&limit=1000":                               20,
+		"/fapi/v1/klines?symbol=BTCUSDT&limit=99":                                    1,
+		"/fapi/v1/klines?symbol=BTCUSDT&limit=100":                                   2,
+		"/fapi/v1/klines?symbol=BTCUSDT&limit=499":                                   2,
+		"/fapi/v1/klines?symbol=BTCUSDT&limit=500":                                   5,
+		"/fapi/v1/klines?symbol=BTCUSDT&limit=1000":                                  5,
+		"/fapi/v1/klines?symbol=BTCUSDT&limit=1500":                                  10,
+		"/fapi/v1/klines?symbol=BTCUSDT":                                             5,
+		"/fapi/v1/userTrades?symbol=BTCUSDT":                                         5,
+		"/fapi/v1/openOrders?symbol=BTCUSDT":                                         1,
+		"/fapi/v1/openOrders":                                                        40,
+		"/fapi/v1/ticker/24hr?symbol=BTCUSDT":                                        1,
+		"/fapi/v1/ticker/24hr":                                                       40,
+		"/fapi/v1/premiumIndex?symbol=BTCUSDT":                                       1,
+		"/fapi/v1/premiumIndex":                                                      10,
+		"/fapi/v1/ticker/bookTicker?symbol=BTCUSDT":                                  2,
+		"/fapi/v1/ticker/bookTicker":                                                 5,
+		"/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=5m&limit=1": 0,
+		"/futures/data/openInterestHist?symbol=BTCUSDT&period=5m&limit=500":          0,
+		"/fapi/v1/exchangeInfo":                                                      1,
+	} {
+		if got := WeightForPath(raw); got != want {
+			t.Errorf("WeightForPath(%q) = %d, want %d", raw, got, want)
+		}
+	}
+}
+
+func TestNormalizeRequestPreservesZeroWeightEndpoints(t *testing.T) {
+	request := NormalizeRequest(Request{Host: "fapi.binance.com", Path: "/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT"})
+	if request.Weight != 0 {
+		t.Fatalf("zero-weight endpoint normalized to %d, want 0", request.Weight)
+	}
+	request = NormalizeRequest(Request{Host: "fapi.binance.com", Path: "/fapi/v1/aggTrades?symbol=BTCUSDT"})
+	if request.Weight != 20 {
+		t.Fatalf("missing endpoint weight normalized to %d, want 20", request.Weight)
+	}
+}
+
+func TestSchedulerTracksEstimatedEndpointWeight(t *testing.T) {
+	s := New(100, 4, 0)
+	request := Request{Host: "fapi.binance.com", Path: "/fapi/v1/aggTrades?symbol=BTCUSDT", Class: ClassBackground}
+	for i := 0; i < 3; i++ {
+		release, err := s.Acquire(context.Background(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+	}
+	endpoints := s.Snapshot().Endpoints
+	if len(endpoints) != 1 || endpoints[0].EstimatedWeight != 60 {
+		t.Fatalf("estimated endpoint weight stats=%+v, want one endpoint with weight 60", endpoints)
 	}
 }

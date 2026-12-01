@@ -51,6 +51,7 @@ type EndpointStats struct {
 	Path               string
 	Class              string
 	Requests           uint64
+	EstimatedWeight    uint64
 	Completed          uint64
 	Errors             uint64
 	Blocked            uint64
@@ -180,30 +181,36 @@ func NormalizeRequest(req Request) Request {
 		req.Class = ClassBackground
 	}
 	if req.Weight <= 0 {
-		req.Weight = 1
+		// A zero configured weight is meaningful for several futures data
+		// endpoints. Derive omitted weights from the route instead of forcing
+		// every request to consume at least one unit.
+		req.Weight = WeightForPath(req.Path)
 	}
 	return req
 }
 
-func WeightForPath(path string) int {
-	path = strings.ToLower(strings.TrimSpace(path))
-	parsed, err := url.Parse(path)
-	pathname := path
+func WeightForPath(raw string) int {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	pathname := strings.ToLower(strings.TrimSpace(raw))
+	query := url.Values{}
 	if err == nil {
-		pathname = parsed.Path
-		path = pathname + "?" + parsed.RawQuery
+		pathname = strings.ToLower(parsed.Path)
+		query = parsed.Query()
 	}
-	if strings.Contains(pathname, "/ticker/24hr") || strings.HasSuffix(pathname, "/mark") {
-		return 40
+	if pathname == "" {
+		return 1
 	}
-	if strings.Contains(path, "/depth") {
-		limit := 100
-		if parsed, err := url.Parse(path); err == nil {
-			if value, err := strconv.Atoi(parsed.Query().Get("limit")); err == nil && value > 0 {
-				limit = value
-			}
-		}
+
+	switch pathname {
+	case "/fapi/v1/aggtrades":
+		return 20
+	case "/fapi/v1/klines", "/fapi/v1/continuousklines", "/fapi/v1/indexpriceklines", "/fapi/v1/markpriceklines", "/fapi/v1/premiumindexklines":
+		return klineRequestWeight(query)
+	case "/fapi/v1/depth":
+		limit := queryInt(query, "limit", 500)
 		switch {
+		case limit <= 50:
+			return 2
 		case limit <= 100:
 			return 5
 		case limit <= 500:
@@ -213,8 +220,60 @@ func WeightForPath(path string) int {
 		default:
 			return 50
 		}
+	case "/fapi/v1/usertrades":
+		return 5
+	case "/fapi/v1/openorders", "/fapi/v1/openalgoorders":
+		if query.Get("symbol") == "" {
+			return 40
+		}
+		return 1
+	case "/fapi/v1/ticker/24hr":
+		if query.Get("symbol") == "" {
+			return 40
+		}
+		return 1
+	case "/fapi/v1/premiumindex":
+		if query.Get("symbol") == "" {
+			return 10
+		}
+		return 1
+	case "/fapi/v1/ticker/bookticker":
+		if query.Get("symbol") == "" {
+			return 5
+		}
+		return 2
+	case "/fapi/v1/ticker/price", "/fapi/v2/ticker/price":
+		if query.Get("symbol") == "" {
+			return 2
+		}
+		return 1
+	case "/futures/data/openinteresthist", "/futures/data/globallongshortaccountratio", "/futures/data/toplongshortaccountratio", "/futures/data/toplongshortpositionratio", "/futures/data/takerlongshortratio", "/futures/data/delivery-price":
+		return 0
+	default:
+		return 1
 	}
-	return 1
+}
+
+func klineRequestWeight(query url.Values) int {
+	limit := queryInt(query, "limit", 500)
+	switch {
+	case limit < 100:
+		return 1
+	case limit < 500:
+		return 2
+	case limit <= 1000:
+		return 5
+	default:
+		return 10
+	}
+}
+
+func queryInt(query url.Values, key string, fallback int) int {
+	value, err := strconv.Atoi(query.Get(key))
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
 }
 
 func (s *Scheduler) Acquire(ctx context.Context, request Request) (func(), error) {
@@ -475,6 +534,7 @@ func (s *Scheduler) bumpRequestLocked(key string, request Request) {
 	stats.Path = request.Path
 	stats.Class = request.Class
 	stats.Requests++
+	stats.EstimatedWeight += uint64(request.Weight)
 	s.endpoints[key] = stats
 }
 

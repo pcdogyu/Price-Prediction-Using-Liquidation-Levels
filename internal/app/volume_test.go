@@ -143,6 +143,63 @@ func TestAggregateTradeGap(t *testing.T) {
 	}
 }
 
+func TestFirstAggregateTradeUsesWideSubHourWindow(t *testing.T) {
+	originalFetch := fetchAggregateTrades
+	t.Cleanup(func() { fetchAggregateTrades = originalFetch })
+
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	target := start.Add(2 * time.Hour)
+	calls := 0
+	fetchAggregateTrades = func(_ context.Context, symbol string, fromID int64, windowStart, windowEnd time.Time) ([]domain.AggregateTrade, error) {
+		calls++
+		if symbol != "BTCUSDT" || fromID != 0 {
+			t.Fatalf("unexpected request symbol=%s fromID=%d", symbol, fromID)
+		}
+		if windowEnd.Sub(windowStart) != time.Hour-time.Millisecond {
+			t.Fatalf("first search window=%s, want %s", windowEnd.Sub(windowStart), time.Hour-time.Millisecond)
+		}
+		return []domain.AggregateTrade{{ID: 123, Time: start.Add(30 * time.Minute)}}, nil
+	}
+
+	id, err := (&Service{}).firstAggregateTrade(context.Background(), "BTCUSDT", start, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != 123 || calls != 1 {
+		t.Fatalf("first trade id=%d calls=%d, want id=123 from one wide-window request", id, calls)
+	}
+}
+
+func TestFirstAggregateTradeIncludesExactOneHourBoundary(t *testing.T) {
+	originalFetch := fetchAggregateTrades
+	t.Cleanup(func() { fetchAggregateTrades = originalFetch })
+
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	target := start.Add(time.Hour)
+	calls := 0
+	fetchAggregateTrades = func(_ context.Context, _ string, fromID int64, windowStart, windowEnd time.Time) ([]domain.AggregateTrade, error) {
+		calls++
+		if fromID != 0 || windowEnd.Sub(windowStart) >= time.Hour {
+			t.Fatalf("invalid boundary request fromID=%d range=%s", fromID, windowEnd.Sub(windowStart))
+		}
+		if calls == 1 {
+			return nil, nil
+		}
+		if !windowStart.Equal(target) || !windowEnd.Equal(target) {
+			t.Fatalf("second search window=%s..%s, want the exact target timestamp", windowStart, windowEnd)
+		}
+		return []domain.AggregateTrade{{ID: 456, Time: target}}, nil
+	}
+
+	id, err := (&Service{}).firstAggregateTrade(context.Background(), "BTCUSDT", start, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != 456 || calls != 2 {
+		t.Fatalf("first trade id=%d calls=%d, want id=456 after two windows", id, calls)
+	}
+}
+
 func TestEnsureVolumeProfileDeduplicatesPendingRequest(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "volume-ensure.db"))
 	if err != nil {
