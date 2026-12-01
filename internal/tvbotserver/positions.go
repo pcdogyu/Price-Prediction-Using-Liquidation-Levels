@@ -141,6 +141,8 @@ type pendingOrdersResponse struct {
 	AlgoCount   int                `json:"algo_count"`
 	TotalCount  int                `json:"total_count"`
 	RefreshedAt time.Time          `json:"refreshed_at"`
+	Stale       bool               `json:"stale,omitempty"`
+	Warning     string             `json:"warning,omitempty"`
 	Orders      []pendingOrderView `json:"orders"`
 	AlgoOrders  []pendingOrderView `json:"algo_orders,omitempty"`
 }
@@ -360,6 +362,9 @@ func (r *pendingOrderChaseRegistry) activeKey(key string) bool {
 }
 
 func (s *Server) handlePositions(w http.ResponseWriter, r *http.Request) {
+	metricWriter, finishMetric := s.trackTVBotReadEndpoint(w, r, "positions")
+	defer finishMetric()
+	w = metricWriter
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET is allowed")
 		return
@@ -411,10 +416,14 @@ func (s *Server) handlePositions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "positions_failed", err.Error())
 		return
 	}
+	metricWriter.staleData = resp.Stale
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handlePendingOrders(w http.ResponseWriter, r *http.Request) {
+	metricWriter, finishMetric := s.trackTVBotReadEndpoint(w, r, "pending-orders")
+	defer finishMetric()
+	w = metricWriter
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET is allowed")
 		return
@@ -466,6 +475,7 @@ func (s *Server) handlePendingOrders(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "pending_orders_failed", err.Error())
 		return
 	}
+	metricWriter.staleData = resp.Stale
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -3696,12 +3706,12 @@ func (s *Server) fetchBinancePendingOrders(ctx context.Context, cfg config.Confi
 		return pendingOrdersResponse{}, err
 	}
 	key := binanceUserStreamID(client, apiID)
-	return cachedBinancePendingOrders(ctx, key, s.now(), forceRefresh, func() (pendingOrdersResponse, error) {
-		orders, err := client.OpenOrders(ctx, "")
+	return cachedBinancePendingOrders(ctx, key, s.now(), forceRefresh, func(fetchCtx context.Context) (pendingOrdersResponse, error) {
+		orders, err := client.OpenOrders(fetchCtx, "")
 		if err != nil {
 			return pendingOrdersResponse{}, err
 		}
-		algoOrders, err := client.OpenAlgoOrders(ctx, "")
+		algoOrders, err := client.OpenAlgoOrders(fetchCtx, "")
 		if err != nil {
 			return pendingOrdersResponse{}, err
 		}
@@ -3711,8 +3721,8 @@ func (s *Server) fetchBinancePendingOrders(ctx context.Context, cfg config.Confi
 			}
 			return orders[i].Symbol < orders[j].Symbol
 		})
-		views := s.binancePendingOrderViews(ctx, cfg, client, apiID, orders)
-		algoViews := s.binancePendingAlgoOrderViews(ctx, cfg, client, apiID, algoOrders)
+		views := s.binancePendingOrderViews(fetchCtx, cfg, client, apiID, orders)
+		algoViews := s.binancePendingAlgoOrderViews(fetchCtx, cfg, client, apiID, algoOrders)
 		normalCount := len(views)
 		algoCount := len(algoViews)
 		return pendingOrdersResponse{
@@ -4477,22 +4487,31 @@ func (s *Server) okxDisplayPrecisions(ctx context.Context, client okx.Client) ma
 }
 
 func (s *Server) binanceDisplayPrecisions(ctx context.Context, client binance.Client) map[string]symbolDisplayPrecision {
-	info, err := client.ExchangeInfo(ctx)
-	if err != nil {
-		if s.Logger != nil {
-			s.Logger.Warn("failed to fetch Binance symbol display precision", "error", err)
+	cacheKey := strings.TrimRight(strings.TrimSpace(client.BaseURL), "/")
+	return cachedBinanceDisplayPrecisions(ctx, cacheKey, s.now(), func(fetchCtx context.Context) (map[string]symbolDisplayPrecision, error) {
+		info, err := client.ExchangeInfo(fetchCtx)
+		if err != nil {
+			if s.Logger != nil {
+				s.Logger.Warn("failed to fetch Binance symbol display precision", "error", err)
+			}
+			return nil, err
 		}
-		return nil
-	}
-	out := make(map[string]symbolDisplayPrecision, len(info.Symbols))
-	for _, symbol := range info.Symbols {
-		symbolID := strings.ToUpper(strings.TrimSpace(symbol.Symbol))
-		if symbolID == "" {
-			continue
+		if len(info.Symbols) == 0 {
+			return nil, errors.New("Binance exchange info contains no symbols")
 		}
-		out[symbolID] = precisionFromBinanceSymbol(symbol)
-	}
-	return out
+		out := make(map[string]symbolDisplayPrecision, len(info.Symbols))
+		for _, symbol := range info.Symbols {
+			symbolID := strings.ToUpper(strings.TrimSpace(symbol.Symbol))
+			if symbolID == "" {
+				continue
+			}
+			out[symbolID] = precisionFromBinanceSymbol(symbol)
+		}
+		if len(out) == 0 {
+			return nil, errors.New("Binance exchange info contains no usable symbols")
+		}
+		return out, nil
+	})
 }
 
 func precisionFromOKXInstrument(inst okx.Instrument) symbolDisplayPrecision {

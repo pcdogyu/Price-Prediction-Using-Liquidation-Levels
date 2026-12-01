@@ -2484,7 +2484,7 @@ const tvbotHTML = `<!doctype html>
         <div class="analysis-card"><div class="label">名义价值</div><div class="value" id="positions-notional">-</div></div>
         <div class="analysis-card"><div class="label">未实现盈亏</div><div class="value" id="positions-upl">-</div></div>
         <div class="analysis-card"><div class="label">收益率</div><div class="value" id="positions-return">-</div></div>
-        <div class="analysis-card"><div class="label">USDT权益</div><div class="value" id="positions-balance">-</div></div>
+        <div class="analysis-card"><div class="label">USDT权益</div><div class="value" id="positions-balance">-</div><div class="muted" id="positions-balance-status"></div></div>
         <div class="analysis-card"><div class="label">可用USDT</div><div class="value" id="positions-available">-</div></div>
         <div class="analysis-card"><div class="label">更新时间</div><div class="value" id="positions-updated">-</div></div>
       </div>
@@ -3240,6 +3240,7 @@ const tvbotHTML = `<!doctype html>
       symbolPrecisions: {},
       balanceOverview: null,
       balanceOverviewError: "",
+      balanceOverviewLoading: false,
       analysisBalanceOverview: null,
       analysisBalanceOverviewError: "",
       analysisBalanceAPIIDs: { demo: { okx: "", binance: "", gate: "" }, live: { okx: "", binance: "", gate: "" } },
@@ -3259,6 +3260,7 @@ const tvbotHTML = `<!doctype html>
       pendingOrderGroup: "normal",
       localPendingLimitCloses: [],
       pendingOrdersError: "",
+      pendingOrdersLoading: false,
       symbols: null,
       symbolsError: "",
       symbolSort: null,
@@ -3271,8 +3273,13 @@ const tvbotHTML = `<!doctype html>
     let positionViewPollBusy = false;
     let positionRemoteLoadPromise = null;
     let positionRemoteLoadForce = false;
+    let positionRemoteLoadController = null;
     let positionSnapshotRevalidationStarted = false;
     let positionLoadSequence = 0;
+    let balanceOverviewLoad = null;
+    let balanceOverviewLoadSequence = 0;
+    let pendingOrdersLoad = null;
+    let pendingOrdersLoadSequence = 0;
     let positionEntryTimeSyncTimer = null;
     let positionEntryTimeSyncBusy = false;
     let analysisBalanceRefreshTimer = null;
@@ -3295,6 +3302,7 @@ const tvbotHTML = `<!doctype html>
     let tableColumnDropSuppressClick = false;
     let templateTitleGeneratedAt = new Date();
     const positionViewPollIntervalMs = 15 * 1000;
+    const positionPageRequestTimeoutMs = 25 * 1000;
     const positionSyncStaleAfterMs = 60 * 1000;
     const positionSnapshotMaxAgeMs = positionSyncStaleAfterMs;
     const positionSyncFailureThreshold = 3;
@@ -3660,25 +3668,52 @@ const tvbotHTML = `<!doctype html>
     }
 
     async function api(path, options) {
-      const res = await fetch(path, Object.assign({ credentials: "same-origin" }, options || {}));
-      if (res.status === 401) {
-        const appBase = (document.querySelector('meta[name="app-base"]') || {}).content || "/";
-        const loginURL = new URL(appBase, window.location.origin);
-        loginURL.searchParams.set("next", window.location.pathname + window.location.search);
-        window.location.assign(loginURL.href);
-        throw new Error("登录已过期");
+      const requestOptions = Object.assign({ credentials: "same-origin" }, options || {});
+      const timeoutMs = Math.max(0, Number(requestOptions.timeoutMs || 0));
+      delete requestOptions.timeoutMs;
+      let timeoutID = null;
+      let timeoutController = null;
+      let abortFromCaller = null;
+      const callerSignal = requestOptions.signal;
+      if (typeof AbortController !== "undefined" && (timeoutMs > 0 || callerSignal)) {
+        timeoutController = new AbortController();
+        requestOptions.signal = timeoutController.signal;
+        if (callerSignal) {
+          abortFromCaller = () => timeoutController.abort(callerSignal.reason);
+          if (callerSignal.aborted) abortFromCaller();
+          else callerSignal.addEventListener("abort", abortFromCaller, { once: true });
+        }
+        if (timeoutMs > 0) timeoutID = window.setTimeout(() => timeoutController.abort(), timeoutMs);
       }
-      const text = await res.text();
-      let data = null;
-      try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
-      if (!res.ok) {
-        const msg = data && data.message ? data.message : res.status + " " + res.statusText;
-        const error = new Error(localizeErrorMessage(msg));
-        error.code = data && (data.error || data.code) ? String(data.error || data.code) : "";
-        error.status = res.status;
-        throw error;
+      try {
+        const res = await fetch(path, requestOptions);
+        if (res.status === 401) {
+          const appBase = (document.querySelector('meta[name="app-base"]') || {}).content || "/";
+          const loginURL = new URL(appBase, window.location.origin);
+          loginURL.searchParams.set("next", window.location.pathname + window.location.search);
+          window.location.assign(loginURL.href);
+          throw new Error("登录已过期");
+        }
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+        if (!res.ok) {
+          const msg = data && data.message ? data.message : res.status + " " + res.statusText;
+          const error = new Error(localizeErrorMessage(msg));
+          error.code = data && (data.error || data.code) ? String(data.error || data.code) : "";
+          error.status = res.status;
+          throw error;
+        }
+        return data;
+      } catch (err) {
+        if (timeoutController && timeoutController.signal.aborted && !(callerSignal && callerSignal.aborted)) {
+          throw new Error("请求超过 " + Math.round(timeoutMs / 1000) + " 秒，已停止等待");
+        }
+        throw err;
+      } finally {
+        if (timeoutID !== null) window.clearTimeout(timeoutID);
+        if (callerSignal && abortFromCaller) callerSignal.removeEventListener("abort", abortFromCaller);
       }
-      return data;
     }
 
     function localizeErrorMessage(message) {
@@ -3908,6 +3943,8 @@ const tvbotHTML = `<!doctype html>
       }
       state.selectedExchange = selected;
       positionLoadSequence++;
+      if (positionRemoteLoadController) positionRemoteLoadController.abort();
+      positionRemoteLoadController = null;
       positionRemoteLoadPromise = null;
       positionRemoteLoadForce = false;
       positionSnapshotRevalidationStarted = false;
@@ -5088,14 +5125,38 @@ const tvbotHTML = `<!doctype html>
     }
 
     async function loadBalanceOverview(forceRefresh, minutes) {
-      try {
-        state.balanceOverview = await api(balanceOverviewPath(!!forceRefresh, minutes));
-        state.balanceOverviewError = "";
-      } catch (err) {
-        state.balanceOverview = null;
-        state.balanceOverviewError = err.message;
+      if (balanceOverviewLoad) {
+        if (!forceRefresh) return balanceOverviewLoad.promise;
+        balanceOverviewLoad.controller.abort();
       }
+      const requestSequence = ++balanceOverviewLoadSequence;
+      const controller = new AbortController();
+      state.balanceOverviewLoading = true;
       renderBalanceOverview();
+      const task = (async () => {
+        try {
+          const result = await api(balanceOverviewPath(!!forceRefresh, minutes), { timeoutMs: positionPageRequestTimeoutMs, signal: controller.signal });
+          if (requestSequence !== balanceOverviewLoadSequence) return;
+          state.balanceOverview = result;
+          state.balanceOverviewError = "";
+        } catch (err) {
+          if (requestSequence === balanceOverviewLoadSequence && !(controller.signal.aborted && err.name === "AbortError")) {
+            state.balanceOverviewError = err.message;
+          }
+        } finally {
+          if (requestSequence === balanceOverviewLoadSequence) {
+            state.balanceOverviewLoading = false;
+            renderBalanceOverview();
+          }
+        }
+      })();
+      balanceOverviewLoad = { promise: task, controller };
+      try {
+        await task;
+      } finally {
+        if (requestSequence === balanceOverviewLoadSequence) balanceOverviewLoad = null;
+      }
+      return state.balanceOverview;
     }
 
     async function loadAnalysisBalanceOverview(forceRefresh, minutes) {
@@ -5521,15 +5582,15 @@ const tvbotHTML = `<!doctype html>
     async function loadPositions(forceRefresh, syncMessageOverride) {
       if (!forceRefresh && loadLocalPositionSnapshot()) return { source: "local" };
       if (forceRefresh) positionSnapshotRevalidationStarted = true;
-      const requestSequence = positionLoadSequence;
       if (positionRemoteLoadPromise) {
         if (!forceRefresh || positionRemoteLoadForce) return positionRemoteLoadPromise;
-        try {
-          await positionRemoteLoadPromise;
-        } catch (_) {}
-        if (requestSequence !== positionLoadSequence) return { source: "remote", ignored: true };
-        return loadPositions(true, syncMessageOverride);
+        if (positionRemoteLoadController) positionRemoteLoadController.abort();
+        positionLoadSequence++;
+        positionRemoteLoadPromise = null;
+        positionRemoteLoadController = null;
+        positionRemoteLoadForce = false;
       }
+      const requestSequence = positionLoadSequence;
       const exchange = activeExchange();
       const refreshRemote = !!forceRefresh || state.positionSnapshotExpired;
       const syncMessage = syncMessageOverride || (!forceRefresh && state.positionSnapshotExpired
@@ -5538,9 +5599,10 @@ const tvbotHTML = `<!doctype html>
       state.positionSnapshotExpired = false;
       setPositionSyncStatus("syncing", syncMessage);
       if (state.positions) renderPositions();
+      const controller = new AbortController();
       const task = (async () => {
         try {
-          const results = await Promise.all([loadPositionExchange(exchange, refreshRemote)]);
+          const results = await Promise.all([loadPositionExchange(exchange, refreshRemote, controller.signal)]);
           const remoteResult = results[0];
           if (requestSequence !== positionLoadSequence) {
             return { source: "remote", ignored: true, result: remoteResult };
@@ -5572,12 +5634,14 @@ const tvbotHTML = `<!doctype html>
         }
       })();
       positionRemoteLoadPromise = task;
+      positionRemoteLoadController = controller;
       positionRemoteLoadForce = !!refreshRemote;
       try {
         return await task;
       } finally {
         if (positionRemoteLoadPromise === task) {
           positionRemoteLoadPromise = null;
+          positionRemoteLoadController = null;
           positionRemoteLoadForce = false;
         }
       }
@@ -5688,46 +5752,76 @@ const tvbotHTML = `<!doctype html>
     }
 
     async function loadPendingOrders(forceRefresh) {
-      const results = await Promise.all([loadPendingOrdersExchange(activeExchange(), !!forceRefresh)]);
-      const rows = [];
-      const algoRows = [];
-      let normalCount = 0;
-      let algoCount = 0;
-      results.forEach((result) => {
-        const exchange = normalizeExchange(result.exchange);
-        const apiID = result.api_id || "";
-        (Array.isArray(result.orders) ? result.orders : []).forEach((row) => {
-          const view = Object.assign({}, row, { _exchange: exchange, _api_id: apiID });
-          rememberSymbolPrecision(exchange, view);
-          rows.push(view);
-        });
-        (Array.isArray(result.algo_orders) ? result.algo_orders : []).forEach((row) => {
-          const view = Object.assign({}, row, { _exchange: exchange, _api_id: apiID });
-          rememberSymbolPrecision(exchange, view);
-          algoRows.push(view);
-        });
-        normalCount += pendingOrderNormalCount(result);
-        algoCount += pendingOrderAlgoCount(result);
-      });
-      const mergedRows = mergeLocalPendingLimitCloseOrders(rows);
-      const localCount = Math.max(0, mergedRows.length - rows.length);
-      state.pendingOrders = {
-        ok: results.some((result) => result.ok),
-        count: normalCount + localCount,
-        normal_count: normalCount + localCount,
-        algo_count: algoCount,
-        total_count: normalCount + algoCount + localCount,
-        local_pending_count: localCount,
-        refreshed_at: combinedRefreshedAt(results),
-        exchanges: results,
-        orders: mergedRows,
-        algo_orders: algoRows
-      };
-      state.pendingOrdersError = combinedErrors(results);
+      if (pendingOrdersLoad) {
+        if (!forceRefresh) return pendingOrdersLoad.promise;
+        pendingOrdersLoad.controller.abort();
+      }
+      const requestSequence = ++pendingOrdersLoadSequence;
+      const controller = new AbortController();
+      state.pendingOrdersLoading = true;
       renderPendingOrders();
+      const task = (async () => {
+        const results = await Promise.all([loadPendingOrdersExchange(activeExchange(), !!forceRefresh, controller.signal)]);
+        if (requestSequence !== pendingOrdersLoadSequence) return state.pendingOrders;
+        if (results.some((result) => !result.ok) && state.pendingOrders && state.pendingOrders.ok) {
+          state.pendingOrdersError = combinedErrors(results);
+          return state.pendingOrders;
+        }
+        const rows = [];
+        const algoRows = [];
+        let normalCount = 0;
+        let algoCount = 0;
+        results.forEach((result) => {
+          const exchange = normalizeExchange(result.exchange);
+          const apiID = result.api_id || "";
+          (Array.isArray(result.orders) ? result.orders : []).forEach((row) => {
+            const view = Object.assign({}, row, { _exchange: exchange, _api_id: apiID });
+            rememberSymbolPrecision(exchange, view);
+            rows.push(view);
+          });
+          (Array.isArray(result.algo_orders) ? result.algo_orders : []).forEach((row) => {
+            const view = Object.assign({}, row, { _exchange: exchange, _api_id: apiID });
+            rememberSymbolPrecision(exchange, view);
+            algoRows.push(view);
+          });
+          normalCount += pendingOrderNormalCount(result);
+          algoCount += pendingOrderAlgoCount(result);
+        });
+        const mergedRows = mergeLocalPendingLimitCloseOrders(rows);
+        const localCount = Math.max(0, mergedRows.length - rows.length);
+        state.pendingOrders = {
+          ok: results.some((result) => result.ok),
+          count: normalCount + localCount,
+          normal_count: normalCount + localCount,
+          algo_count: algoCount,
+          total_count: normalCount + algoCount + localCount,
+          local_pending_count: localCount,
+          refreshed_at: combinedRefreshedAt(results),
+          stale: results.some((result) => result.stale),
+          warning: results.map((result) => result.warning).filter(Boolean).join(" / "),
+          exchanges: results,
+          orders: mergedRows,
+          algo_orders: algoRows
+        };
+        state.pendingOrdersError = combinedErrors(results);
+        return state.pendingOrders;
+      })();
+      pendingOrdersLoad = { promise: task, controller };
+      try {
+        await task;
+      } catch (err) {
+        if (requestSequence === pendingOrdersLoadSequence && !controller.signal.aborted) state.pendingOrdersError = err.message;
+      } finally {
+        if (requestSequence === pendingOrdersLoadSequence) {
+          state.pendingOrdersLoading = false;
+          pendingOrdersLoad = null;
+          renderPendingOrders();
+        }
+      }
+      return state.pendingOrders;
     }
 
-    async function loadPositionExchange(exchange, forceRefresh) {
+    async function loadPositionExchange(exchange, forceRefresh, signal) {
       const qs = new URLSearchParams({ inst_type: "SWAP", exchange });
       const requestedEnv = requestedPositionEnvironment();
       const apiID = activeAPIID(exchange, positionEnvironment());
@@ -5735,7 +5829,7 @@ const tvbotHTML = `<!doctype html>
       if (requestedEnv) qs.set("env", requestedEnv);
       if (forceRefresh) qs.set("refresh", "true");
       try {
-        const result = await api("/tvbot/positions?" + qs.toString());
+        const result = await api("/tvbot/positions?" + qs.toString(), { timeoutMs: positionPageRequestTimeoutMs, signal });
         result.exchange = normalizeExchange(result.exchange || exchange);
         return result;
       } catch (err) {
@@ -5743,7 +5837,7 @@ const tvbotHTML = `<!doctype html>
       }
     }
 
-    async function loadPendingOrdersExchange(exchange, forceRefresh) {
+    async function loadPendingOrdersExchange(exchange, forceRefresh, signal) {
       const qs = new URLSearchParams({ inst_type: "SWAP", exchange });
       const requestedEnv = requestedPositionEnvironment();
       const apiID = activeAPIID(exchange, positionEnvironment());
@@ -5751,7 +5845,7 @@ const tvbotHTML = `<!doctype html>
       if (requestedEnv) qs.set("env", requestedEnv);
       if (forceRefresh) qs.set("refresh", "true");
       try {
-        const result = await api("/tvbot/pending-orders?" + qs.toString());
+        const result = await api("/tvbot/pending-orders?" + qs.toString(), { timeoutMs: positionPageRequestTimeoutMs, signal });
         result.exchange = normalizeExchange(result.exchange || exchange);
         return result;
       } catch (err) {
@@ -5830,7 +5924,7 @@ const tvbotHTML = `<!doctype html>
     function pendingOrdersSummaryText(response) {
       const exchanges = response && Array.isArray(response.exchanges) ? response.exchanges : [];
       if (exchanges.length === 0) return "-";
-      return [activeExchange()].map((exchange) => {
+      const summary = [activeExchange()].map((exchange) => {
         const result = exchanges.find((item) => normalizeExchange(item && item.exchange) === exchange);
         const localCount = exchange === activeExchange() ? pendingOrderCountValue(response, "local_pending_count", 0) : 0;
         const label = exchangeLabel(exchange);
@@ -5840,6 +5934,8 @@ const tvbotHTML = `<!doctype html>
         if (exchange === "binance") return "Binance 普通单 " + (pendingOrderNormalCount(result) + localCount) + " / 算法单 " + pendingOrderAlgoCount(result);
         return label + " 普通单 " + (pendingOrderNormalCount(result) + localCount) + " / 算法单 " + pendingOrderAlgoCount(result);
       }).join(" . ");
+      if (response && response.stale && response.warning) return summary + " · " + response.warning;
+      return summary;
     }
 
     function pendingOrderGroupCount(group) {
@@ -5866,13 +5962,22 @@ const tvbotHTML = `<!doctype html>
 
     async function loadPositionView(forceRefresh) {
       const positionTask = loadPositions(!!forceRefresh);
-      const tasks = [positionTask, loadPendingOrders(!!forceRefresh)];
-      if (forceRefresh || !state.balanceOverview) tasks.push(loadBalanceOverview(!!forceRefresh, 0));
-      const results = await Promise.all(tasks);
+      loadPendingOrders(!!forceRefresh).catch((err) => {
+        state.pendingOrdersError = err.message;
+        renderPendingOrders();
+      });
+      if (forceRefresh || !state.balanceOverview) {
+        loadBalanceOverview(!!forceRefresh, 0).catch((err) => {
+          state.balanceOverviewError = err.message;
+          renderBalanceOverview();
+        });
+      }
+      const result = await positionTask;
       renderPositions();
-      if (!forceRefresh && results[0] && results[0].source === "local") {
+      if (!forceRefresh && result && result.source === "local") {
         revalidatePositionSnapshotInBackground();
       }
+      return result;
     }
 
     function revalidatePositionSnapshotInBackground() {
@@ -5888,8 +5993,8 @@ const tvbotHTML = `<!doctype html>
         button.disabled = true;
       }
       try {
-        await loadPositionView(true);
-        toast("持仓、余额和挂单已刷新");
+        const result = await loadPositionView(true);
+        toast(result && result.ok === false ? "持仓同步失败；余额和挂单仍在后台更新" : "持仓已刷新；余额和挂单在后台更新");
       } finally {
         if (button) {
           button.removeAttribute("aria-busy");
@@ -6113,7 +6218,7 @@ const tvbotHTML = `<!doctype html>
         const prefix = "overview-" + exchange;
         const label = exchangeLabel(exchange);
         if (!item) {
-          $(prefix + "-status").textContent = state.balanceOverviewError || "-";
+          $(prefix + "-status").textContent = state.balanceOverviewLoading ? "余额同步中" : (state.balanceOverviewError || "-");
           $(prefix + "-eq").textContent = "-";
           $(prefix + "-avail").textContent = "-";
           $(prefix + "-api").textContent = "-";
@@ -7066,6 +7171,15 @@ const tvbotHTML = `<!doctype html>
       const configured = !!(item && item.configured);
       $("positions-balance").textContent = usdt ? balanceAmount(usdt.eq_usd || usdt.eq) : "-";
       $("positions-available").textContent = usdt ? balanceAmount(usdt.avail_bal || usdt.avail_eq) : "-";
+      const balanceStatus = $("positions-balance-status");
+      if (balanceStatus) {
+        const statusParts = [];
+        if (item && item.status === "stale") statusParts.push("最近成功数据");
+        if (state.balanceOverviewLoading) statusParts.push(usdt ? "更新中" : "余额同步中");
+        if (state.balanceOverviewError) statusParts.push(usdt ? "更新失败" : state.balanceOverviewError);
+        if (item && item.error && item.status === "stale") statusParts.push("上游暂不可用");
+        balanceStatus.textContent = statusParts.join(" · ");
+      }
       if (item && !configured && !usdt) {
         $("positions-balance").title = exchangeLabel(exchange) + " 当前环境未配置 API";
         $("positions-available").title = $("positions-balance").title;
@@ -7803,16 +7917,19 @@ const tvbotHTML = `<!doctype html>
       const colspan = tableColumnCount("pending_orders");
       const rows = pendingOrderDisplayRows();
       if (!state.pendingOrders) {
-        $("pending-orders-updated").textContent = state.pendingOrdersError || "-";
-        $("pending-order-rows").innerHTML = '<tr><td colspan="' + colspan + '" class="muted">' + escapeHTML(state.pendingOrdersError || "-") + '</td></tr>';
+        const status = state.pendingOrdersLoading ? "挂单同步中" : (state.pendingOrdersError || "-");
+        $("pending-orders-updated").textContent = status;
+        $("pending-order-rows").innerHTML = '<tr><td colspan="' + colspan + '" class="muted">' + escapeHTML(status) + '</td></tr>';
         return;
       }
       const pendingReady = state.pendingOrders && state.pendingOrders.ok;
-      $("pending-orders-updated").textContent = pendingReady ? pendingOrdersSummaryText(state.pendingOrders) : state.pendingOrdersError || "-";
+      const summary = pendingReady ? pendingOrdersSummaryText(state.pendingOrders) : state.pendingOrdersError || "-";
+      $("pending-orders-updated").textContent = state.pendingOrdersLoading ? summary + " · 正在更新" : summary;
       const orderRows = rows.map((row) => {
         return "<tr>" + columnDefs.map((col) => col.cell(row)).join("") + "</tr>";
       }).join("");
-      const warningRow = state.pendingOrdersError ? '<tr><td colspan="' + colspan + '" class="muted">' + escapeHTML(state.pendingOrdersError) + '</td></tr>' : "";
+      const warning = state.pendingOrdersError || (state.pendingOrders.stale ? state.pendingOrders.warning : "");
+      const warningRow = warning ? '<tr><td colspan="' + colspan + '" class="muted">' + escapeHTML(warning) + '</td></tr>' : "";
       const emptyText = state.pendingOrderGroup === "algo" ? "暂无当前算法订单" : "暂无当前挂单";
       $("pending-order-rows").innerHTML = orderRows + warningRow || '<tr><td colspan="' + colspan + '" class="muted">' + emptyText + '</td></tr>';
     }

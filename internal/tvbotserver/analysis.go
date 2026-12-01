@@ -816,6 +816,9 @@ func (s *Server) sampleGateUSDTBalance(ctx context.Context, cfg config.Config, r
 }
 
 func (s *Server) handleBalanceOverview(w http.ResponseWriter, r *http.Request) {
+	metricWriter, finishMetric := s.trackTVBotReadEndpoint(w, r, "balances/overview")
+	defer finishMetric()
+	w = metricWriter
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET is allowed")
 		return
@@ -824,6 +827,8 @@ func (s *Server) handleBalanceOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "not_configured", "order database is not configured")
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
 	cfg, err := configForRequestedTradeEnv(s.ConfigStore.Get(), r.URL.Query().Get("env"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_environment", err.Error())
@@ -835,18 +840,25 @@ func (s *Server) handleBalanceOverview(w http.ResponseWriter, r *http.Request) {
 	okxAPIID := strings.TrimSpace(r.URL.Query().Get("api_id"))
 	binanceAPIID := strings.TrimSpace(r.URL.Query().Get("binance_api_id"))
 	primary := s.primaryExchangeForConfig(cfg)
-	writeJSON(w, http.StatusOK, balanceOverviewResponse{
+	response := balanceOverviewResponse{
 		OK:          true,
 		Env:         envName,
 		Days:        days,
 		Minutes:     minutes,
 		RefreshedAt: now.UTC(),
 		Exchanges: []exchangeBalanceOverview{
-			balanceOverviewForExchange(r.Context(), s, cfg, primary, trading.ExchangeOKX, envName, okxAPIID, minutes, now),
-			balanceOverviewForExchange(r.Context(), s, cfg, primary, trading.ExchangeBinance, envName, binanceAPIID, minutes, now),
-			balanceOverviewForExchange(r.Context(), s, cfg, primary, trading.ExchangeGate, envName, strings.TrimSpace(r.URL.Query().Get("gate_api_id")), minutes, now),
+			balanceOverviewForExchange(ctx, s, cfg, primary, trading.ExchangeOKX, envName, okxAPIID, minutes, now),
+			balanceOverviewForExchange(ctx, s, cfg, primary, trading.ExchangeBinance, envName, binanceAPIID, minutes, now),
+			balanceOverviewForExchange(ctx, s, cfg, primary, trading.ExchangeGate, envName, strings.TrimSpace(r.URL.Query().Get("gate_api_id")), minutes, now),
 		},
-	})
+	}
+	for _, exchange := range response.Exchanges {
+		if exchange.Status == "stale" {
+			metricWriter.staleData = true
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func balanceOverviewForExchange(ctx context.Context, s *Server, cfg config.Config, primary, exchange, envName, requestedAPIID string, minutes int, now time.Time) exchangeBalanceOverview {
