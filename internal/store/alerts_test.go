@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -278,7 +279,9 @@ func TestDirectionRepairOnlyUpdatesRowsAfterD46f114(t *testing.T) {
 	newAlert := alertRow("direction-new-alert", "BTCUSDT", "long", newAt, domain.AlertStateAggressive)
 	newAlert.TradeSide = "short"
 	newAlert.FilterReason = "low_zscore_long_liquidation_open_short"
-	for _, row := range []domain.LiquidationAlert{oldAlert, newAlert} {
+	reasonOnlyAlert := alertRow("direction-reason-only-alert", "BTCUSDT", "long", newAt, domain.AlertStateAggressive)
+	reasonOnlyAlert.FilterReason = "low_zscore_long_liquidation_open_short"
+	for _, row := range []domain.LiquidationAlert{oldAlert, newAlert, reasonOnlyAlert} {
 		if _, err := store.SaveLiquidationAlert(ctx, row); err != nil {
 			t.Fatal(err)
 		}
@@ -297,6 +300,21 @@ func TestDirectionRepairOnlyUpdatesRowsAfterD46f114(t *testing.T) {
 		if _, err := store.SaveTradeSignal(ctx, row); err != nil {
 			t.Fatal(err)
 		}
+	}
+	reasonOnlySignal := signalRow("direction-reason-only-signal", "BTCUSDT", domain.SignalAggressive, "long", newAt)
+	reasonOnlySignal.FilterReason = "low_zscore_long_liquidation_open_short"
+	if _, err := store.SaveTradeSignal(ctx, reasonOnlySignal); err != nil {
+		t.Fatal(err)
+	}
+	lastBatchSignalID := ""
+	for index := 0; index < 520; index++ {
+		batchSignal := signalRow(fmt.Sprintf("direction-batch-%03d", index), "BTCUSDT", domain.SignalAggressive, "short", newAt)
+		batchSignal.LiquidationSide = "long"
+		batchSignal.FilterReason = "low_zscore_long_liquidation_open_short"
+		if _, err := store.SaveTradeSignal(ctx, batchSignal); err != nil {
+			t.Fatal(err)
+		}
+		lastBatchSignalID = batchSignal.ID
 	}
 
 	if err := store.migrate(ctx); err != nil {
@@ -317,6 +335,13 @@ func TestDirectionRepairOnlyUpdatesRowsAfterD46f114(t *testing.T) {
 	if gotNewAlert.TradeSide != "long" || gotNewAlert.FilterReason != "low_zscore_long_liquidation_open_long" {
 		t.Fatalf("post-cutover alert was not repaired: %+v", gotNewAlert)
 	}
+	gotReasonOnlyAlert, err := store.LiquidationAlertByID(ctx, reasonOnlyAlert.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotReasonOnlyAlert.TradeSide != "long" || gotReasonOnlyAlert.FilterReason != "low_zscore_long_liquidation_open_long" {
+		t.Fatalf("post-cutover alert with only a stale reason was not repaired: %+v", gotReasonOnlyAlert)
+	}
 
 	gotOldSignal, err := store.TradeSignalByID(ctx, oldSignal.ID)
 	if err != nil {
@@ -331,6 +356,20 @@ func TestDirectionRepairOnlyUpdatesRowsAfterD46f114(t *testing.T) {
 	}
 	if gotNewSignal.Side != "long" || gotNewSignal.FilterReason != "low_zscore_long_liquidation_open_long" {
 		t.Fatalf("post-cutover signal was not repaired: %+v", gotNewSignal)
+	}
+	gotReasonOnlySignal, err := store.TradeSignalByID(ctx, reasonOnlySignal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotReasonOnlySignal.Side != "long" || gotReasonOnlySignal.FilterReason != "low_zscore_long_liquidation_open_long" {
+		t.Fatalf("post-cutover signal with only a stale reason was not repaired: %+v", gotReasonOnlySignal)
+	}
+	gotLastBatchSignal, err := store.TradeSignalByID(ctx, lastBatchSignalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotLastBatchSignal.Side != "long" || gotLastBatchSignal.FilterReason != "low_zscore_long_liquidation_open_long" {
+		t.Fatalf("direction repair did not continue past a full batch: %+v", gotLastBatchSignal)
 	}
 	gotValueSignal, err := store.TradeSignalByID(ctx, valueSignal.ID)
 	if err != nil {

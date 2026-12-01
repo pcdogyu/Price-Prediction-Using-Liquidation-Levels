@@ -156,45 +156,65 @@ func (s *Store) repairLiquidationDirectionRowsOn(ctx context.Context, db *sql.DB
 	defer tx.Rollback()
 
 	type payloadRow struct {
+		rowID   int64
 		id      string
 		payload []byte
 	}
-	loadRows := func(query string) ([]payloadRow, error) {
-		rows, queryErr := tx.QueryContext(ctx, query, liquidationDirectionRepairCutoverUnixMilli)
-		if queryErr != nil {
-			return nil, queryErr
-		}
-		defer rows.Close()
-		out := []payloadRow{}
-		for rows.Next() {
-			var row payloadRow
-			if queryErr = rows.Scan(&row.id, &row.payload); queryErr != nil {
-				return nil, queryErr
+	processRows := func(table, timeColumn, candidatePredicate string, repair func(payloadRow) error) error {
+		const batchSize = 512
+		var lastRowID int64
+		query := fmt.Sprintf(`SELECT rowid,id,payload FROM %s WHERE %s>=? AND rowid>? AND (%s) ORDER BY rowid LIMIT ?`, table, timeColumn, candidatePredicate)
+		for {
+			rows, queryErr := tx.QueryContext(ctx, query, liquidationDirectionRepairCutoverUnixMilli, lastRowID, batchSize)
+			if queryErr != nil {
+				return queryErr
 			}
-			out = append(out, row)
+			batch := make([]payloadRow, 0, batchSize)
+			for rows.Next() {
+				var row payloadRow
+				if queryErr = rows.Scan(&row.rowID, &row.id, &row.payload); queryErr != nil {
+					break
+				}
+				batch = append(batch, row)
+			}
+			if queryErr == nil {
+				queryErr = rows.Err()
+			}
+			closeErr := rows.Close()
+			if queryErr != nil {
+				return queryErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			if len(batch) == 0 {
+				return nil
+			}
+			for _, row := range batch {
+				if queryErr = repair(row); queryErr != nil {
+					return queryErr
+				}
+				lastRowID = row.rowID
+			}
 		}
-		if queryErr = rows.Err(); queryErr != nil {
-			return nil, queryErr
-		}
-		return out, nil
 	}
 
-	alertRows, err := loadRows(`SELECT id,payload FROM liquidation_alerts WHERE trigger_ts>=?`)
-	if err != nil {
-		return err
-	}
-	for _, row := range alertRows {
+	alertCandidates := `lower(trim(COALESCE(json_extract(payload,'$.side'),''))) IN ('long','short') AND (
+	COALESCE(json_extract(payload,'$.trade_side'),'') <> lower(trim(COALESCE(json_extract(payload,'$.side'),''))) OR
+	instr(COALESCE(json_extract(payload,'$.filter_reason'),''),'long_liquidation_open_short')>0 OR
+	instr(COALESCE(json_extract(payload,'$.filter_reason'),''),'short_liquidation_open_long')>0)`
+	if err = processRows("liquidation_alerts", "trigger_ts", alertCandidates, func(row payloadRow) error {
 		var alert domain.LiquidationAlert
-		if err = json.Unmarshal(row.payload, &alert); err != nil {
-			return fmt.Errorf("decode liquidation alert %s during direction repair: %w", row.id, err)
+		if decodeErr := json.Unmarshal(row.payload, &alert); decodeErr != nil {
+			return fmt.Errorf("decode liquidation alert %s during direction repair: %w", row.id, decodeErr)
 		}
 		side := normalizedLiquidationSide(alert.Side)
 		if side == "" {
-			continue
+			return nil
 		}
 		reason := repairLiquidationDirectionReason(alert.FilterReason)
 		if alert.TradeSide == side && reason == alert.FilterReason {
-			continue
+			return nil
 		}
 		alert.TradeSide = side
 		alert.FilterReason = reason
@@ -202,27 +222,30 @@ func (s *Store) repairLiquidationDirectionRowsOn(ctx context.Context, db *sql.DB
 		if marshalErr != nil {
 			return fmt.Errorf("encode liquidation alert %s during direction repair: %w", row.id, marshalErr)
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE liquidation_alerts SET payload=? WHERE id=?`, payload, row.id); err != nil {
-			return err
+		if _, updateErr := tx.ExecContext(ctx, `UPDATE liquidation_alerts SET payload=? WHERE id=?`, payload, row.id); updateErr != nil {
+			return updateErr
 		}
-	}
-
-	signalRows, err := loadRows(`SELECT id,payload FROM trade_signals WHERE created_ts>=?`)
-	if err != nil {
+		return nil
+	}); err != nil {
 		return err
 	}
-	for _, row := range signalRows {
+
+	signalCandidates := `lower(trim(COALESCE(json_extract(payload,'$.liquidation_side'),''))) IN ('long','short') AND (
+	COALESCE(json_extract(payload,'$.side'),'') <> lower(trim(COALESCE(json_extract(payload,'$.liquidation_side'),''))) OR
+	instr(COALESCE(json_extract(payload,'$.filter_reason'),''),'long_liquidation_open_short')>0 OR
+	instr(COALESCE(json_extract(payload,'$.filter_reason'),''),'short_liquidation_open_long')>0)`
+	if err = processRows("trade_signals", "created_ts", signalCandidates, func(row payloadRow) error {
 		var signal domain.TradeSignal
-		if err = json.Unmarshal(row.payload, &signal); err != nil {
-			return fmt.Errorf("decode trade signal %s during direction repair: %w", row.id, err)
+		if decodeErr := json.Unmarshal(row.payload, &signal); decodeErr != nil {
+			return fmt.Errorf("decode trade signal %s during direction repair: %w", row.id, decodeErr)
 		}
 		side := normalizedLiquidationSide(signal.LiquidationSide)
 		if side == "" {
-			continue
+			return nil
 		}
 		reason := repairLiquidationDirectionReason(signal.FilterReason)
 		if signal.Side == side && reason == signal.FilterReason {
-			continue
+			return nil
 		}
 		signal.Side = side
 		signal.FilterReason = reason
@@ -230,9 +253,12 @@ func (s *Store) repairLiquidationDirectionRowsOn(ctx context.Context, db *sql.DB
 		if marshalErr != nil {
 			return fmt.Errorf("encode trade signal %s during direction repair: %w", row.id, marshalErr)
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE trade_signals SET side=?,payload=? WHERE id=?`, side, payload, row.id); err != nil {
-			return err
+		if _, updateErr := tx.ExecContext(ctx, `UPDATE trade_signals SET side=?,payload=? WHERE id=?`, side, payload, row.id); updateErr != nil {
+			return updateErr
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	return tx.Commit()
