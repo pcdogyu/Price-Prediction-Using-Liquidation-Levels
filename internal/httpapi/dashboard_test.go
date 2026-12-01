@@ -175,10 +175,13 @@ func TestDashboardNavigationUsesScrollableMobileMenu(t *testing.T) {
 func TestPagesCSSHasUnifiedButtonMotion(t *testing.T) {
 	styles := string(pagesCSS)
 	for _, marker := range []string{
-		`:where(button, .btn, [role="button"], .kline-back a)`,
+		`:where(button, .btn, [role="button"], .kline-back a, summary.alerts-panel-summary)`,
 		`button:not(:disabled):not([aria-disabled="true"]):not(.is-disabled):hover`,
 		`button:not(:disabled):not([aria-disabled="true"]):not(.is-disabled):active`,
 		`button:focus-visible`,
+		`summary.alerts-panel-summary:hover`,
+		`summary.alerts-panel-summary:active`,
+		`summary.alerts-panel-summary:focus-visible`,
 		`button[aria-busy="true"]::before`,
 		`@keyframes shared-button-spin`,
 		`@media(prefers-reduced-motion:reduce)`,

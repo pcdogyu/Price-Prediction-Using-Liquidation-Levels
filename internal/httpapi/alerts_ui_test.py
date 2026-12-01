@@ -209,11 +209,14 @@ with sync_playwright() as playwright:
     expect(page.locator("#alerts-history-rows")).to_contain_text("Donchian过滤")
     expect(page.locator("#alerts-history-rows")).to_contain_text("VAL/VAH过滤")
     expect(page.locator("#alerts-history-rows")).to_contain_text("交易所刷单策略过滤")
+    expect(page.locator("#alerts-panel-history")).to_have_attribute("open", "")
+    expect(page.locator("#alerts-panel-backtest")).not_to_have_attribute("open", "")
     expect(page.locator("#alerts-history-rows").locator("tr").nth(0).locator("td").nth(2)).to_contain_text("VWAP过滤 · Donchian过滤")
     expect(page.locator("#alerts-history-rows").locator("tr").nth(4).locator("td").nth(2)).not_to_contain_text("VWAP过滤")
     expect(page.locator("#alerts-history-rows").locator("tr").nth(4).locator("td").nth(2)).not_to_contain_text("Donchian过滤")
     expect(page.locator(".alerts-close-only-prefix")).to_have_count(5)
     expect(page.locator(".alerts-order-trigger")).to_have_count(20)
+    page.locator("#alerts-panel-order-settings > summary").click()
     expect(page.get_by_text("策略开关", exact=True)).to_be_visible()
     expect(page.locator("#alerts-history-rows")).to_contain_text("做多 gamma忽略")
     assert page.locator(".gamma-ignored").count() == 2
@@ -252,6 +255,7 @@ with sync_playwright() as playwright:
     page.locator("#alerts-apply").click()
     expect(page.locator("#alerts-history-rows tr")).to_have_count(20)
 
+    page.locator("#alerts-panel-settings > summary").click()
     value_area_filter = page.locator("#alerts-value-area-filter")
     expect(value_area_filter).to_be_checked()
     value_area_filter.uncheck()
@@ -262,6 +266,7 @@ with sync_playwright() as playwright:
     expect(page.locator("#alerts-strategy-status")).to_contain_text("已自动保存", timeout=10000)
     assert strategy_posts[-1]["value_area_filter_enabled"] is True
 
+    page.locator("#alerts-panel-backtest > summary").click()
     page.locator("#alerts-backtest-run").click()
     expect(page.locator("#alerts-backtest-rows tr")).to_have_count(150)
     expect(page.locator("#alerts-backtest-value-area-coverage")).to_have_text("VAL/VAH 快照覆盖 18 / 24 个爆仓事件")
