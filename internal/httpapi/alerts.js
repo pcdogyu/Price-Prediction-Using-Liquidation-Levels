@@ -671,6 +671,7 @@
     const params = new URLSearchParams({ symbol: $('alerts-symbol').value.trim(), kind: $('alerts-kind').value, filter: $('alerts-filter').value, notification });
     if (cursor) params.set('cursor', cursor);
     if (replay && !notification) params.set('replay', '1');
+    else params.set('stored', '1');
     $('alerts-history-status').textContent = '正在读取…';
     $('alerts-prev').disabled = true;
     $('alerts-next').disabled = true;
