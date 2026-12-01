@@ -155,109 +155,25 @@ func (s *Store) repairLiquidationDirectionRowsOn(ctx context.Context, db *sql.DB
 	}
 	defer tx.Rollback()
 
-	type payloadRow struct {
-		rowID   int64
-		id      string
-		payload []byte
-	}
-	processRows := func(table, timeColumn, candidatePredicate string, repair func(payloadRow) error) error {
-		const batchSize = 512
-		var lastRowID int64
-		query := fmt.Sprintf(`SELECT rowid,id,payload FROM %s WHERE %s>=? AND rowid>? AND (%s) ORDER BY rowid LIMIT ?`, table, timeColumn, candidatePredicate)
-		for {
-			rows, queryErr := tx.QueryContext(ctx, query, liquidationDirectionRepairCutoverUnixMilli, lastRowID, batchSize)
-			if queryErr != nil {
-				return queryErr
-			}
-			batch := make([]payloadRow, 0, batchSize)
-			for rows.Next() {
-				var row payloadRow
-				if queryErr = rows.Scan(&row.rowID, &row.id, &row.payload); queryErr != nil {
-					break
-				}
-				batch = append(batch, row)
-			}
-			if queryErr == nil {
-				queryErr = rows.Err()
-			}
-			closeErr := rows.Close()
-			if queryErr != nil {
-				return queryErr
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			if len(batch) == 0 {
-				return nil
-			}
-			for _, row := range batch {
-				if queryErr = repair(row); queryErr != nil {
-					return queryErr
-				}
-				lastRowID = row.rowID
-			}
-		}
-	}
-
-	alertCandidates := `lower(trim(COALESCE(json_extract(payload,'$.side'),''))) IN ('long','short') AND (
-	COALESCE(json_extract(payload,'$.trade_side'),'') <> lower(trim(COALESCE(json_extract(payload,'$.side'),''))) OR
-	instr(COALESCE(json_extract(payload,'$.filter_reason'),''),'long_liquidation_open_short')>0 OR
-	instr(COALESCE(json_extract(payload,'$.filter_reason'),''),'short_liquidation_open_long')>0)`
-	if err = processRows("liquidation_alerts", "trigger_ts", alertCandidates, func(row payloadRow) error {
-		var alert domain.LiquidationAlert
-		if decodeErr := json.Unmarshal(row.payload, &alert); decodeErr != nil {
-			return fmt.Errorf("decode liquidation alert %s during direction repair: %w", row.id, decodeErr)
-		}
-		side := normalizedLiquidationSide(alert.Side)
-		if side == "" {
-			return nil
-		}
-		reason := repairLiquidationDirectionReason(alert.FilterReason)
-		if alert.TradeSide == side && reason == alert.FilterReason {
-			return nil
-		}
-		alert.TradeSide = side
-		alert.FilterReason = reason
-		payload, marshalErr := json.Marshal(alert)
-		if marshalErr != nil {
-			return fmt.Errorf("encode liquidation alert %s during direction repair: %w", row.id, marshalErr)
-		}
-		if _, updateErr := tx.ExecContext(ctx, `UPDATE liquidation_alerts SET payload=? WHERE id=?`, payload, row.id); updateErr != nil {
-			return updateErr
-		}
-		return nil
-	}); err != nil {
+	alertSide := `lower(trim(COALESCE(json_extract(payload,'$.side'),'')))`
+	alertReason := `COALESCE(json_extract(payload,'$.filter_reason'),'')`
+	alertReasonNeedsRepair := fmt.Sprintf("instr(%s,'long_liquidation_open_short')>0 OR instr(%s,'short_liquidation_open_long')>0", alertReason, alertReason)
+	alertCandidates := fmt.Sprintf("%s IN ('long','short') AND (COALESCE(json_extract(payload,'$.trade_side'),'')<>%s OR %s)", alertSide, alertSide, alertReasonNeedsRepair)
+	alertReasonFixed := fmt.Sprintf("replace(replace(%s,'long_liquidation_open_short','long_liquidation_open_long'),'short_liquidation_open_long','short_liquidation_open_short')", alertReason)
+	alertPayload := fmt.Sprintf("CASE WHEN (%s) THEN json_set(payload,'$.trade_side',%s,'$.filter_reason',%s) ELSE json_set(payload,'$.trade_side',%s) END", alertReasonNeedsRepair, alertSide, alertReasonFixed, alertSide)
+	alertQuery := fmt.Sprintf(`UPDATE liquidation_alerts SET payload=%s WHERE trigger_ts>=? AND (%s)`, alertPayload, alertCandidates)
+	if _, err = tx.ExecContext(ctx, alertQuery, liquidationDirectionRepairCutoverUnixMilli); err != nil {
 		return err
 	}
 
-	signalCandidates := `lower(trim(COALESCE(json_extract(payload,'$.liquidation_side'),''))) IN ('long','short') AND (
-	COALESCE(json_extract(payload,'$.side'),'') <> lower(trim(COALESCE(json_extract(payload,'$.liquidation_side'),''))) OR
-	instr(COALESCE(json_extract(payload,'$.filter_reason'),''),'long_liquidation_open_short')>0 OR
-	instr(COALESCE(json_extract(payload,'$.filter_reason'),''),'short_liquidation_open_long')>0)`
-	if err = processRows("trade_signals", "created_ts", signalCandidates, func(row payloadRow) error {
-		var signal domain.TradeSignal
-		if decodeErr := json.Unmarshal(row.payload, &signal); decodeErr != nil {
-			return fmt.Errorf("decode trade signal %s during direction repair: %w", row.id, decodeErr)
-		}
-		side := normalizedLiquidationSide(signal.LiquidationSide)
-		if side == "" {
-			return nil
-		}
-		reason := repairLiquidationDirectionReason(signal.FilterReason)
-		if signal.Side == side && reason == signal.FilterReason {
-			return nil
-		}
-		signal.Side = side
-		signal.FilterReason = reason
-		payload, marshalErr := json.Marshal(signal)
-		if marshalErr != nil {
-			return fmt.Errorf("encode trade signal %s during direction repair: %w", row.id, marshalErr)
-		}
-		if _, updateErr := tx.ExecContext(ctx, `UPDATE trade_signals SET side=?,payload=? WHERE id=?`, side, payload, row.id); updateErr != nil {
-			return updateErr
-		}
-		return nil
-	}); err != nil {
+	signalSide := `lower(trim(COALESCE(json_extract(payload,'$.liquidation_side'),'')))`
+	signalReason := `COALESCE(json_extract(payload,'$.filter_reason'),'')`
+	signalReasonNeedsRepair := fmt.Sprintf("instr(%s,'long_liquidation_open_short')>0 OR instr(%s,'short_liquidation_open_long')>0", signalReason, signalReason)
+	signalCandidates := fmt.Sprintf("%s IN ('long','short') AND (COALESCE(json_extract(payload,'$.side'),'')<>%s OR %s)", signalSide, signalSide, signalReasonNeedsRepair)
+	signalReasonFixed := fmt.Sprintf("replace(replace(%s,'long_liquidation_open_short','long_liquidation_open_long'),'short_liquidation_open_long','short_liquidation_open_short')", signalReason)
+	signalPayload := fmt.Sprintf("CASE WHEN (%s) THEN json_set(payload,'$.side',%s,'$.filter_reason',%s) ELSE json_set(payload,'$.side',%s) END", signalReasonNeedsRepair, signalSide, signalReasonFixed, signalSide)
+	signalQuery := fmt.Sprintf(`UPDATE trade_signals SET side=%s,payload=%s WHERE created_ts>=? AND (%s)`, signalSide, signalPayload, signalCandidates)
+	if _, err = tx.ExecContext(ctx, signalQuery, liquidationDirectionRepairCutoverUnixMilli); err != nil {
 		return err
 	}
 
