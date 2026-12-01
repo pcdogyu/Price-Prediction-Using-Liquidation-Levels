@@ -17,8 +17,28 @@ var fetchAggregateTrades = exchange.BinanceAggregateTrades
 
 const volumeProfileBackfillRetryDelay = 30 * time.Second
 const volumeBackfillTaskTimeout = 30 * time.Second
+const volumeBackfillTimeoutInitialDelay = time.Minute
+const volumeBackfillTimeoutMaxDelay = 15 * time.Minute
 
 var errVolumeBackfillQueueFull = errors.New("volume profile backfill queue is full")
+
+func volumeBackfillTimeoutDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+
+	delay := volumeBackfillTimeoutInitialDelay
+	for i := 1; i < attempt; i++ {
+		if delay > volumeBackfillTimeoutMaxDelay/2 {
+			return volumeBackfillTimeoutMaxDelay
+		}
+		delay *= 2
+	}
+	if delay > volumeBackfillTimeoutMaxDelay {
+		return volumeBackfillTimeoutMaxDelay
+	}
+	return delay
+}
 
 func (s *Service) startVolumeProfiles(ctx context.Context) {
 	bootstrapSymbols := s.volumeBootstrapSymbols()
@@ -207,17 +227,25 @@ func (s *Service) volumeBackfillLoop(ctx context.Context) {
 			delete(s.volumePending, symbol)
 			delete(s.volumeActive, symbol)
 			if timedOut {
-				delete(s.volumeBackfillRetryAt, symbol)
+				if s.volumeBackfillTimeouts == nil {
+					s.volumeBackfillTimeouts = make(map[string]int)
+				}
+				s.volumeBackfillTimeouts[symbol]++
+				attempt := s.volumeBackfillTimeouts[symbol]
+				retryDelay := volumeBackfillTimeoutDelay(attempt)
+				if s.volumeBackfillRetryAt == nil {
+					s.volumeBackfillRetryAt = make(map[string]time.Time)
+				}
+				s.volumeBackfillRetryAt[symbol] = time.Now().Add(retryDelay)
 				s.volumeMu.Unlock()
 				if s.log != nil {
-					s.log.Warn("aggregate trade replay timed out; resuming from saved cursor", "symbol", symbol, "timeout", volumeBackfillTaskTimeout)
+					s.log.Warn("aggregate trade replay timed out; resuming from saved cursor", "symbol", symbol, "timeout", volumeBackfillTaskTimeout, "retry_after", retryDelay)
 				}
-				if err := s.enqueueVolumeProfileBackfill(ctx, symbol, false, true); err != nil && ctx.Err() == nil && s.log != nil {
-					s.log.Warn("aggregate trade replay could not be rescheduled", "symbol", symbol, "error", err)
-				}
+				s.scheduleVolumeBackfillRetry(ctx, symbol, retryDelay)
 				continue
 			}
 			if err != nil {
+				delete(s.volumeBackfillTimeouts, symbol)
 				if s.volumeBackfillRetryAt == nil {
 					s.volumeBackfillRetryAt = make(map[string]time.Time)
 				}
@@ -229,6 +257,7 @@ func (s *Service) volumeBackfillLoop(ctx context.Context) {
 				}
 				continue
 			}
+			delete(s.volumeBackfillTimeouts, symbol)
 			delete(s.volumeBackfillError, symbol)
 			// A profile can remain stale after a successful sync when the exchange
 			// has no newer trades. Cool down repeated session refreshes in that case.
@@ -247,6 +276,23 @@ func (s *Service) volumeBackfillLoop(ctx context.Context) {
 			s.requeueIncompleteVolumeProfile(ctx, symbol)
 		}
 	}
+}
+
+func (s *Service) scheduleVolumeBackfillRetry(ctx context.Context, symbol string, delay time.Duration) {
+	time.AfterFunc(delay, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := s.enqueueVolumeProfileBackfill(ctx, symbol, false, false); err != nil {
+			if errors.Is(err, errVolumeBackfillQueueFull) {
+				s.scheduleVolumeBackfillRetry(ctx, symbol, volumeProfileBackfillRetryDelay)
+				return
+			}
+			if ctx.Err() == nil && s.log != nil {
+				s.log.Warn("aggregate trade replay retry enqueue failed", "symbol", symbol, "error", err)
+			}
+		}
+	})
 }
 
 func (s *Service) requeueIncompleteVolumeProfile(ctx context.Context, symbol string) {
@@ -387,6 +433,7 @@ func (s *Service) enqueueVolumeProfileBackfillPriority(ctx context.Context, symb
 	}
 	s.volumeRequested[symbol] = struct{}{}
 	if complete && !refreshCompleted {
+		delete(s.volumeBackfillTimeouts, symbol)
 		s.volumeMu.Unlock()
 		return nil
 	}

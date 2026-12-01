@@ -44,6 +44,59 @@ func TestVolumeBootstrapSymbolsFallsBackToBTCAndETH(t *testing.T) {
 	}
 }
 
+func TestVolumeBackfillTimeoutDelayExponentialAndBounded(t *testing.T) {
+	tests := []struct {
+		attempt int
+		want    time.Duration
+	}{
+		{attempt: 0, want: time.Minute},
+		{attempt: 1, want: time.Minute},
+		{attempt: 2, want: 2 * time.Minute},
+		{attempt: 3, want: 4 * time.Minute},
+		{attempt: 4, want: 8 * time.Minute},
+		{attempt: 5, want: 15 * time.Minute},
+		{attempt: 20, want: 15 * time.Minute},
+	}
+	for _, tt := range tests {
+		if got := volumeBackfillTimeoutDelay(tt.attempt); got != tt.want {
+			t.Errorf("volumeBackfillTimeoutDelay(%d) = %s, want %s", tt.attempt, got, tt.want)
+		}
+	}
+}
+
+func TestScheduleVolumeBackfillRetryWaitsBeforeEnqueue(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "volume-backfill-delay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := &Service{
+		store:               st,
+		volumeContext:       ctx,
+		volumePending:       make(map[string]struct{}),
+		volumeBackfillQueue: make(chan string, 1),
+	}
+	const delay = 50 * time.Millisecond
+	svc.scheduleVolumeBackfillRetry(ctx, "BNBUSDT", delay)
+
+	select {
+	case symbol := <-svc.volumeBackfillQueue:
+		t.Fatalf("retry was enqueued before delay elapsed: %s", symbol)
+	case <-time.After(delay / 2):
+	}
+	select {
+	case symbol := <-svc.volumeBackfillQueue:
+		if symbol != "BNBUSDT" {
+			t.Fatalf("retry symbol=%q, want BNBUSDT", symbol)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("retry was not enqueued after delay")
+	}
+}
+
 func TestVolumeProfileSymbolsIncludesActiveAlertCandidates(t *testing.T) {
 	svc := &Service{
 		cfg:        config.Config{BootstrapSymbols: []string{"BTCUSDT", "SOLUSDT"}},
