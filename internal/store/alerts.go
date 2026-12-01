@@ -775,12 +775,20 @@ func (s *Store) AlertTimelineSinceWithNotifications(ctx context.Context, symbol,
 		signalCountWhereParts = append(signalCountWhereParts, "created_ts>=?")
 		signalCountArgs = append(signalCountArgs, since.UTC().UnixMilli())
 	}
-	signalCountWhere := ""
-	if len(signalCountWhereParts) > 0 {
-		signalCountWhere = " WHERE " + strings.Join(signalCountWhereParts, " AND ")
-	}
-	if err = s.alerts().QueryRowContext(ctx, `SELECT COALESCE(SUM(kind='aggressive'),0),COALESCE(SUM(kind='steady'),0),COALESCE(SUM(kind='value_area'),0) FROM trade_signals`+signalCountWhere, signalCountArgs...).Scan(&out.AggressiveCount, &out.SteadyCount, &out.ValueAreaCount); err != nil {
-		return out, err
+	for _, count := range []struct {
+		kind   string
+		target *int64
+	}{
+		{kind: domain.SignalAggressive, target: &out.AggressiveCount},
+		{kind: domain.SignalSteady, target: &out.SteadyCount},
+		{kind: domain.SignalValueArea, target: &out.ValueAreaCount},
+	} {
+		whereParts := append([]string{"kind=?"}, signalCountWhereParts...)
+		args := append([]any{count.kind}, signalCountArgs...)
+		where := " WHERE " + strings.Join(whereParts, " AND ")
+		if err = s.alerts().QueryRowContext(ctx, `SELECT COUNT(*) FROM trade_signals`+where, args...).Scan(count.target); err != nil {
+			return out, err
+		}
 	}
 	switch kind {
 	case "alert":
