@@ -118,7 +118,7 @@
 
   const SIGNAL_RECALCULATE_STORAGE = 'liquidation.alerts.signal-recalculate';
   const ALERT_HISTORY_KIND_STORAGE = 'liquidation.alerts.history-kind:' + base;
-  let overviewSequence = 0, historySequence = 0, historyRows = [], historyBusy = false, historyPage = 0, historyCursors = [''], historyNextCursor = '', historyReplayed = (() => { try { return !!localStorage.getItem(SIGNAL_RECALCULATE_STORAGE); } catch (_) { return false; } })(), settingsLoaded = false, orderSignalSettingsLoaded = false, strategyLoaded = false, strategySaveBusy = false, strategySavePending = false, strategySavePendingAuto = false, strategyRecalculatePending = false, signalRecalculateBusy = false, signalProgressTimer = 0, signalProgressValue = 1, orderSignalSaveBusy = false, toastTimer = 0, backtestBusy = false, backtestRows = [], backtestSortKey = '', backtestSortDirection = 'asc';
+  let overviewBusy = false, historySequence = 0, historyRows = [], historyBusy = false, historyPage = 0, historyCursors = [''], historyNextCursor = '', historyReplayed = (() => { try { return !!localStorage.getItem(SIGNAL_RECALCULATE_STORAGE); } catch (_) { return false; } })(), settingsLoaded = false, orderSignalSettingsLoaded = false, strategyLoaded = false, strategySaveBusy = false, strategySavePending = false, strategySavePendingAuto = false, strategyRecalculatePending = false, signalRecalculateBusy = false, signalProgressTimer = 0, signalProgressValue = 1, orderSignalSaveBusy = false, toastTimer = 0, backtestBusy = false, backtestRows = [], backtestSortKey = '', backtestSortDirection = 'asc';
 
   function error(message) { const node = $('alerts-error'); node.classList.remove('success'); node.textContent = message; node.hidden = false; }
   function success(message) { const node = $('alerts-error'); node.classList.add('success'); node.innerHTML = message; node.hidden = false; }
@@ -614,14 +614,13 @@
   }
 
   async function loadOverview() {
-    overviewSequence++;
-    const current = overviewSequence;
+    if (overviewBusy) return;
+    overviewBusy = true;
     try {
       const response = await fetch(base + 'api/v1/alerts', { cache: 'no-store', credentials: 'same-origin' });
       if (response.status === 401) { location.assign(base); return; }
       const packet = await readJSON(response);
       if (!response.ok) throw new Error(packet.detail || 'HTTP ' + response.status);
-      if (current !== overviewSequence) return;
       const data = packet.data;
       clearError();
       metrics(data);
@@ -636,9 +635,10 @@
       renderNotifyStatus(data.notifications);
       renderWebhookStatus(data.webhook);
     } catch (caught) {
-      if (current !== overviewSequence) return;
       error('报警更新失败：' + caught.message);
       $('alerts-monitor-status').textContent = '更新失败 · 保留上次数据';
+    } finally {
+      overviewBusy = false;
     }
   }
 

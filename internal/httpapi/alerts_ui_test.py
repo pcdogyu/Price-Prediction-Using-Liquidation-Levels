@@ -198,6 +198,7 @@ with sync_playwright() as playwright:
     page.route("**/api/v1/alerts", route_overview)
     page.goto(base + "/alerts", wait_until="domcontentloaded")
     expect(page.locator("#alerts-history-status")).to_contain_text("预警 9", timeout=30000)
+    expect(page.locator("#alerts-metrics .info-metric")).to_have_count(7, timeout=30000)
     expect(page.locator("#alerts-history-rows tr")).to_have_count(20)
     expect(page.locator("#alerts-count")).to_have_text("第 1 页 · 本页 20 条")
     expect(page.locator("#alerts-prev")).to_be_disabled()

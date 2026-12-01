@@ -104,6 +104,10 @@ func TestAlertPageAndAssets(t *testing.T) {
 	if !strings.Contains(script, "alerts-trigger") || !strings.Contains(script, "api/v1/alerts/trigger") || !strings.Contains(script, "手动加仓") || !strings.Contains(script, "manual_add") {
 		t.Fatal("the alerts script must expose the manual order trigger")
 	}
+	overviewScript := strings.ReplaceAll(script, "\r\n", "\n")
+	if !strings.Contains(overviewScript, "if (overviewBusy) return;") || !strings.Contains(overviewScript, "finally {\n      overviewBusy = false;") {
+		t.Fatal("the alerts overview must skip overlapping polls and release its busy guard")
+	}
 	css := serveAlert(srv, http.MethodGet, "/assets/alerts.css", nil).Body.String()
 	for _, want := range []string{"alerts-toggle-input", "alerts-toggle-track", ".alerts-toggle-input:checked + .alerts-toggle-track", ".alerts-toggle-track::after", ".alerts-toast", ".alerts-toast.is-visible", "prefers-reduced-motion:reduce"} {
 		if !strings.Contains(css, want) {
