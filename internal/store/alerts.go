@@ -15,8 +15,9 @@ import (
 
 // d46f114 was committed at 2026-10-30 00:11:35 +08:00 while the temporary
 // opposite-direction mapping was active. Rows created at or after that commit
-// timestamp are repaired on startup to the intended same-direction mapping.
+// timestamp are repaired once per database to the intended same-direction mapping.
 const liquidationDirectionRepairCutoverUnixMilli int64 = 1793290295000
+const liquidationDirectionRepairMigration = "liquidation_direction_d46f114_v1"
 
 // migrateAlerts creates the tables behind the liquidation alert engine on the
 // unified database. The same schema remains there during the rollback window
@@ -72,7 +73,7 @@ CREATE TABLE IF NOT EXISTS alert_tenant_strategy_settings(tenant_id TEXT PRIMARY
 			}
 		}
 	}
-	return s.repairLiquidationDirectionRows(ctx)
+	return s.repairLiquidationDirectionRowsOnce(ctx, s.db)
 }
 
 // migrateAlertHistory initializes the complete alert module in a standalone
@@ -93,7 +94,7 @@ CREATE INDEX IF NOT EXISTS trade_signals_timeline_filter_time ON trade_signals(C
 	if err := migrateAlertSettingsOn(ctx, s.alerts()); err != nil {
 		return err
 	}
-	return s.repairLiquidationDirectionRowsOn(ctx, s.alerts())
+	return s.repairLiquidationDirectionRowsOnce(ctx, s.alerts())
 }
 
 func migrateAlertSettingsOn(ctx context.Context, db *sql.DB) error {
@@ -140,21 +141,36 @@ CREATE TABLE IF NOT EXISTS alert_tenant_strategy_settings(tenant_id TEXT PRIMARY
 	return nil
 }
 
-// repairLiquidationDirectionRows fixes only liquidation-driven rows created at
-// or after the d46f114 cutover. The observed liquidation side remains intact;
-// the recommended trade side and its persisted filter reason are normalized to
-// the same direction. Value-area rows without a liquidation side are untouched.
-func (s *Store) repairLiquidationDirectionRows(ctx context.Context) error {
-	return s.repairLiquidationDirectionRowsOn(ctx, s.db)
-}
-
-func (s *Store) repairLiquidationDirectionRowsOn(ctx context.Context, db *sql.DB) error {
+// repairLiquidationDirectionRowsOnce records the repair and applies it in one
+// transaction. Opening an already-migrated tenant store must not repeatedly scan
+// its full signal history and parse every JSON payload.
+func (s *Store) repairLiquidationDirectionRowsOnce(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS store_migrations(name TEXT PRIMARY KEY,applied_ts INTEGER NOT NULL)`); err != nil {
+		return err
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO store_migrations(name,applied_ts) VALUES(?,?)`, liquidationDirectionRepairMigration, time.Now().UTC().UnixMilli())
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if inserted == 0 {
+		return tx.Commit()
+	}
+	if err = repairLiquidationDirectionRowsTx(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+func repairLiquidationDirectionRowsTx(ctx context.Context, tx *sql.Tx) error {
 	alertSide := `lower(trim(COALESCE(json_extract(payload,'$.side'),'')))`
 	alertReason := `COALESCE(json_extract(payload,'$.filter_reason'),'')`
 	alertReasonNeedsRepair := fmt.Sprintf("instr(%s,'long_liquidation_open_short')>0 OR instr(%s,'short_liquidation_open_long')>0", alertReason, alertReason)
@@ -162,7 +178,7 @@ func (s *Store) repairLiquidationDirectionRowsOn(ctx context.Context, db *sql.DB
 	alertReasonFixed := fmt.Sprintf("replace(replace(%s,'long_liquidation_open_short','long_liquidation_open_long'),'short_liquidation_open_long','short_liquidation_open_short')", alertReason)
 	alertPayload := fmt.Sprintf("CASE WHEN (%s) THEN json_set(payload,'$.trade_side',%s,'$.filter_reason',%s) ELSE json_set(payload,'$.trade_side',%s) END", alertReasonNeedsRepair, alertSide, alertReasonFixed, alertSide)
 	alertQuery := fmt.Sprintf(`UPDATE liquidation_alerts SET payload=%s WHERE trigger_ts>=? AND (%s)`, alertPayload, alertCandidates)
-	if _, err = tx.ExecContext(ctx, alertQuery, liquidationDirectionRepairCutoverUnixMilli); err != nil {
+	if _, err := tx.ExecContext(ctx, alertQuery, liquidationDirectionRepairCutoverUnixMilli); err != nil {
 		return err
 	}
 
@@ -173,11 +189,10 @@ func (s *Store) repairLiquidationDirectionRowsOn(ctx context.Context, db *sql.DB
 	signalReasonFixed := fmt.Sprintf("replace(replace(%s,'long_liquidation_open_short','long_liquidation_open_long'),'short_liquidation_open_long','short_liquidation_open_short')", signalReason)
 	signalPayload := fmt.Sprintf("CASE WHEN (%s) THEN json_set(payload,'$.side',%s,'$.filter_reason',%s) ELSE json_set(payload,'$.side',%s) END", signalReasonNeedsRepair, signalSide, signalReasonFixed, signalSide)
 	signalQuery := fmt.Sprintf(`UPDATE trade_signals SET side=%s,payload=%s WHERE created_ts>=? AND (%s)`, signalSide, signalPayload, signalCandidates)
-	if _, err = tx.ExecContext(ctx, signalQuery, liquidationDirectionRepairCutoverUnixMilli); err != nil {
+	if _, err := tx.ExecContext(ctx, signalQuery, liquidationDirectionRepairCutoverUnixMilli); err != nil {
 		return err
 	}
-
-	return tx.Commit()
+	return nil
 }
 
 func normalizedLiquidationSide(raw string) string {

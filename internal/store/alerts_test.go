@@ -317,6 +317,9 @@ func TestDirectionRepairOnlyUpdatesRowsAfterD46f114(t *testing.T) {
 		lastBatchSignalID = batchSignal.ID
 	}
 
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM store_migrations WHERE name=?`, liquidationDirectionRepairMigration); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -377,6 +380,42 @@ func TestDirectionRepairOnlyUpdatesRowsAfterD46f114(t *testing.T) {
 	}
 	if gotValueSignal.Side != "short" || gotValueSignal.FilterReason != valueSignal.FilterReason {
 		t.Fatalf("value-area signal was unexpectedly changed: %+v", gotValueSignal)
+	}
+}
+
+func TestDirectionRepairMigrationRunsOnlyOnce(t *testing.T) {
+	store, ctx := openAlertStore(t)
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM store_migrations WHERE name=?`, liquidationDirectionRepairMigration); err != nil {
+		t.Fatal(err)
+	}
+	firstAt := time.UnixMilli(liquidationDirectionRepairCutoverUnixMilli + 60_000)
+	first := signalRow("direction-migration-first", "BTCUSDT", domain.SignalAggressive, "short", firstAt)
+	first.LiquidationSide = "long"
+	if _, err := store.SaveTradeSignal(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotFirst, err := store.TradeSignalByID(ctx, first.ID)
+	if err != nil || gotFirst.Side != "long" {
+		t.Fatalf("first migration did not repair the existing row: signal=%+v err=%v", gotFirst, err)
+	}
+
+	second := signalRow("direction-migration-second", "BTCUSDT", domain.SignalAggressive, "short", firstAt.Add(time.Minute))
+	second.LiquidationSide = "long"
+	if _, err = store.SaveTradeSignal(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotSecond, err := store.TradeSignalByID(ctx, second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSecond.Side != "short" {
+		t.Fatalf("completed migration unexpectedly reran on newly inserted row: %+v", gotSecond)
 	}
 }
 
