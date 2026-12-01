@@ -454,6 +454,27 @@ func TestRenderTVBotOrderSettingsSaveButtonHasAnimatedStates(t *testing.T) {
 	}
 }
 
+func TestRenderTVBotTradingModesAndOrderAmountMetricUseChineseLabels(t *testing.T) {
+	page := renderTVBotHTML(BuildInfo{CommitHash: "test"}, httptest.NewRequest("GET", "/tvbot?tab=orderSettings", nil))
+	for _, want := range []string{
+		`<select id="cfg-env"><option value="demo">模拟盘</option><option value="live">实盘</option></select>`,
+		`<select id="cfg-margin"><option value="isolated">逐仓</option><option value="cross">全仓</option></select>`,
+		`<select id="cfg-position"><option value="net">单向持仓</option><option value="long_short">双向持仓</option></select>`,
+		`id="metric-amount-label"`,
+		`function tradeEnvironmentLabel(value)`,
+		`function marginModeLabel(value)`,
+		`function positionModeLabel(value)`,
+		`metricAmountLabel.textContent = "权益" + pctLabel;`,
+		`const equity = Number(balanceItem && balanceItem.balance && balanceItem.balance.total_eq);`,
+		`"估算 " + formatUSDTLabel(equity * pct / 100)`,
+		`metricAmountLabel.textContent = "固定下单金额";`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("Chinese trading mode or order amount metric is missing %q", want)
+		}
+	}
+}
+
 func TestRenderTVBotLoginHTMLUsesUnifiedButtonMotion(t *testing.T) {
 	page := renderTVBotLoginHTML("", "/tvbot", BuildInfo{CommitHash: "test"})
 	for _, want := range []string{

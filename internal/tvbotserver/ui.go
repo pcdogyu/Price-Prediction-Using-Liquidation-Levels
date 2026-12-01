@@ -2331,7 +2331,7 @@ const tvbotHTML = `<!doctype html>
     <div class="status" id="order-info-status" hidden>
       <div class="metric"><div class="label">交易环境</div><div class="value" id="metric-env">读取中…</div></div>
       <div class="metric"><div class="label">交易 API</div><div class="value" id="metric-api-keys">读取中…</div></div>
-      <div class="metric"><div class="label">下单金额</div><div class="value" id="metric-amount">读取中…</div></div>
+      <div class="metric"><div class="label" id="metric-amount-label">下单金额</div><div class="value" id="metric-amount">读取中…</div></div>
       <div class="metric"><div class="label">最近信号</div><div class="value" id="metric-orders">-</div></div>
     </div>
 
@@ -2867,9 +2867,9 @@ const tvbotHTML = `<!doctype html>
         <label>Binance Demo Base URL<input id="cfg-binance-demo-base-url" autocomplete="off"></label>
         <label>Gate Base URL<input id="cfg-gate-base-url" autocomplete="off"></label>
         <label>Gate Demo Base URL<input id="cfg-gate-demo-base-url" autocomplete="off"></label>
-        <label>交易环境<select id="cfg-env"><option value="demo">demo</option><option value="live">live</option></select></label>
-        <label>保证金模式<select id="cfg-margin"><option value="isolated">isolated</option><option value="cross">cross</option></select></label>
-        <label>持仓模式<select id="cfg-position"><option value="net">net</option><option value="long_short">long_short</option></select></label>
+        <label>交易环境<select id="cfg-env"><option value="demo">模拟盘</option><option value="live">实盘</option></select></label>
+        <label>保证金模式<select id="cfg-margin"><option value="isolated">逐仓</option><option value="cross">全仓</option></select></label>
+        <label>持仓模式<select id="cfg-position"><option value="net">单向持仓</option><option value="long_short">双向持仓</option></select></label>
         <label>信号有效秒数<input id="cfg-ttl" type="number" min="1" step="1"></label>
         <label class="check"><input id="cfg-live" type="checkbox">允许实盘交易</label>
       </div>
@@ -3785,6 +3785,27 @@ const tvbotHTML = `<!doctype html>
 
     function normalizeTradeEnvironment(value) {
       return String(value || "").trim().toLowerCase() === "live" ? "live" : "demo";
+    }
+
+    function tradeEnvironmentLabel(value) {
+      const env = String(value || "").trim().toLowerCase();
+      if (env === "demo") return "模拟盘";
+      if (env === "live") return "实盘";
+      return asText(value) || "-";
+    }
+
+    function marginModeLabel(value) {
+      const mode = String(value || "").trim().toLowerCase();
+      if (mode === "isolated") return "逐仓";
+      if (mode === "cross") return "全仓";
+      return asText(value) || "-";
+    }
+
+    function positionModeLabel(value) {
+      const mode = String(value || "").trim().toLowerCase();
+      if (mode === "net") return "单向持仓";
+      if (mode === "long_short") return "双向持仓";
+      return asText(value) || "-";
     }
 
     function configuredAPIKeyTarget() {
@@ -6041,14 +6062,38 @@ const tvbotHTML = `<!doctype html>
     function updateMetrics() {
       const configLoaded = !!state.config;
       const configStatus = configLoaded ? "" : (state.configLoadError ? "读取失败" : "读取中…");
-      $("metric-env").textContent = state.config && state.config.trading ? state.config.trading.env : configStatus;
+      const trading = state.config && state.config.trading ? state.config.trading : {};
+      $("metric-env").textContent = configLoaded ? tradeEnvironmentLabel(trading.env) : configStatus;
       $("metric-api-keys").textContent = configuredAPIExchangeSummary();
       $("metric-api-keys").title = ["okx", "binance", "gate"].map((exchange) => {
         const status = apiKeyStatusForEnv(exchange, state.apiKeyEnv);
         return status && status.error && status.error_code !== "not_configured" ? exchangeLabel(exchange) + ": " + status.error : "";
       }).filter(Boolean).join("\n");
       $("metric-env").title = configLoaded ? "" : state.configLoadError;
-      $("metric-amount").textContent = state.config && state.config.trading ? formatUSDTLabel(state.config.trading.order_amount_usdt) : configStatus;
+      const metricAmountLabel = $("metric-amount-label");
+      const metricAmount = $("metric-amount");
+      if (!configLoaded) {
+        if (metricAmountLabel) metricAmountLabel.textContent = "下单金额";
+        metricAmount.textContent = configStatus;
+      } else if (orderAmountMode(trading) === "equity_pct") {
+        const rawPct = Number(trading.order_amount_pct || 10);
+        const pct = Number.isFinite(rawPct) && rawPct > 0 ? rawPct : 10;
+        const pctLabel = pct.toLocaleString("zh-CN", { minimumFractionDigits: 0, maximumFractionDigits: 2 }) + "%";
+        if (metricAmountLabel) metricAmountLabel.textContent = "权益" + pctLabel;
+        const overviewEnv = state.balanceOverview && state.balanceOverview.env;
+        if ((!state.balanceOverview || (overviewEnv && normalizeTradeEnvironment(overviewEnv) !== positionEnvironment())) && !state.balanceOverviewLoading) {
+          loadBalanceOverview(false).catch(() => {});
+        }
+        const overviewMatchesEnv = !overviewEnv || normalizeTradeEnvironment(overviewEnv) === positionEnvironment();
+        const balanceItem = overviewMatchesEnv ? balanceOverviewExchange(activeExchange()) : null;
+        const equity = Number(balanceItem && balanceItem.balance && balanceItem.balance.total_eq);
+        metricAmount.textContent = Number.isFinite(equity) && equity > 0
+          ? "估算 " + formatUSDTLabel(equity * pct / 100)
+          : (state.balanceOverviewLoading ? "读取权益中…" : (state.balanceOverviewError ? "暂不可估算" : "暂无权益数据"));
+      } else {
+        if (metricAmountLabel) metricAmountLabel.textContent = "固定下单金额";
+        metricAmount.textContent = formatUSDTLabel(trading.order_amount_usdt);
+      }
       $("metric-amount").title = configLoaded ? "" : state.configLoadError;
       $("metric-orders").textContent = Number.isFinite(Number(state.ordersTotal)) ? String(Number(state.ordersTotal || 0)) : (state.orders ? state.orders.length : "-");
     }
@@ -6190,10 +6235,10 @@ const tvbotHTML = `<!doctype html>
         ["Binance Demo Base URL", t.binance_demo_base_url],
         ["Gate Base URL", t.gate_base_url],
         ["Gate Demo Base URL", t.gate_demo_base_url],
-        ["交易环境", t.env],
+        ["交易环境", tradeEnvironmentLabel(t.env)],
         ["实盘开关", t.allow_live_trading ? "enabled" : "disabled"],
-        ["保证金模式", t.default_margin_mode],
-        ["持仓模式", t.position_mode],
+        ["保证金模式", marginModeLabel(t.default_margin_mode)],
+        ["持仓模式", positionModeLabel(t.position_mode)],
         ["信号有效秒数", t.signal_ttl_seconds],
         ["忽略币对", configuredIgnoredCoinpairs().join(", ") || "未启用"],
         ["币对白名单", configuredCoinpairWhitelist().join(", ") || "未启用"],
@@ -6242,6 +6287,7 @@ const tvbotHTML = `<!doctype html>
       });
       renderPositionBalance();
       renderAnalysisExchangeBalances();
+      updateMetrics();
     }
 
     function balanceOverviewExchange(exchange) {
