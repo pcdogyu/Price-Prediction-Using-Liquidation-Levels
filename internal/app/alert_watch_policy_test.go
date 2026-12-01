@@ -74,6 +74,28 @@ func TestTenantAlertWatchPolicyFailureClearsTenantWatch(t *testing.T) {
 	}
 }
 
+func TestTenantValueAreaMonitorUsesFilteredWatchList(t *testing.T) {
+	svc, _, _ := alertTestService(t, "tenant-value-area-watch.db")
+	defer svc.Close()
+
+	at := time.Now().UTC()
+	rows := []domain.WatchSymbol{
+		{Symbol: "BTCUSDT", Rank: 1, UpdatedAt: at},
+		{Symbol: "ETHUSDT", Rank: 2, UpdatedAt: at},
+		{Symbol: "SOLUSDT", Rank: 21, UpdatedAt: at},
+	}
+	svc.applyBackgroundCandidateSnapshot(domain.BackgroundSymbolSnapshot{Symbols: rows, BaseCount: len(rows), RefreshedAt: at}, false)
+	filtered := filterAlertWatchRows(rows, AlertWatchPolicy{MarketTurnoverLimit: 20, CoinpairWhitelist: []string{"eth"}})
+	rtm := svc.newAlertRuntime()
+	rtm.applyWatch(rowsToEntries(filtered), filtered, at, "")
+
+	for symbol, want := range map[string]bool{"BTCUSDT": false, "ETHUSDT": true, "SOLUSDT": false} {
+		if got := rtm.shouldMonitorValueAreaSymbol(symbol); got != want {
+			t.Errorf("shouldMonitorValueAreaSymbol(%q)=%v, want %v", symbol, got, want)
+		}
+	}
+}
+
 func alertRuntimeWatchSymbols(rtm *alertRuntime) []string {
 	rtm.mu.RLock()
 	defer rtm.mu.RUnlock()

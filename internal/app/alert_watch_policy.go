@@ -90,6 +90,21 @@ func normalizeAlertCoinpair(value string) string {
 	return normalized.String()
 }
 
+func (rtm *alertRuntime) shouldMonitorValueAreaSymbol(symbol string) bool {
+	if rtm == nil || rtm.service == nil || !rtm.service.backgroundSymbol(symbol) {
+		return false
+	}
+	symbol = strings.ToUpper(strings.TrimSpace(symbol))
+	rtm.mu.RLock()
+	defer rtm.mu.RUnlock()
+	for _, row := range rtm.watch {
+		if strings.EqualFold(strings.TrimSpace(row.Symbol), symbol) {
+			return true
+		}
+	}
+	return false
+}
+
 // RefreshTenantAlertWatches reapplies each existing tenant's policy to the
 // current shared candidate set after the user changes its monitoring settings.
 func (s *Service) RefreshTenantAlertWatches() {

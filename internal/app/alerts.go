@@ -384,7 +384,7 @@ func (rtm *alertRuntime) valueAreaLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case tick, ok := <-ticks:
-			if !ok || !rtm.service.backgroundSymbol(tick.Symbol) {
+			if !ok || !rtm.shouldMonitorValueAreaSymbol(tick.Symbol) {
 				continue
 			}
 			symbol := strings.ToUpper(strings.TrimSpace(tick.Symbol))
