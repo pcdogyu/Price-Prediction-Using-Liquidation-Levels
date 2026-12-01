@@ -76,8 +76,40 @@ func RenderTopMenuLinks(items []TopMenuItem, link func(string) string, active fu
 		if isSystemMenuItem(item) || isRetiredTVBotViewItem(item) || !validTopMenuItem(item) {
 			continue
 		}
+		if item.Key == "alerts" {
+			out.WriteString(RenderAlertsMenu(item, link, active))
+			continue
+		}
 		renderTopMenuLink(&out, item, link, active(item))
 	}
+	return out.String()
+}
+
+// RenderAlertsMenu keeps the alert sections under one stable top-level item.
+// The submenu routes are app-owned so per-user menu customization can continue
+// to reorder or rename the existing top-level alert item without a schema change.
+func RenderAlertsMenu(item TopMenuItem, link func(string) string, active func(TopMenuItem) bool) string {
+	children := []TopMenuItem{
+		{Key: "alerts-overview", Title: "概览", Href: "/alerts"},
+		{Key: "alerts-history", Title: "历史记录", Href: "/alerts/history"},
+		{Key: "alerts-backtest", Title: "回测", Href: "/alerts/backtest"},
+		{Key: "alerts-strategy", Title: "策略设置", Href: "/alerts/strategy"},
+		{Key: "alerts-notifications", Title: "通知与自动下单", Href: "/alerts/notifications"},
+	}
+	var out strings.Builder
+	out.WriteString(`<div class="nav-alerts-menu" data-alerts-menu="true"><button type="button" class="nav-alerts-trigger header-action" aria-haspopup="true" aria-expanded="false" aria-controls="nav-alerts-panel"`)
+	if active(item) {
+		out.WriteString(` aria-current="page"`)
+	}
+	out.WriteString(`>` + html.EscapeString(item.Title) + `<span class="nav-system-caret" aria-hidden="true">⌄</span></button><div id="nav-alerts-panel" class="nav-alerts-panel" aria-label="报警子菜单" hidden>`)
+	for _, child := range children {
+		out.WriteString(`<a href="` + html.EscapeString(link(child.Href)) + `"`)
+		if active(child) {
+			out.WriteString(` aria-current="page"`)
+		}
+		out.WriteString(`>` + html.EscapeString(child.Title) + `</a>`)
+	}
+	out.WriteString(`</div></div>`)
 	return out.String()
 }
 

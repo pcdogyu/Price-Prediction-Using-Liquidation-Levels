@@ -1,0 +1,23 @@
+<section id="alerts-panel-notifications" class="surface">
+    <div class="section-head"><h2>Telegram 通知</h2><span id="alerts-notify-status" class="muted" role="status">读取设置</span></div>
+    <div>
+    <form id="alerts-settings" class="alerts-settings">
+      <label class="alerts-check"><input id="alerts-enabled" type="checkbox"><span>启用 Telegram 推送</span></label>
+      <label class="alerts-check"><input id="alerts-notify-alerts" type="checkbox"><span>爆仓预警</span></label>
+      <label class="alerts-check"><input id="alerts-notify-aggressive" type="checkbox"><span>激进信号</span></label>
+      <label class="alerts-check"><input id="alerts-notify-steady" type="checkbox"><span>稳健信号</span></label>
+      <label class="alerts-check"><input id="alerts-notify-value-area" type="checkbox"><span>交易所刷单</span></label>
+      <label for="alerts-token">Bot Token<input id="alerts-token" type="password" placeholder="留空保持现有 Token" autocomplete="new-password" maxlength="128"></label>
+      <label for="alerts-chat">Chat ID<input id="alerts-chat" type="text" placeholder="@channel 或 -1001234567890" autocomplete="off" maxlength="64"></label>
+      <div class="alerts-settings-actions"><button id="alerts-save" type="submit">保存设置</button><button id="alerts-test" type="button">发送测试消息</button></div>
+      <p id="alerts-token-state" class="muted"></p>
+    </form>
+    <p class="muted alerts-note">Token 只写入服务器数据库，页面与接口只显示掩码；留空保存会保留现有 Token。也可用环境变量 <code>APP_TELEGRAM_BOT_TOKEN</code> 与 <code>APP_TELEGRAM_CHAT_ID</code> 提供默认值。</p>
+    </div>
+  </section>
+<section id="alerts-panel-webhook" class="surface">
+    <div class="section-head"><h2>自动下单 webhook</h2><span id="alerts-webhook-status" class="muted" role="status">读取队列</span></div>
+    <div>
+    <p class="muted alerts-note">下单请求按币对串行；平仓优先于开仓。队列任务超过 30 秒会自动丢弃，避免过期信号继续下单。这里显示队列长度、最老任务年龄、最近排队等待和发送耗时。</p>
+  </div>
+  </section>

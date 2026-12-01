@@ -127,9 +127,52 @@
       });
     });
   }
+  function setupAlertsMenus() {
+    document.querySelectorAll('[data-alerts-menu="true"]').forEach((menu) => {
+      const trigger = menu.querySelector('.nav-alerts-trigger');
+      const panel = menu.querySelector('.nav-alerts-panel');
+      if (!trigger || !panel || menu.dataset.alertsMenuReady === 'true') return;
+      menu.dataset.alertsMenuReady = 'true';
+      const close = (restoreFocus = false) => {
+        panel.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) trigger.focus();
+      };
+      const position = () => {
+        if (panel.hidden) return;
+        const rect = trigger.getBoundingClientRect();
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8));
+        const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - panel.offsetHeight - 8));
+        panel.style.left = left + 'px';
+        panel.style.top = top + 'px';
+      };
+      trigger.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const open = panel.hidden;
+        document.querySelectorAll('.nav-alerts-panel').forEach((other) => { other.hidden = true; });
+        panel.hidden = !open;
+        trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) position();
+      });
+      document.addEventListener('click', (event) => {
+        if (!menu.contains(event.target)) close();
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !panel.hidden) close(true);
+      });
+      document.addEventListener('scroll', position, true);
+      window.addEventListener('resize', position);
+      menu.addEventListener('focusout', () => {
+        window.setTimeout(() => {
+          if (!menu.contains(document.activeElement)) close();
+        }, 0);
+      });
+    });
+  }
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', setupSystemMenus, { once: true });
+    document.addEventListener('DOMContentLoaded', () => { setupSystemMenus(); setupAlertsMenus(); }, { once: true });
   } else {
     setupSystemMenus();
+    setupAlertsMenus();
   }
 })();

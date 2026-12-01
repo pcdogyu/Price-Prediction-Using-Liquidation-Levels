@@ -44,114 +44,72 @@ func serveAlert(srv *Server, method, path string, body io.Reader) *httptest.Resp
 
 // TestAlertPageAndAssets checks the page renders through the shared navigation and that
 // its own assets are served with the right content types.
+// TestAlertPageAndAssets verifies the five alert routes render only their own
+// section while retaining the shared navigation and existing alert assets.
 func TestAlertPageAndAssets(t *testing.T) {
 	srv, _ := alertTestServer(t)
-	w := serveAlert(srv, http.MethodGet, "/alerts", nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("alerts page status=%d body=%s", w.Code, w.Body.String())
+	pages := []struct {
+		path     string
+		key      string
+		child    string
+		want     []string
+		unwanted []string
+	}{
+		{path: "/alerts", key: "alerts", child: `href="/alerts" aria-current="page">概览`, want: []string{`id="alerts-metrics"`, `id="alerts-monitor-rows"`, "成交额前 50 币对"}, unwanted: []string{`id="alerts-history-rows"`, `id="alerts-backtest-run"`, `id="alerts-strategy-settings"`, `id="alerts-settings"`}},
+		{path: "/alerts/history", key: "alerts-history", child: `href="/alerts/history" aria-current="page">历史记录`, want: []string{`id="alerts-history-rows"`, `id="alerts-filters"`, "最近 30 天", "每页 20 条"}, unwanted: []string{`id="alerts-monitor-rows"`, `id="alerts-backtest-run"`, `id="alerts-strategy-settings"`}},
+		{path: "/alerts/backtest", key: "alerts-backtest", child: `href="/alerts/backtest" aria-current="page">回测`, want: []string{`id="alerts-backtest-run"`, `id="alerts-backtest-gamma-rows"`, "Gamma 翻转分层回测"}, unwanted: []string{`id="alerts-history-rows"`, `id="alerts-strategy-settings"`, `id="alerts-settings"`}},
+		{path: "/alerts/strategy", key: "alerts-strategy", child: `href="/alerts/strategy" aria-current="page">策略设置`, want: []string{`id="alerts-strategy-settings"`, `id="alerts-order-signal-settings"`, `id="alerts-method"`, `id="alerts-signal-recalculate"`}, unwanted: []string{`id="alerts-backtest-run"`, `id="alerts-settings"`}},
+		{path: "/alerts/notifications", key: "alerts-notifications", child: `href="/alerts/notifications" aria-current="page">通知与自动下单`, want: []string{`id="alerts-settings"`, `id="alerts-webhook-status"`, "Telegram 通知"}, unwanted: []string{`id="alerts-history-rows"`, `id="alerts-backtest-run"`, `id="alerts-strategy-settings"`}},
 	}
-	body := w.Body.String()
-	for _, want := range []string{"报警", "成交额前 50 币对", `data-page="alerts"`, "assets/alerts.js", "assets/alerts.css", `id="alerts-toast"`, "aria-current=\"page\""} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("the alerts page must contain %q", want)
+	for _, page := range pages {
+		w := serveAlert(srv, http.MethodGet, page.path, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", page.path, w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if strings.Contains(body, "<details") || strings.Contains(body, "</details>") {
+			t.Errorf("GET %s retained a collapsible section after splitting the page", page.path)
+		}
+		for _, want := range []string{`data-page="` + page.key + `"`, `data-alerts-menu="true"`, `aria-controls="nav-alerts-panel"`, `aria-current="page"`, page.child, `href="/alerts/history"`, `href="/alerts/backtest"`, `href="/alerts/strategy"`, `href="/alerts/notifications"`, "assets/alerts.js", "assets/alerts.css"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET %s missing %q", page.path, want)
+			}
+		}
+		for _, unwanted := range page.unwanted {
+			if strings.Contains(body, unwanted) {
+				t.Errorf("GET %s unexpectedly contains %q", page.path, unwanted)
+			}
 		}
 	}
-	// Alerts and signals live in one 20-row paged table, and the live monitor table
-	// stays the last section.
-	for _, want := range []string{"预警与信号历史", "最近 30 天", `id="alerts-panel-history" class="surface alerts-panel" open`, `id="alerts-panel-backtest" class="surface alerts-panel"`, `id="alerts-panel-settings" class="surface alerts-panel"`, `id="alerts-panel-order-settings" class="surface alerts-panel"`, `id="alerts-panel-notifications" class="surface alerts-panel"`, `id="alerts-panel-webhook" class="surface alerts-panel"`, `id="alerts-panel-method" class="surface alerts-panel options-notes"`, `id="alerts-panel-monitor" class="surface alerts-panel"`, "报警回测（过去 2 周）", "交易所刷单独立回测", "Gamma 开仓条件", "alerts-backtest-run", "alerts-backtest-rows", `data-sort-key="signal"`, `data-sort-key="filter"`, `data-sort-key="holding_minutes"`, `data-sort-key="trades"`, `data-sort-key="additions"`, `data-sort-key="win_rate"`, `data-sort-key="profit_factor"`, `data-sort-key="max_drawdown_pct"`, `data-sort-key="final_equity"`, "持有时间", "alerts-backtest-sort", "报警参数", "策略开关", "禁止自动开仓", "北京时间", "08:00–09:00", "16:00–17:00", "21:30–22:30", "交易所刷单", "VAL/VAH 来回刷", "alerts-value-area-window-controls", "刷单开始", "刷单结束", "信号重算", "alerts-signal-progress", "alerts-signal-progress-fill", "分别控制平仓和开仓", "每页 20 条", "全部或输入 DOGE", "alerts-filter", "过滤器状态", `<option value="" selected>全部</option>`, `<option value="unfiltered">未运行过滤器</option>`, `<option value="filtered">已运行过滤器</option>`, "alerts-prev", "alerts-next", "<th>下单</th>", "<th>报警</th>", "<th>周期</th>", "平仓区域预警信号过滤", "激进信号过滤", "稳健信号过滤", "交易所刷单策略过滤", "VWAP过滤", "Donchian过滤", "服务端过滤", "alerts-strategy-settings", "alerts-signal-recalculate", "alerts-order-signal-settings", `id="alerts-order-alert-close" type="checkbox"`, `id="alerts-order-alert" type="checkbox"`, `id="alerts-order-aggressive-close" type="checkbox"`, `id="alerts-order-aggressive" type="checkbox"`, `id="alerts-order-steady-close" type="checkbox"`, `id="alerts-order-steady" type="checkbox"`, `id="alerts-order-value-area-close" type="checkbox"`, `id="alerts-order-value-area" type="checkbox"`, `id="alerts-block-open-0800-0900" type="checkbox"`, `id="alerts-block-open-1600-1700" type="checkbox"`, `id="alerts-block-open-2130-2230" type="checkbox"`, `id="alerts-threshold-btc" type="number" min="1000"`, `id="alerts-vwap-range-hours"`, `id="alerts-vwap-min-drawdown"`, `id="alerts-vwap-donchian"`, `id="alerts-value-area-start"`, `id="alerts-value-area-end"`, `id="alerts-vwap-filter" type="checkbox"`, `id="alerts-donchian-filter" type="checkbox"`, `id="alerts-backtest-initial-equity" type="number"`, `value="10000"`, `id="alerts-backtest-leverage"`, `id="alerts-backtest-take-profit"`, `id="alerts-backtest-stop-loss"`, `id="alerts-backtest-order-size"`, `id="alerts-backtest-max-add-ons"`, `id="alerts-backtest-vwap-range-hours"`, `id="alerts-backtest-vwap-min-drawdown"`, `id="alerts-backtest-vwap-donchian"`} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("the merged history must contain %q", want)
-		}
-	}
-	for _, want := range []string{"alerts-notification-filter", `<option value="notified">已入队 / 已发送</option>`, `<option value="not_notified">未入队 / 已抑制</option>`, `<option value="unknown">旧记录无状态</option>`, `id="alerts-value-area-filter" type="checkbox"`, "VAL/VAH过滤", "VAL/VAH 服务端过滤开关"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("the alerts filters must expose %q", want)
-		}
-	}
-	for _, want := range []string{"alerts-backtest-gamma-rows", "alerts-backtest-gamma-coverage", "alerts-backtest-fee-bps", "alerts-backtest-slippage-bps", "alerts-backtest-gamma-near-pct", "alerts-backtest-gamma-confirm-samples", "手续费（bps / 单边）", "滑点（bps / 单边）", "Gamma 连续确认样本", "净盈亏（USD）"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("the alerts backtest must expose %q", want)
-		}
-	}
-	for _, gone := range []string{"最新信号", "alerts-signal-rows", "alerts-signal-status", "alerts-alert-rows", "alerts-limit"} {
-		if strings.Contains(body, gone) {
-			t.Fatalf("the alerts page must not contain %q", gone)
-		}
-	}
-	history, monitor := strings.Index(body, "信号历史"), strings.Index(body, "实时监控")
-	if history < 0 || monitor < 0 || monitor < history {
-		t.Fatalf("实时监控 must stay below 信号历史: history %d monitor %d", history, monitor)
-	}
-	strategy, switches := strings.Index(body, "报警参数"), strings.Index(body, "策略开关")
-	if strategy < 0 || switches < strategy {
-		t.Fatalf("策略开关 must be placed inside 报警参数 section: strategy %d switches %d", strategy, switches)
-	}
-	// The unified navigation makes 报警 the primary entry before the options page.
-	options, alerts := strings.Index(body, `href="/options"`), strings.Index(body, `href="/alerts"`)
-	if options < 0 || alerts < 0 || alerts > options {
-		t.Fatalf("报警 must precede 期权 in the navigation: options %d alerts %d", options, alerts)
-	}
-	for path, kind := range map[string]string{"/assets/alerts.js": "text/javascript", "/assets/alerts.css": "text/css"} {
+	for path, kind := range map[string]string{"/assets/alerts.js": "text/javascript", "/assets/alerts.css": "text/css", "/assets/theme.js": "text/javascript", "/assets/pages.css": "text/css"} {
 		asset := serveAlert(srv, http.MethodGet, path, nil)
-		if asset.Code != http.StatusOK || !strings.HasPrefix(asset.Header().Get("Content-Type"), kind) {
-			t.Fatalf("%s status=%d type=%q", path, asset.Code, asset.Header().Get("Content-Type"))
-		}
-		if asset.Body.Len() == 0 {
-			t.Fatalf("%s must not be empty", path)
+		if asset.Code != http.StatusOK || !strings.HasPrefix(asset.Header().Get("Content-Type"), kind) || asset.Body.Len() == 0 {
+			t.Fatalf("%s status=%d type=%q size=%d", path, asset.Code, asset.Header().Get("Content-Type"), asset.Body.Len())
 		}
 	}
 	script := serveAlert(srv, http.MethodGet, "/assets/alerts.js", nil).Body.String()
-	if !strings.Contains(script, "alerts-trigger") || !strings.Contains(script, "api/v1/alerts/trigger") || !strings.Contains(script, "手动加仓") || !strings.Contains(script, "manual_add") {
-		t.Fatal("the alerts script must expose the manual order trigger")
-	}
-	overviewScript := strings.ReplaceAll(script, "\r\n", "\n")
-	if !strings.Contains(overviewScript, "if (overviewBusy) return;") || !strings.Contains(overviewScript, "finally {\n      overviewBusy = false;") {
-		t.Fatal("the alerts overview must skip overlapping polls and release its busy guard")
-	}
-	css := serveAlert(srv, http.MethodGet, "/assets/alerts.css", nil).Body.String()
-	for _, want := range []string{"alerts-toggle-input", "alerts-toggle-track", ".alerts-toggle-input:checked + .alerts-toggle-track", ".alerts-toggle-track::after", ".alerts-toast", ".alerts-toast.is-visible", "prefers-reduced-motion:reduce"} {
-		if !strings.Contains(css, want) {
-			t.Fatalf("the server-side filter controls must use sliding toggles: missing %q", want)
+	for _, want := range []string{"alerts-trigger", "api/v1/alerts/trigger", "manual_add", "api/v1/alerts/notify", "api/v1/alerts/order-settings", "api/v1/alerts/recalculate", "api/v1/alerts/backtest", "backtestParamsBody", "sortBacktest", "historyReplayed", "alerts-history", "alerts-notifications"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("alerts script missing %q", want)
 		}
 	}
-	if !strings.Contains(script, "alerts-close-only-prefix") || !strings.Contains(script, "closeOnlyIgnored") {
-		t.Fatal("the alerts script must mark close-only history records")
+	normalizedScript := strings.ReplaceAll(script, "\r\n", "\n")
+	if !strings.Contains(normalizedScript, "if (overviewBusy) return;") || !strings.Contains(normalizedScript, "finally {\n      overviewBusy = false;") {
+		t.Fatal("the alerts overview must skip overlapping polls and release its busy guard")
 	}
-	if !strings.Contains(script, "const status = $('alerts-webhook-status');") || !strings.Contains(script, "if (!status) return;") || !strings.Contains(script, "status.textContent = parts.join(' · ');") {
-		t.Fatal("webhook status rendering must tolerate an older page without the optional status element")
+	if !strings.Contains(script, "const status = $('alerts-webhook-status');") || !strings.Contains(script, "if (!status) return;") {
+		t.Fatal("webhook status rendering must tolerate pages without that status element")
 	}
-	if !strings.Contains(script, "filter_tags") || !strings.Contains(script, "VWAP过滤") || !strings.Contains(script, "Donchian过滤") || !strings.Contains(script, "legacyFilterTags") {
-		t.Fatal("the alerts script must render VWAP/Donchian history tags")
-	}
-	if !strings.Contains(script, "api/v1/alerts/notify") || !strings.Contains(script, "触发报价") {
-		t.Fatal("the alerts script must expose the manual Telegram alert trigger")
-	}
-	if strings.Contains(script, "void runBacktest();") {
-		t.Fatal("the alerts page must not start a backtest during initialization")
-	}
-	if !strings.Contains(script, "下单中") || !strings.Contains(script, "button.textContent = original") || strings.Contains(script, "window.confirm") {
-		t.Fatal("manual order trigger must show in-button progress without a confirmation popup")
-	}
-	if !strings.Contains(script, "api/v1/alerts/order-settings") || !strings.Contains(script, "保存下单信号设置") || !strings.Contains(script, "orderSignalSaveBusy") || !strings.Contains(script, "button.setAttribute('aria-busy', 'true')") || !strings.Contains(script, "button.textContent = '保存中…'") || !strings.Contains(script, "showToast('策略开关已保存并立即生效')") {
-		t.Fatal("the alerts script must expose order signal category settings")
-	}
-	if !strings.Contains(script, "api/v1/alerts/recalculate") || !strings.Contains(script, "api/v1/alerts/backtest") || !strings.Contains(script, "runBacktest") || !strings.Contains(script, "backtestParamsBody") || !strings.Contains(script, "JSON.stringify(backtestParamsBody())") || !strings.Contains(script, "Content-Type': 'application/json'") || !strings.Contains(script, "alerts-backtest-leverage") || !strings.Contains(script, "alerts-backtest-vwap-donchian") || !strings.Contains(script, "fee_bps_per_side") || !strings.Contains(script, "gamma_flip_confirm_samples") || !strings.Contains(script, "alerts-filter').value") || !strings.Contains(script, "filter: $('alerts-filter').value") || !strings.Contains(script, "params.set('replay', '1')") || !strings.Contains(script, "historyReplayed") || !strings.Contains(script, "过去 7 天") || !strings.Contains(script, "signal-recalculate") || !strings.Contains(script, "startSignalProgress") || !strings.Contains(script, "finishSignalProgress") || !strings.Contains(script, "Math.min(99") || !strings.Contains(script, "setSignalProgress(100") {
-		t.Fatal("the alerts script must expose the 7-day signal recalculation")
-	}
-	if !strings.Contains(script, "sortBacktest") || !strings.Contains(script, "alerts-backtest-sort") || !strings.Contains(script, "backtestSortDirection") {
-		t.Fatal("the alerts script must support sorting the backtest columns")
-	}
-	if !strings.Contains(script, "async function readJSON(response)") || !strings.Contains(script, "HTML 错误页") || strings.Contains(script, "response.json()") {
-		t.Fatal("the alerts script must handle non-JSON proxy responses without exposing a JSON parser error")
-	}
-	if strings.Contains(body, `id="alerts-order-alerts"`) || strings.Contains(script, "alerts-order-alerts") {
-		t.Fatal("the legacy alert opening toggle must not be presented")
+	css := serveAlert(srv, http.MethodGet, "/assets/alerts.css", nil).Body.String()
+	for _, want := range []string{"alerts-toggle-input", "alerts-toggle-track", ".alerts-toggle-input:checked + .alerts-toggle-track", ".alerts-toast.is-visible", "prefers-reduced-motion:reduce"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("alerts CSS missing %q", want)
+		}
 	}
 	if post := serveAlert(srv, http.MethodPost, "/alerts", nil); post.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST /alerts status=%d", post.Code)
 	}
 }
-
 func TestManualValueAreaTriggerUsesAddPayload(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	_, logs, err := observability.New(t.TempDir()+"/application.log", 7)
@@ -1168,10 +1126,10 @@ func TestAlertKlineEndpointRejectsBadRequests(t *testing.T) {
 	}
 }
 
-// TestIsDashboardPageCoversChartRoute keeps the K-line page behind the login form
-// like the other pages instead of a bare JSON 401.
+// TestIsDashboardPageCoversChartRoute keeps alert subpages and the K-line page
+// behind the login form instead of returning a bare JSON 401.
 func TestIsDashboardPageCoversChartRoute(t *testing.T) {
-	for _, path := range []string{"/", "/bubbles", "/options", "/alerts", "/alerts/chart", "/menu"} {
+	for _, path := range []string{"/", "/bubbles", "/options", "/alerts", "/alerts/history", "/alerts/backtest", "/alerts/strategy", "/alerts/notifications", "/alerts/chart", "/menu"} {
 		if !isDashboardPage(path) {
 			t.Fatalf("%s must render the login page when unauthenticated", path)
 		}

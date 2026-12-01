@@ -2,6 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const base = document.querySelector('meta[name="app-base"]').content;
+  const page = document.body.dataset.page || 'alerts';
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const when = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—';
   const minuteText = value => {
@@ -120,11 +121,12 @@
   const ALERT_HISTORY_KIND_STORAGE = 'liquidation.alerts.history-kind:' + base;
   let overviewBusy = false, historySequence = 0, historyRows = [], historyBusy = false, historyPage = 0, historyCursors = [''], historyNextCursor = '', historyReplayed = (() => { try { return !!localStorage.getItem(SIGNAL_RECALCULATE_STORAGE); } catch (_) { return false; } })(), settingsLoaded = false, orderSignalSettingsLoaded = false, strategyLoaded = false, strategySaveBusy = false, strategySavePending = false, strategySavePendingAuto = false, strategyRecalculatePending = false, signalRecalculateBusy = false, signalProgressTimer = 0, signalProgressValue = 1, orderSignalSaveBusy = false, toastTimer = 0, backtestBusy = false, backtestRows = [], backtestSortKey = '', backtestSortDirection = 'asc';
 
-  function error(message) { const node = $('alerts-error'); node.classList.remove('success'); node.textContent = message; node.hidden = false; }
-  function success(message) { const node = $('alerts-error'); node.classList.add('success'); node.innerHTML = message; node.hidden = false; }
-  function clearError() { const node = $('alerts-error'); node.classList.remove('success'); node.hidden = true; }
+  function error(message) { const node = $('alerts-error'); if (!node) return; node.classList.remove('success'); node.textContent = message; node.hidden = false; }
+  function success(message) { const node = $('alerts-error'); if (!node) return; node.classList.add('success'); node.innerHTML = message; node.hidden = false; }
+  function clearError() { const node = $('alerts-error'); if (!node) return; node.classList.remove('success'); node.hidden = true; }
 
   function restoreAlertHistoryKind() {
+    if (!$('alerts-kind')) return;
     try {
       const kind = localStorage.getItem(ALERT_HISTORY_KIND_STORAGE);
       if (['all', 'alert', 'aggressive', 'steady', 'value_area'].includes(kind)) $('alerts-kind').value = kind;
@@ -132,6 +134,7 @@
   }
 
   function saveAlertHistoryKind() {
+    if (!$('alerts-kind')) return;
     try { localStorage.setItem(ALERT_HISTORY_KIND_STORAGE, $('alerts-kind').value); }
     catch (_) { /* filtering still works when storage is unavailable */ }
   }
@@ -387,6 +390,7 @@
     const button = $('alerts-backtest-run');
     backtestBusy = true;
     button.disabled = true;
+    button.classList.add('is-saving');
     button.setAttribute('aria-busy', 'true');
     button.textContent = '回测中…';
     $('alerts-backtest-status').textContent = '正在读取过去 2 周报警并计算…';
@@ -420,12 +424,15 @@
     } finally {
       backtestBusy = false;
       button.disabled = false;
+      button.classList.remove('is-saving');
       button.removeAttribute('aria-busy');
       button.textContent = '回测 2 周';
     }
   }
 
   function metrics(data) {
+    const target = $('alerts-metrics');
+    if (!target) return;
     const cells = [
       ['监控币对', data.monitor.length + ' / ' + data.thresholds.top_symbols, ''],
       ['预警总数', data.alert_total, ''],
@@ -435,12 +442,14 @@
       ['预警窗口', data.thresholds.window_minutes + ' 分钟', ''],
       ['安静期 / 确认窗口', data.thresholds.quiet_minutes + ' 分 / ' + data.thresholds.confirm_minutes + ' 分', '']
     ];
-    $('alerts-metrics').innerHTML = cells.map(cell => '<div class="info-metric"><div class="label">' + escape(cell[0]) + '</div><div class="number ' + cell[2] + '">' + escape(String(cell[1])) + '</div></div>').join('');
+    target.innerHTML = cells.map(cell => '<div class="info-metric"><div class="label">' + escape(cell[0]) + '</div><div class="number ' + cell[2] + '">' + escape(String(cell[1])) + '</div></div>').join('');
   }
 
   function monitorRows(rows) {
-    if (!rows.length) { $('alerts-monitor-rows').innerHTML = '<tr><td colspan="9">等待监控数据</td></tr>'; return; }
-    $('alerts-monitor-rows').innerHTML = rows.map(row => '<tr' + (row.state === 'idle' ? '' : ' class="alerts-row-active"') + '>' +
+    const target = $('alerts-monitor-rows');
+    if (!target) return;
+    if (!rows.length) { target.innerHTML = '<tr><td colspan="9">等待监控数据</td></tr>'; return; }
+    target.innerHTML = rows.map(row => '<tr' + (row.state === 'idle' ? '' : ' class="alerts-row-active"') + '>' +
       '<td>' + escape(row.rank) + '</td><td>' + bubbleLink(row.symbol) + '</td>' +
       '<td>' + money(row.quote_volume_usd) + '</td><td>' + money(row.threshold_usd) + '</td>' +
       '<td>' + escape(row.window_minutes || '—') + ' 分钟</td>' +
@@ -494,13 +503,15 @@
     else if (gammaIgnored(alertGamma)) text += ' · < 0，预警 / 激进 / 稳健只发送平仓，方向显示 gamma 忽略';
     else if (alertGamma.state === 'ok' || alertGamma.state === 'partial') text += ' · 正常，沿用下单类别开关';
     else text += ' · 暂无可用检测，沿用下单类别开关';
-    $('alerts-gamma-status').textContent = text;
+    const target = $('alerts-gamma-status');
+    if (target) target.textContent = text;
   }
 
   function renderSettings(settings) {
     if (!settings) return;
-    if (document.activeElement !== $('alerts-chat')) $('alerts-chat').value = settings.telegram_chat_id || '';
-    if (!settingsLoaded) {
+    const chat = $('alerts-chat');
+    if (chat && document.activeElement !== chat) chat.value = settings.telegram_chat_id || '';
+    if (!settingsLoaded && $('alerts-enabled')) {
       $('alerts-enabled').checked = !!settings.telegram_enabled;
       $('alerts-notify-alerts').checked = !!settings.notify_alerts;
       $('alerts-notify-aggressive').checked = !!settings.notify_aggressive;
@@ -510,10 +521,12 @@
     }
     renderOrderSignalSettings(settings);
     const source = ({ database: '数据库', environment: '环境变量', unset: '未设置' })[settings.token_source] || settings.token_source;
-    $('alerts-token-state').textContent = 'Token：' + (settings.has_token ? settings.token_mask : '未配置') + ' · 来源 ' + source + ' · 保持留空即沿用现有 Token' + (settings.updated_at ? ' · 更新 ' + when(settings.updated_at) : '');
+    const tokenState = $('alerts-token-state');
+    if (tokenState) tokenState.textContent = 'Token：' + (settings.has_token ? settings.token_mask : '未配置') + ' · 来源 ' + source + ' · 保持留空即沿用现有 Token' + (settings.updated_at ? ' · 更新 ' + when(settings.updated_at) : '');
   }
 
   function renderOrderSignalSummary() {
+    if (!$('alerts-order-alert-close') || !$('alerts-order-alert') || !$('alerts-order-aggressive-close') || !$('alerts-order-aggressive') || !$('alerts-order-steady-close') || !$('alerts-order-steady') || !$('alerts-order-value-area-close') || !$('alerts-order-value-area')) return;
     const selected = [
       [$('alerts-order-alert-close').checked, '预警平仓'],
       [$('alerts-order-alert').checked, '预警开仓'],
@@ -528,7 +541,7 @@
   }
 
   function renderOrderSignalSettings(settings) {
-    if (!settings) return;
+    if (!settings || !$('alerts-order-alert')) return;
     if (!orderSignalSettingsLoaded) {
       $('alerts-order-alert-close').checked = !!settings.order_alerts_close;
       $('alerts-order-alert').checked = !!settings.order_alerts;
@@ -544,13 +557,14 @@
   }
 
   function renderNotifyStatus(notifications) {
-    if (!notifications) return;
+    const target = $('alerts-notify-status');
+    if (!notifications || !target) return;
     const parts = [notifications.enabled ? '推送已启用' : '推送已关闭', notifications.configured ? '凭据就绪' : '缺少 Token 或 Chat ID'];
     parts.push('队列 ' + (notifications.queue_depth || 0), '已发送 ' + (notifications.sent || 0), '已抑制 ' + (notifications.suppressed || 0));
     if (notifications.failed) parts.push('失败 ' + notifications.failed);
     if (notifications.last_error) parts.push('最近错误：' + notifications.last_error);
     if (notifications.last_success_at) parts.push('最近成功 ' + when(notifications.last_success_at));
-    $('alerts-notify-status').textContent = parts.join(' · ');
+    target.textContent = parts.join(' · ');
   }
 
   function renderWebhookStatus(webhook) {
@@ -590,26 +604,28 @@
     const fields = [['alerts-threshold-btc', settings.btc_usd], ['alerts-threshold-eth', settings.eth_usd], ['alerts-threshold-other', settings.other_usd], ['alerts-window-minutes', settings.window_minutes], ['alerts-vwap-range-hours', settings.vwap_range_hours], ['alerts-vwap-min-drawdown', settings.vwap_min_drawdown_pct], ['alerts-vwap-donchian', settings.vwap_donchian_pct]];
     for (const [id, value] of fields) {
       const input = $(id);
-      if (document.activeElement !== input && Number.isFinite(Number(value))) input.value = value;
+      if (input && document.activeElement !== input && Number.isFinite(Number(value))) input.value = value;
     }
     const vwapFilter = $('alerts-vwap-filter');
     const donchianFilter = $('alerts-donchian-filter');
     const valueAreaFilter = $('alerts-value-area-filter');
-    if (document.activeElement !== vwapFilter) vwapFilter.checked = settings.vwap_filter_enabled !== false;
-    if (document.activeElement !== donchianFilter) donchianFilter.checked = settings.donchian_filter_enabled !== false;
-    if (document.activeElement !== valueAreaFilter) valueAreaFilter.checked = settings.value_area_filter_enabled !== false;
+    if (vwapFilter && document.activeElement !== vwapFilter) vwapFilter.checked = settings.vwap_filter_enabled !== false;
+    if (donchianFilter && document.activeElement !== donchianFilter) donchianFilter.checked = settings.donchian_filter_enabled !== false;
+    if (valueAreaFilter && document.activeElement !== valueAreaFilter) valueAreaFilter.checked = settings.value_area_filter_enabled !== false;
     const blockOpen0800 = $('alerts-block-open-0800-0900');
     const blockOpen1600 = $('alerts-block-open-1600-1700');
     const blockOpen2130 = $('alerts-block-open-2130-2230');
-    if (document.activeElement !== blockOpen0800) blockOpen0800.checked = settings.block_open_0800_0900 !== false;
-    if (document.activeElement !== blockOpen1600) blockOpen1600.checked = settings.block_open_1600_1700 !== false;
-    if (document.activeElement !== blockOpen2130) blockOpen2130.checked = settings.block_open_2130_2230 !== false;
+    if (blockOpen0800 && document.activeElement !== blockOpen0800) blockOpen0800.checked = settings.block_open_0800_0900 !== false;
+    if (blockOpen1600 && document.activeElement !== blockOpen1600) blockOpen1600.checked = settings.block_open_1600_1700 !== false;
+    if (blockOpen2130 && document.activeElement !== blockOpen2130) blockOpen2130.checked = settings.block_open_2130_2230 !== false;
     const valueAreaStart = $('alerts-value-area-start');
     const valueAreaEnd = $('alerts-value-area-end');
-    if (document.activeElement !== valueAreaStart) valueAreaStart.value = minuteText(settings.value_area_start_minute);
-    if (document.activeElement !== valueAreaEnd) valueAreaEnd.value = minuteText(settings.value_area_end_minute);
-    $('alerts-monitor-window').textContent = settings.window_minutes || 10;
-    $('alerts-subtitle').textContent = '成交额前 ' + (settings.top_symbols || 50) + ' 币对 · ' + (settings.window_minutes || 10) + ' 分钟爆仓预警 · 激进 / 稳健 / 交易所刷单下单信号';
+    if (valueAreaStart && document.activeElement !== valueAreaStart) valueAreaStart.value = minuteText(settings.value_area_start_minute);
+    if (valueAreaEnd && document.activeElement !== valueAreaEnd) valueAreaEnd.value = minuteText(settings.value_area_end_minute);
+    const monitorWindow = $('alerts-monitor-window');
+    if (monitorWindow) monitorWindow.textContent = settings.window_minutes || 10;
+    const subtitle = $('alerts-subtitle');
+    if (subtitle) subtitle.textContent = '成交额前 ' + (settings.top_symbols || 50) + ' 币对 · ' + (settings.window_minutes || 10) + ' 分钟爆仓预警 · 激进 / 稳健 / 交易所刷单下单信号';
     if (!strategyLoaded) strategyLoaded = true;
   }
 
@@ -627,16 +643,20 @@
       monitorRows(data.monitor);
       renderStrategySettings(data.thresholds);
       renderGammaStatus(data.gamma);
-      $('alerts-method').textContent = data.method;
+      const method = $('alerts-method');
+      if (method) method.textContent = data.method;
       const states = data.monitor.filter(row => row.state !== 'idle').length;
-      $('alerts-monitor-status').textContent = ({ waiting_watch_list: '等待成交额排行', stale: '成交额排名已过期', watch_error: '成交额排名刷新失败，保留当前监控' })[data.state] || ('已加载 ' + data.monitor.length + ' 个币对 · ' + states + ' 个处于预警流程 · 每 5 秒更新');
-      $('alerts-monitor-note').textContent = '排名更新 ' + when(data.watch_updated_at) + (data.watch_error ? ' · 最近刷新失败：' + data.watch_error : '') + ' · 预警与信号自 ' + when(data.available_from) + ' 起可查询';
+      const monitorStatus = $('alerts-monitor-status');
+      if (monitorStatus) monitorStatus.textContent = ({ waiting_watch_list: '等待成交额排行', stale: '成交额排名已过期', watch_error: '成交额排名刷新失败，保留当前监控' })[data.state] || ('已加载 ' + data.monitor.length + ' 个币对 · ' + states + ' 个处于预警流程 · 每 5 秒更新');
+      const monitorNote = $('alerts-monitor-note');
+      if (monitorNote) monitorNote.textContent = '排名更新 ' + when(data.watch_updated_at) + (data.watch_error ? ' · 最近刷新失败：' + data.watch_error : '') + ' · 预警与信号自 ' + when(data.available_from) + ' 起可查询';
       renderSettings(packet.settings);
       renderNotifyStatus(data.notifications);
       renderWebhookStatus(data.webhook);
     } catch (caught) {
       error('报警更新失败：' + caught.message);
-      $('alerts-monitor-status').textContent = '更新失败 · 保留上次数据';
+      const monitorStatus = $('alerts-monitor-status');
+      if (monitorStatus) monitorStatus.textContent = '更新失败 · 保留上次数据';
     } finally {
       overviewBusy = false;
     }
@@ -688,16 +708,9 @@
       notify_aggressive: $('alerts-notify-aggressive').checked,
       notify_steady: $('alerts-notify-steady').checked,
       notify_value_area: $('alerts-notify-value-area').checked,
-      order_alerts: $('alerts-order-alert').checked,
-      order_aggressive: $('alerts-order-aggressive').checked,
-      order_steady: $('alerts-order-steady').checked,
-      order_value_area: $('alerts-order-value-area').checked,
-      order_alerts_close: $('alerts-order-alert-close').checked,
-      order_aggressive_close: $('alerts-order-aggressive-close').checked,
-      order_steady_close: $('alerts-order-steady-close').checked,
-      order_value_area_close: $('alerts-order-value-area-close').checked,
       telegram_chat_id: $('alerts-chat').value.trim()
     };
+    if ($('alerts-order-alert')) Object.assign(body, orderSignalSettingsBody());
     const token = $('alerts-token').value.trim();
     if (token) body.telegram_token = token;
     return body;
@@ -788,6 +801,8 @@
     const button = $('alerts-signal-recalculate');
     signalRecalculateBusy = true;
     button.disabled = true;
+    button.classList.add('is-saving');
+    button.setAttribute('aria-busy', 'true');
     startSignalProgress();
     $('alerts-strategy-status').textContent = '正在重算过去 7 天信号…';
     try {
@@ -803,8 +818,10 @@
       finishSignalProgress(true);
       clearError();
       loadOverview();
-      historyCursors = [''];
-      void loadHistory('', 0, true);
+      if ($('alerts-history-rows')) {
+        historyCursors = [''];
+        void loadHistory('', 0, true);
+      }
     } catch (caught) {
       error('信号重算失败：' + caught.message);
       finishSignalProgress(false);
@@ -812,6 +829,8 @@
     } finally {
       signalRecalculateBusy = false;
       button.disabled = false;
+      button.classList.remove('is-saving');
+      button.removeAttribute('aria-busy');
       button.textContent = '信号重算';
     }
   }
@@ -850,7 +869,10 @@
 
   async function saveSettings(event) {
     event.preventDefault();
-    $('alerts-save').disabled = true;
+    const button = $('alerts-save');
+    button.disabled = true;
+    button.classList.add('is-saving');
+    button.setAttribute('aria-busy', 'true');
     $('alerts-notify-status').textContent = '正在保存设置…';
     try {
       const response = await fetch(base + 'api/v1/alerts/settings', { method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settingsBody()) });
@@ -865,12 +887,17 @@
       error('保存通知设置失败：' + caught.message);
       $('alerts-notify-status').textContent = '保存失败';
     } finally {
-      $('alerts-save').disabled = false;
+      button.disabled = false;
+      button.classList.remove('is-saving');
+      button.removeAttribute('aria-busy');
     }
   }
 
   async function testSettings() {
-    $('alerts-test').disabled = true;
+    const button = $('alerts-test');
+    button.disabled = true;
+    button.classList.add('is-saving');
+    button.setAttribute('aria-busy', 'true');
     $('alerts-notify-status').textContent = '正在发送测试消息…';
     try {
       const response = await fetch(base + 'api/v1/alerts/settings/test', { method: 'POST', cache: 'no-store', credentials: 'same-origin' });
@@ -882,7 +909,9 @@
       error('Telegram 测试失败：' + caught.message);
       $('alerts-notify-status').textContent = '测试失败';
     } finally {
-      $('alerts-test').disabled = false;
+      button.disabled = false;
+      button.classList.remove('is-saving');
+      button.removeAttribute('aria-busy');
     }
   }
 
@@ -939,29 +968,48 @@
     }
   }
 
-  $('alerts-kind').addEventListener('change', saveAlertHistoryKind);
-  $('alerts-filters').addEventListener('submit', event => { event.preventDefault(); saveAlertHistoryKind(); historyCursors = ['']; loadHistory('', 0, historyReplayed); });
-  $('alerts-prev').addEventListener('click', () => { if (historyPage > 0) loadHistory(historyCursors[historyPage - 1], historyPage - 1, historyReplayed); });
-  $('alerts-next').addEventListener('click', () => { if (!historyNextCursor) return; historyCursors[historyPage + 1] = historyNextCursor; loadHistory(historyNextCursor, historyPage + 1, historyReplayed); });
-  $('alerts-settings').addEventListener('submit', saveSettings);
-  $('alerts-strategy-settings').addEventListener('submit', saveStrategySettings);
-  ['alerts-threshold-btc', 'alerts-threshold-eth', 'alerts-threshold-other', 'alerts-window-minutes', 'alerts-vwap-range-hours', 'alerts-vwap-min-drawdown', 'alerts-vwap-donchian', 'alerts-value-area-start', 'alerts-value-area-end'].forEach(id => $(id).addEventListener('blur', () => { void saveStrategySettings(null, true); }));
-  ['alerts-vwap-filter', 'alerts-donchian-filter', 'alerts-value-area-filter', 'alerts-block-open-0800-0900', 'alerts-block-open-1600-1700', 'alerts-block-open-2130-2230'].forEach(id => $(id).addEventListener('change', () => { void saveStrategySettings(null, true); }));
-  $('alerts-signal-recalculate').addEventListener('click', recalculateSignals);
-  $('alerts-backtest-run').addEventListener('click', runBacktest);
-  document.querySelectorAll('.alerts-backtest-sort').forEach(button => button.addEventListener('click', () => sortBacktest(button.dataset.sortKey)));
-  $('alerts-order-signal-settings').addEventListener('submit', saveOrderSignalSettings);
-  ['alerts-order-alert-close', 'alerts-order-alert', 'alerts-order-aggressive-close', 'alerts-order-aggressive', 'alerts-order-steady-close', 'alerts-order-steady'].forEach(id => $(id).addEventListener('change', renderOrderSignalSummary));
-  $('alerts-test').addEventListener('click', testSettings);
-  $('alerts-history-rows').addEventListener('click', event => {
-    const button = event.target.closest('.alerts-action');
-    if (!button) return;
-    if (button.dataset.action === 'notify') triggerNotify(button);
-    else triggerOrder(button);
-  });
-  restoreAlertHistoryKind();
-  loadOverview();
-  loadHistory('', 0, historyReplayed);
-  setInterval(() => { if (!document.hidden) { loadOverview(); if (historyPage === 0 && !historyBusy) loadHistory('', 0, historyReplayed); } }, 5000);
+  if (page === 'alerts') {
+    loadOverview();
+    window.setInterval(() => { if (!document.hidden) loadOverview(); }, 5000);
+  }
+
+  if (page === 'alerts-history') {
+    $('alerts-kind').addEventListener('change', saveAlertHistoryKind);
+    $('alerts-filters').addEventListener('submit', event => { event.preventDefault(); saveAlertHistoryKind(); historyCursors = ['']; loadHistory('', 0, historyReplayed); });
+    $('alerts-prev').addEventListener('click', () => { if (historyPage > 0) loadHistory(historyCursors[historyPage - 1], historyPage - 1, historyReplayed); });
+    $('alerts-next').addEventListener('click', () => { if (!historyNextCursor) return; historyCursors[historyPage + 1] = historyNextCursor; loadHistory(historyNextCursor, historyPage + 1, historyReplayed); });
+    $('alerts-history-rows').addEventListener('click', event => {
+      const button = event.target.closest('.alerts-action');
+      if (!button) return;
+      if (button.dataset.action === 'notify') triggerNotify(button);
+      else triggerOrder(button);
+    });
+    restoreAlertHistoryKind();
+    loadHistory('', 0, historyReplayed);
+    window.setInterval(() => { if (!document.hidden && historyPage === 0 && !historyBusy) loadHistory('', 0, historyReplayed); }, 5000);
+  }
+
+  if (page === 'alerts-backtest') {
+    $('alerts-backtest-run').addEventListener('click', runBacktest);
+    document.querySelectorAll('.alerts-backtest-sort').forEach(button => button.addEventListener('click', () => sortBacktest(button.dataset.sortKey)));
+    loadOverview();
+  }
+
+  if (page === 'alerts-strategy') {
+    $('alerts-strategy-settings').addEventListener('submit', saveStrategySettings);
+    ['alerts-threshold-btc', 'alerts-threshold-eth', 'alerts-threshold-other', 'alerts-window-minutes', 'alerts-vwap-range-hours', 'alerts-vwap-min-drawdown', 'alerts-vwap-donchian', 'alerts-value-area-start', 'alerts-value-area-end'].forEach(id => $(id).addEventListener('blur', () => { void saveStrategySettings(null, true); }));
+    ['alerts-vwap-filter', 'alerts-donchian-filter', 'alerts-value-area-filter', 'alerts-block-open-0800-0900', 'alerts-block-open-1600-1700', 'alerts-block-open-2130-2230'].forEach(id => $(id).addEventListener('change', () => { void saveStrategySettings(null, true); }));
+    $('alerts-signal-recalculate').addEventListener('click', recalculateSignals);
+    $('alerts-order-signal-settings').addEventListener('submit', saveOrderSignalSettings);
+    ['alerts-order-alert-close', 'alerts-order-alert', 'alerts-order-aggressive-close', 'alerts-order-aggressive', 'alerts-order-steady-close', 'alerts-order-steady', 'alerts-order-value-area-close', 'alerts-order-value-area'].forEach(id => $(id).addEventListener('change', renderOrderSignalSummary));
+    loadOverview();
+  }
+
+  if (page === 'alerts-notifications') {
+    $('alerts-settings').addEventListener('submit', saveSettings);
+    $('alerts-test').addEventListener('click', testSettings);
+    loadOverview();
+    window.setInterval(() => { if (!document.hidden) loadOverview(); }, 5000);
+  }
 })();
 

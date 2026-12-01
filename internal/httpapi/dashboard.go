@@ -60,7 +60,7 @@ var logsCSS []byte
 
 func isDashboardPage(path string) bool {
 	switch path {
-	case "/", "/bubbles", "/liquidations", "/hedge-wall", "/market-info", "/options", "/alerts", "/alerts/chart", "/tvbot", "/tvbot/", "/system", "/admin", "/menu", "/logs":
+	case "/", "/bubbles", "/liquidations", "/hedge-wall", "/market-info", "/options", "/alerts", "/alerts/history", "/alerts/backtest", "/alerts/strategy", "/alerts/notifications", "/alerts/chart", "/tvbot", "/tvbot/", "/system", "/admin", "/menu", "/logs":
 		return true
 	}
 	return false
@@ -83,6 +83,12 @@ func (s *Server) renderPage(body []byte, page, title string, r *http.Request) []
 		username = strings.TrimSpace(current)
 	}
 	active := func(item tvbotserver.TopMenuItem) bool {
+		if item.Key == "alerts" {
+			return page == "alerts" || page == "alerts-chart" || strings.HasPrefix(page, "alerts-")
+		}
+		if item.Key == "alerts-overview" {
+			return page == "alerts"
+		}
 		return item.Key == page || strings.HasPrefix(item.Key, page+"#")
 	}
 	nav := tvbotserver.RenderUnifiedNav(items, link, active, username, base+`auth/logout`)

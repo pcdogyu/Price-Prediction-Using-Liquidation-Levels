@@ -1,0 +1,65 @@
+<section id="alerts-panel-settings" class="surface">
+    <div class="section-head"><h2>报警参数</h2><span id="alerts-strategy-status" class="muted" role="status">读取参数</span></div>
+    <div>
+    <form id="alerts-strategy-settings" class="alerts-settings">
+      <label for="alerts-threshold-btc">BTCUSDT 阈值（USD）<input id="alerts-threshold-btc" type="number" min="1000" max="1000000000" step="1000" inputmode="decimal"></label>
+      <label for="alerts-threshold-eth">ETHUSDT 阈值（USD）<input id="alerts-threshold-eth" type="number" min="1000" max="1000000000" step="1000" inputmode="decimal"></label>
+      <label for="alerts-threshold-other">其他币对阈值（USD）<input id="alerts-threshold-other" type="number" min="1000" max="1000000000" step="1000" inputmode="decimal"></label>
+      <label for="alerts-window-minutes">周期（分钟）<input id="alerts-window-minutes" type="number" min="1" max="60" step="1" inputmode="numeric"></label>
+      <label for="alerts-vwap-range-hours">VWAP Donchian 窗口（小时）<input id="alerts-vwap-range-hours" type="number" min="12" max="24" step="1" inputmode="numeric"></label>
+      <label for="alerts-vwap-min-drawdown">VWAP 最小回撤（%）<input id="alerts-vwap-min-drawdown" type="number" min="0.1" max="20" step="0.1" inputmode="decimal"></label>
+      <label for="alerts-vwap-donchian">VWAP Donchian 分位（%）<input id="alerts-vwap-donchian" type="number" min="1" max="49" step="1" inputmode="numeric"></label>
+      <div class="alerts-filter-switches" aria-label="服务端开仓区过滤">
+        <span class="muted alerts-filter-switch-label">服务端过滤</span>
+        <label class="alerts-check alerts-toggle"><input id="alerts-vwap-filter" type="checkbox" class="alerts-toggle-input"><span class="alerts-toggle-track" aria-hidden="true"></span><span>VWAP过滤</span></label>
+        <label class="alerts-check alerts-toggle"><input id="alerts-donchian-filter" type="checkbox" class="alerts-toggle-input"><span class="alerts-toggle-track" aria-hidden="true"></span><span>Donchian过滤</span></label>
+        <label class="alerts-check alerts-toggle"><input id="alerts-value-area-filter" type="checkbox" class="alerts-toggle-input"><span class="alerts-toggle-track" aria-hidden="true"></span><span>VAL/VAH过滤</span></label>
+      </div>
+      <div class="alerts-settings-actions"><button id="alerts-strategy-save" type="submit">保存报警参数</button><button id="alerts-signal-recalculate" type="button">信号重算</button></div>
+      <div id="alerts-signal-progress" class="alerts-signal-progress" hidden aria-live="polite">
+        <div class="alerts-signal-progress-head"><span id="alerts-signal-progress-label">过去 7 天信号重算进度</span><output id="alerts-signal-progress-value">1%</output></div>
+        <div id="alerts-signal-progress-track" class="alerts-signal-progress-track" role="progressbar" aria-label="过去 7 天信号重算进度" aria-valuemin="1" aria-valuemax="100" aria-valuenow="1"><span id="alerts-signal-progress-fill"></span></div>
+      </div>
+      <p class="muted">修改任一参数并切换焦点后自动保存并立即用于实时监控；VWAP、Donchian、VAL/VAH 服务端过滤开关影响实时雷达、过去 7 天信号重算和 K 线回放。启用 VAL/VAH 过滤时，当前交易时段价格严格低于 VAL 才允许多单爆仓开多，严格高于 VAH 才允许空单爆仓开空；价值区缺失或过期时，本次信号跳过 VAL/VAH 边界检查并异步回溯当前时段数据，其他雷达过滤仍生效，回溯结果只用于后续事件。关闭该过滤后，雷达开仓评估跳过 VAL/VAH 边界；交易所刷单策略本身仍须依赖 VAL/VAH。刷单时间请在下方“交易所刷单”行配置，使用北京时间，结束时间可填 24:00，开始晚于结束表示跨午夜；也可点击保存按钮。关闭任一过滤只跳过对应边界，深度爆仓配额、网格、Gamma 和开平仓类别开关仍生效。阈值突破后不再等待爆仓速率衰减或价格吸收，剩余过滤条件会继续决定开仓或仅平仓；点击“信号重算”会按当前参数回放过去 7 天，并通知已打开的币对图表刷新；历史预警和信号保留产生时的阈值与周期。</p>
+    </form>
+    </div>
+  </section>
+<section id="alerts-panel-order-settings" class="surface">
+    <div class="section-head"><h2>下单策略</h2><span id="alerts-order-signal-status" class="muted" role="status">读取设置</span></div>
+    <div>
+    <div class="alerts-strategy-switches">
+      <div class="section-head alerts-strategy-switch-head"><div><h3>策略开关</h3><p class="muted alerts-section-lead">四类实时信号分别控制平仓和开仓，可单独打开或关闭；交易所刷单策略按 VAL/VAH 来回穿越触发，BTCUSDT 使用 BTCUSDT Gamma，ETHUSDT 及其他币对使用 ETHUSDT Gamma；Gamma&lt;0 时按“下单设置”的开仓策略处理。</p></div></div>
+    <form id="alerts-order-signal-settings">
+      <div class="alerts-order-signal-layout">
+        <div class="table-scroll">
+          <table class="alerts-order-signal-table">
+          <thead><tr><th>信号类别</th><th>触发时机</th><th>平仓</th><th>开仓</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><span class="alerts-signal-dot alerts-signal-dot-alert"></span>预警信号</th><td>首次达到爆仓阈值</td><td><label class="alerts-signal-toggle"><input id="alerts-order-alert-close" type="checkbox"><span>发送平仓</span></label></td><td><label class="alerts-signal-toggle"><input id="alerts-order-alert" type="checkbox"><span>发送开仓</span></label></td></tr>
+            <tr><th scope="row"><span class="alerts-signal-dot alerts-signal-dot-aggressive"></span>激进信号</th><td>安静期结束，等待反向确认</td><td><label class="alerts-signal-toggle"><input id="alerts-order-aggressive-close" type="checkbox"><span>发送平仓</span></label></td><td><label class="alerts-signal-toggle"><input id="alerts-order-aggressive" type="checkbox"><span>发送开仓</span></label></td></tr>
+            <tr><th scope="row"><span class="alerts-signal-dot alerts-signal-dot-steady"></span>稳健信号</th><td>反向爆仓确认完成</td><td><label class="alerts-signal-toggle"><input id="alerts-order-steady-close" type="checkbox"><span>发送平仓</span></label></td><td><label class="alerts-signal-toggle"><input id="alerts-order-steady" type="checkbox"><span>发送开仓</span></label></td></tr>
+            <tr><th scope="row"><span class="alerts-signal-dot alerts-signal-dot-steady"></span>交易所刷单</th><td><div class="alerts-value-area-trigger"><span>VAL/VAH 来回刷</span><span class="alerts-value-area-window-controls" aria-label="交易所刷单北京时间区间"><span>北京时间</span><label for="alerts-value-area-start">刷单开始<input id="alerts-value-area-start" type="text" inputmode="numeric" pattern="(?:[01]\d|2[0-3]):[0-5]\d" maxlength="5" placeholder="20:00" autocomplete="off"></label><span aria-hidden="true">–</span><label for="alerts-value-area-end">刷单结束<input id="alerts-value-area-end" type="text" inputmode="numeric" pattern="(?:[01]\d|2[0-3]):[0-5]\d|24:00" maxlength="5" placeholder="24:00" autocomplete="off"></label></span></div></td><td><label class="alerts-signal-toggle"><input id="alerts-order-value-area-close" type="checkbox"><span>发送平仓</span></label></td><td><label class="alerts-signal-toggle"><input id="alerts-order-value-area" type="checkbox"><span>发送开仓</span></label></td></tr>
+          </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="alerts-order-signal-footer">
+        <div class="alerts-open-block-inline" aria-label="北京时间禁止自动开仓">
+          <div class="alerts-open-block-inline-head"><strong>禁止自动开仓</strong><span class="muted">北京时间</span></div>
+          <div class="alerts-open-block-list">
+            <label class="alerts-signal-toggle alerts-open-block-toggle"><input id="alerts-block-open-0800-0900" type="checkbox"><span>08:00–09:00</span></label>
+            <label class="alerts-signal-toggle alerts-open-block-toggle"><input id="alerts-block-open-1600-1700" type="checkbox"><span>16:00–17:00</span></label>
+            <label class="alerts-signal-toggle alerts-open-block-toggle"><input id="alerts-block-open-2130-2230" type="checkbox"><span id="alerts-block-open-2130-2230-label">21:30–22:30</span></label>
+          </div>
+        </div>
+        <div class="alerts-order-signal-actions"><span id="alerts-order-signal-summary" class="muted">—</span><button id="alerts-order-signal-save" type="submit">保存策略开关</button></div>
+      </div>
+      <p class="muted alerts-note">每类实时信号按本页开关独立发送平仓和开仓指令。交易所刷单策略的自动 Telegram 报警、交易指令和 TVBot 自动开仓均按本行配置的北京时间区间执行，开始时间包含、结束时间不包含；Gamma 小于 0 时按“下单设置”的 Gamma 开仓策略执行：选择“忽略”会跳过本次刷单开仓，并发送对应策略持仓的 close-only，是否发送平仓仍由交易所刷单平仓开关决定；历史记录中的“触发下单”会按信号保存的 open/close 效果执行，手动仅平仓且检测不到对应仓位时自动转为同方向开仓。</p>
+    </form>
+    </div>
+    </div>
+  </section>
+<section id="alerts-panel-method" class="surface options-notes">
+    <div class="section-head"><h2>策略与数据口径</h2></div>
+    <div><p id="alerts-method" class="muted"></p><p class="muted">规则：某侧爆仓额超过阈值后立即进入 <b>FIRED</b> 评估；爆仓速率衰减和价格吸收不再作为实时 FIRED 门槛。VWAP Z-Score 划分高位开空、低位接多和中轴仅平仓区域，深度爆仓配额、指数网格和最小获利间距继续过滤。报警层过滤阶段、权限和理由会显示在历史表的“过程 / 状态”中。BTCUSDT 锚定 BTCUSDT 的 Deribit 归一化 Gamma，ETHUSDT 及其他币对锚定 ETHUSDT；对应实时值小于 0 时，三类信号只发送各自已开启的平仓，方向栏按信号产生时的结果显示 gamma 忽略。Gamma 正常时，三类信号分别按页面的平仓、开仓开关执行。多单被爆仓按做多处理，空单爆仓按做空处理。</p><p class="muted">当前默认阈值：BTCUSDT $300,000 · ETHUSDT $200,000 · 其他币对 $100,000；安静期 10 分钟，确认窗口 30 分钟。预警与信号在 SQLite 保留 1 年，便于后续回测与参数调优。</p><p class="muted">来源：<a href="https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams" target="_blank" rel="noopener">Binance 全市场强平流</a> · <a href="https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/24hr-Ticker-Price-Change-Statistics" target="_blank" rel="noopener">Binance 24 小时成交额排行</a> · <a href="https://docs.deribit.com/api-reference/market-data/public-get_order_book" target="_blank" rel="noopener">Deribit Gamma</a></p></div>
+  </section>

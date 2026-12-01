@@ -336,7 +336,7 @@ func TestAuthenticationAndProtectedLogs(t *testing.T) {
 	if w.Header().Get("Cache-Control") != "no-store, max-age=0" || w.Header().Get("Pragma") != "no-cache" || w.Header().Get("Expires") != "0" {
 		t.Fatalf("login page must not be cached: %v", w.Header())
 	}
-	for _, path := range []string{"/bubbles", "/liquidations", "/hedge-wall", "/market-info", "/logs"} {
+	for _, path := range []string{"/bubbles", "/liquidations", "/hedge-wall", "/market-info", "/logs", "/alerts", "/alerts/history", "/alerts/backtest", "/alerts/strategy", "/alerts/notifications"} {
 		page := httptest.NewRecorder()
 		srv.http.Handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, path, nil))
 		if page.Code != 200 || !strings.Contains(page.Body.String(), `name="password"`) || strings.Contains(page.Body.String(), `class="app-nav"`) {

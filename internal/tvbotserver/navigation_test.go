@@ -19,13 +19,17 @@ func TestUnifiedNavigationUsesRequestedOrder(t *testing.T) {
 	if topMenuStart < 0 {
 		t.Fatalf("top navigation links container is missing: page=%s", page)
 	}
-	topMenuEnd := strings.Index(page[topMenuStart:], `</div>`)
+	topMenuEnd := strings.Index(page[topMenuStart:], `<div class="nav-system-menu"`)
 	if topMenuEnd < 0 {
-		t.Fatalf("top navigation links container is missing: page=%s", page)
+		t.Fatalf("system menu should follow the top navigation links: page=%s", page)
 	}
 	topMenu := page[topMenuStart : topMenuStart+topMenuEnd]
 	want := []string{
-		`href="/alerts"`,
+		`href="/alerts">概览`,
+		`href="/alerts/history">历史记录`,
+		`href="/alerts/backtest">回测`,
+		`href="/alerts/strategy">策略设置`,
+		`href="/alerts/notifications">通知与自动下单`,
 		`href="/bubbles"`,
 		`href="/liquidations"`,
 		`href="/hedge-wall"`,
@@ -75,6 +79,9 @@ func TestUnifiedNavigationUsesRequestedOrder(t *testing.T) {
 	}
 	if !strings.Contains(page, `>系统信息<span class="nav-system-caret"`) {
 		t.Fatal("system menu trigger is missing")
+	}
+	if !strings.Contains(page, `data-alerts-menu="true"`) || !strings.Contains(page, `aria-controls="nav-alerts-panel"`) || !strings.Contains(page, `>报警<span class="nav-system-caret"`) {
+		t.Fatal("alerts menu should render an accessible dropdown trigger")
 	}
 	if !strings.Contains(page, `id="nav-theme" data-theme-toggle="true"`) {
 		t.Fatal("theme toggle should be marked for delegated mobile handling")

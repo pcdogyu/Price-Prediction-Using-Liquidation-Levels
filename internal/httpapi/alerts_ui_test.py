@@ -197,8 +197,28 @@ with sync_playwright() as playwright:
     page.route("**/api/v1/alerts/strategy-settings", route_strategy_settings)
     page.route("**/api/v1/alerts", route_overview)
     page.goto(base + "/alerts", wait_until="domcontentloaded")
-    expect(page.locator("#alerts-history-status")).to_contain_text("预警 9", timeout=30000)
+    expect(page.locator("body")).to_have_attribute("data-page", "alerts")
     expect(page.locator("#alerts-metrics .info-metric")).to_have_count(7, timeout=30000)
+    expect(page.locator("#alerts-monitor-rows")).to_be_visible()
+    expect(page.locator("#alerts-history-rows")).to_have_count(0)
+    trigger = page.locator(".nav-alerts-trigger")
+    trigger.focus()
+    trigger.press("Enter")
+    panel = page.locator("#nav-alerts-panel")
+    expect(panel).to_be_visible()
+    expect(trigger).to_have_attribute("aria-expanded", "true")
+    overview_link = panel.locator("a[href$='/alerts']")
+    expect(overview_link).to_have_attribute("aria-current", "page")
+    bounds = panel.bounding_box()
+    assert bounds and bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 1440
+    trigger.press("Escape")
+    expect(panel).to_be_hidden()
+    expect(trigger).to_be_focused()
+    trigger.press("Enter")
+    panel.locator("a[href$='/alerts/history']").click()
+    expect(page).to_have_url(base + "/alerts/history")
+    expect(page.locator("body")).to_have_attribute("data-page", "alerts-history")
+    expect(page.locator("#alerts-history-status")).to_contain_text("预警 9", timeout=30000)
     expect(page.locator("#alerts-history-rows tr")).to_have_count(20)
     expect(page.locator("#alerts-count")).to_have_text("第 1 页 · 本页 20 条")
     expect(page.locator("#alerts-prev")).to_be_disabled()
@@ -210,15 +230,11 @@ with sync_playwright() as playwright:
     expect(page.locator("#alerts-history-rows")).to_contain_text("Donchian过滤")
     expect(page.locator("#alerts-history-rows")).to_contain_text("VAL/VAH过滤")
     expect(page.locator("#alerts-history-rows")).to_contain_text("交易所刷单策略过滤")
-    expect(page.locator("#alerts-panel-history")).to_have_attribute("open", "")
-    expect(page.locator("#alerts-panel-backtest")).not_to_have_attribute("open", "")
     expect(page.locator("#alerts-history-rows").locator("tr").nth(0).locator("td").nth(2)).to_contain_text("VWAP过滤 · Donchian过滤")
     expect(page.locator("#alerts-history-rows").locator("tr").nth(4).locator("td").nth(2)).not_to_contain_text("VWAP过滤")
     expect(page.locator("#alerts-history-rows").locator("tr").nth(4).locator("td").nth(2)).not_to_contain_text("Donchian过滤")
     expect(page.locator(".alerts-close-only-prefix")).to_have_count(5)
     expect(page.locator(".alerts-order-trigger")).to_have_count(20)
-    page.locator("#alerts-panel-order-settings > summary").click()
-    expect(page.get_by_text("策略开关", exact=True)).to_be_visible()
     expect(page.locator("#alerts-history-rows")).to_contain_text("做多 gamma忽略")
     assert page.locator(".gamma-ignored").count() == 2
     expect(page.get_by_text("ETHUSDT Gamma：-0.123450", exact=False)).to_be_visible()
@@ -256,18 +272,24 @@ with sync_playwright() as playwright:
     page.locator("#alerts-apply").click()
     expect(page.locator("#alerts-history-rows tr")).to_have_count(20)
 
-    page.locator("#alerts-panel-settings > summary").click()
+    page.goto(base + "/alerts/strategy", wait_until="domcontentloaded")
+    expect(page.locator("body")).to_have_attribute("data-page", "alerts-strategy")
     value_area_filter = page.locator("#alerts-value-area-filter")
-    expect(value_area_filter).to_be_checked()
-    value_area_filter.uncheck()
+    expect(value_area_filter).to_be_checked(timeout=30000)
+    page.locator("label:has(#alerts-value-area-filter)").click()
     expect(page.locator("#alerts-strategy-status")).to_contain_text("已自动保存", timeout=10000)
     assert strategy_posts and strategy_posts[-1]["value_area_filter_enabled"] is False
     expect(value_area_filter).not_to_be_checked()
-    value_area_filter.check()
+    page.locator("label:has(#alerts-value-area-filter)").click()
     expect(page.locator("#alerts-strategy-status")).to_contain_text("已自动保存", timeout=10000)
     assert strategy_posts[-1]["value_area_filter_enabled"] is True
+    page.locator("#alerts-order-alert").check()
+    page.locator("#alerts-order-signal-save").click()
+    expect(page.locator("#alerts-order-signal-status")).to_contain_text("已保存", timeout=10000)
 
-    page.locator("#alerts-panel-backtest > summary").click()
+    page.goto(base + "/alerts/backtest", wait_until="domcontentloaded")
+    expect(page.locator("body")).to_have_attribute("data-page", "alerts-backtest")
+    expect(page.locator("#alerts-gamma-status")).not_to_contain_text("读取中", timeout=30000)
     page.locator("#alerts-backtest-run").click()
     expect(page.locator("#alerts-backtest-rows tr")).to_have_count(150)
     expect(page.locator("#alerts-backtest-value-area-coverage")).to_have_text("VAL/VAH 快照覆盖 18 / 24 个爆仓事件")
@@ -278,14 +300,36 @@ with sync_playwright() as playwright:
     page.locator(".alerts-backtest-table th[data-sort-key='holding_minutes'] button").click()
     expect(page.locator("#alerts-backtest-rows tr").nth(0).locator("td").nth(2)).to_have_text("24h")
 
-    for width in (1440, 390):
-        page.set_viewport_size({"width": width, "height": 1100})
-        for theme in ("dark", "light"):
-            page.evaluate("theme => window.LiquidationTheme.set(theme)", theme)
-            assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth"), f"horizontal overflow at {width}px in {theme} theme"
-            expect(page.get_by_text("每页 20 条", exact=True)).to_be_visible()
-            page.screenshot(path=str(artifacts / f"alerts-unified-{width}-{theme}.png"), full_page=True)
+    page.goto(base + "/alerts/notifications", wait_until="domcontentloaded")
+    expect(page.locator("body")).to_have_attribute("data-page", "alerts-notifications")
+    expect(page.locator("#alerts-settings")).to_be_visible()
+    expect(page.locator("#alerts-webhook-status")).not_to_contain_text("读取队列", timeout=30000)
+    expect(page.locator("#alerts-token")).to_have_attribute("type", "password")
 
+    screenshots = 0
+    for path, marker in (("/alerts", "#alerts-metrics"), ("/alerts/history", "#alerts-history-rows"), ("/alerts/backtest", "#alerts-backtest-run"), ("/alerts/strategy", "#alerts-strategy-settings"), ("/alerts/notifications", "#alerts-settings")):
+        page.goto(base + path, wait_until="domcontentloaded")
+        expect(page.locator(marker)).to_be_visible()
+        for width in (1440, 390):
+            page.set_viewport_size({"width": width, "height": 1100})
+            for theme in ("dark", "light"):
+                page.evaluate("theme => window.LiquidationTheme.set(theme)", theme)
+                assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth"), f"horizontal overflow on {path} at {width}px in {theme} theme"
+            if width == 390:
+                page.screenshot(path=str(artifacts / f"alerts-{path.rsplit('/', 1)[-1] or 'overview'}-390.png"), full_page=True)
+                screenshots += 1
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(base + "/alerts", wait_until="domcontentloaded")
+    trigger = page.locator(".nav-alerts-trigger")
+    trigger.focus()
+    trigger.press("Enter")
+    panel = page.locator("#nav-alerts-panel")
+    expect(panel).to_be_visible()
+    mobile_bounds = panel.bounding_box()
+    assert mobile_bounds and mobile_bounds["x"] >= 0 and mobile_bounds["x"] + mobile_bounds["width"] <= 390
+    page.screenshot(path=str(artifacts / "alerts-menu-mobile-390.png"))
+    screenshots += 1
     assert not errors, errors
-    print(json.dumps({"status": "passed", "screenshots": 4, "requests": requests}, ensure_ascii=False))
+    print(json.dumps({"status": "passed", "screenshots": screenshots, "requests": requests}, ensure_ascii=False))
     browser.close()

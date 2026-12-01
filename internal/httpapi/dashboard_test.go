@@ -145,6 +145,8 @@ func TestDashboardNavigationUsesScrollableMobileMenu(t *testing.T) {
 	for _, marker := range []string{
 		`.app-nav{flex:0 0 auto;flex-wrap:nowrap;overflow:visible}`,
 		`.app-nav>.app-links{flex:1 1 auto;min-width:0;display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}`,
+		`.nav-alerts-panel{position:fixed;z-index:1000;min-width:180px`,
+		`.app-nav .nav-alerts-panel a:focus-visible{outline:2px solid var(--buy)`,
 		`@media(max-width:720px){.app-nav{gap:6px;flex-wrap:wrap}`,
 		`.app-links{order:3;flex:1 0 100%;flex-basis:100%;min-width:0;scrollbar-width:thin}.app-links a{flex:0 0 auto}`,
 		`@media(max-width:720px){.app-nav>#nav-theme{order:-1;min-height:38px;touch-action:manipulation}}`,
@@ -156,6 +158,18 @@ func TestDashboardNavigationUsesScrollableMobileMenu(t *testing.T) {
 	for _, marker := range []string{`data-system-menu="true"`, `交易所信息`} {
 		if !strings.Contains(body, marker) {
 			t.Fatalf("alerts navigation missing %q", marker)
+		}
+	}
+	for _, marker := range []string{
+		`data-alerts-menu="true"`,
+		`aria-controls="nav-alerts-panel"`,
+		`href="/liquidation/alerts/history">历史记录`,
+		`href="/liquidation/alerts/backtest">回测`,
+		`href="/liquidation/alerts/strategy">策略设置`,
+		`href="/liquidation/alerts/notifications">通知与自动下单`,
+	} {
+		if !strings.Contains(body, marker) {
+			t.Fatalf("alerts dropdown missing %q", marker)
 		}
 	}
 	for _, marker := range []string{

@@ -1,0 +1,18 @@
+<section id="alerts-panel-history" class="surface">
+    <div class="section-head"><h2>预警与信号历史</h2><span id="alerts-history-status" class="muted" role="status">等待数据</span></div>
+    <div>
+    <form id="alerts-filters" class="filter-bar">
+      <label for="alerts-symbol">币对<input id="alerts-symbol" name="symbol" type="text" placeholder="全部或输入 DOGE" autocomplete="off" maxlength="32"></label>
+      <label for="alerts-kind">类型<select id="alerts-kind" name="kind"><option value="all">全部</option><option value="alert">预警</option><option value="aggressive">激进信号</option><option value="steady">稳健信号</option><option value="value_area">交易所刷单</option></select></label>
+      <label for="alerts-filter" title="表示是否运行过雷达过滤逻辑；已运行过滤器的信号仍可能通过开仓过滤">过滤器状态<select id="alerts-filter" name="filter"><option value="" selected>全部</option><option value="unfiltered">未运行过滤器</option><option value="filtered">已运行过滤器</option></select></label>
+      <label for="alerts-notification-filter">通知状态<select id="alerts-notification-filter" name="notification"><option value="" selected>全部</option><option value="notified">已入队 / 已发送</option><option value="not_notified">未入队 / 已抑制</option><option value="unknown">旧记录无状态</option></select></label>
+      <span class="muted alerts-page-size">每页 20 条</span>
+      <button id="alerts-apply" type="submit">查询</button>
+      <button id="alerts-prev" type="button" disabled>上一页</button>
+      <button id="alerts-next" type="button" disabled>下一页</button>
+      <span id="alerts-count" class="muted"></span>
+    </form>
+    <div class="table-scroll"><table class="alerts-history-table"><thead><tr><th>时间（北京时间）</th><th>币对</th><th>记录类型</th><th>方向</th><th>爆仓额 / 阈值</th><th>过程 / 状态</th><th>参考价</th><th>下单</th><th>报警</th><th>通知</th></tr></thead><tbody id="alerts-history-rows"><tr><td colspan="10">尚无历史记录</td></tr></tbody></table></div>
+    <p class="muted alerts-note">公共市场库提供原始爆仓和行情数据；系统按当前登录租户的阈值和策略独立计算，并将预警、激进、稳健和交易所刷单信号保存到当前账号的报警历史库。记录按发生时间统一排序，历史页仅展示最近 30 天，固定每页 20 条；更早记录仍按保留策略存储用于回测和审计。交易所刷单策略依赖可用的 VAL/VAH，在价格从价值区内严格穿越边界时触发，回到价值区后重新武装；价值区不可用时该独立策略不生成信号。雷达启用 VAL/VAH 过滤但当前价值区缺失或过期时，会跳过本次信号的价值区边界检查、继续其他雷达过滤，并异步回溯当前交易时段数据；回溯结果仅用于后续事件，不重放旧信号。Gamma、交易所刷单策略及雷达的开平仓规则按各自页面配置执行。雷达过滤阶段、开平仓权限和具体过滤理由显示在“过程 / 状态”中；仅平仓区记录仍保留历史和手动“触发下单”操作，类型左侧会标明“平仓区域预警信号过滤 / 激进信号过滤 / 稳健信号过滤 / 交易所刷单策略过滤”，不会发送自动开仓信息。被报警层拦截的信号不会进入 TVBot 订单历史。阈值、通知和下单配置始终按当前登录租户隔离。</p>
+    </div>
+  </section>

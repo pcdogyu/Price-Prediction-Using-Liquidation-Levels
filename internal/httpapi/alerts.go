@@ -25,6 +25,21 @@ import (
 //go:embed alerts.html
 var alertsHTML []byte
 
+//go:embed alerts-overview.html
+var alertsOverviewHTML []byte
+
+//go:embed alerts-history.html
+var alertsHistoryHTML []byte
+
+//go:embed alerts-backtest.html
+var alertsBacktestHTML []byte
+
+//go:embed alerts-strategy.html
+var alertsStrategyHTML []byte
+
+//go:embed alerts-notifications.html
+var alertsNotificationsHTML []byte
+
 //go:embed alerts.js
 var alertsJS []byte
 
@@ -54,13 +69,28 @@ var alertSymbolPattern = regexp.MustCompile(`^[A-Z0-9]{2,32}$`)
 // registerAlerts exposes the liquidation alert page, its polling endpoints and the
 // Telegram and order-signal settings forms.
 func (s *Server) registerAlerts(mux *http.ServeMux) {
-	mux.HandleFunc("/alerts", getOnly(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(s.renderPage(alertsHTML, "alerts", "报警", r))
-	}))
+	for _, page := range []struct {
+		path    string
+		key     string
+		title   string
+		content []byte
+	}{
+		{path: "/alerts", key: "alerts", title: "报警概览", content: alertsOverviewHTML},
+		{path: "/alerts/history", key: "alerts-history", title: "预警与信号历史", content: alertsHistoryHTML},
+		{path: "/alerts/backtest", key: "alerts-backtest", title: "报警回测", content: alertsBacktestHTML},
+		{path: "/alerts/strategy", key: "alerts-strategy", title: "策略设置", content: alertsStrategyHTML},
+		{path: "/alerts/notifications", key: "alerts-notifications", title: "通知与自动下单", content: alertsNotificationsHTML},
+	} {
+		page := page
+		mux.HandleFunc(page.path, getOnly(func(w http.ResponseWriter, r *http.Request) {
+			body := bytes.Replace(alertsHTML, []byte("{{ALERT_CONTENT}}"), page.content, 1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(s.renderPage(body, page.key, page.title, r))
+		}))
+	}
 	mux.HandleFunc("/alerts/chart", getOnly(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(s.renderPage(alertsChartHTML, "alerts", "币对K线", r))
+		_, _ = w.Write(s.renderPage(alertsChartHTML, "alerts-chart", "币对K线", r))
 	}))
 	mux.HandleFunc("/assets/alerts.js", getOnly(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
