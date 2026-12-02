@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"sort"
@@ -175,38 +174,16 @@ func runDepth(ctx context.Context, symbol string, sink func(context.Context, dom
 			}
 		}
 	}()
-	client := newHTTP()
-	var meta struct {
-		Symbols []struct {
-			Symbol  string `json:"symbol"`
-			Filters []struct {
-				Type string `json:"filterType"`
-				Tick string `json:"tickSize"`
-			} `json:"filters"`
-		} `json:"symbols"`
-	}
-	if err = client.get(cc, "https://fapi.binance.com/fapi/v1/exchangeInfo", &meta); err != nil {
+	tick, err := binanceSymbolTickSize(cc, symbol)
+	if err != nil {
 		return err
-	}
-	tick := 0.
-	for _, s := range meta.Symbols {
-		if s.Symbol == symbol {
-			for _, filter := range s.Filters {
-				if filter.Type == "PRICE_FILTER" {
-					tick = f(filter.Tick)
-				}
-			}
-		}
-	}
-	if tick <= 0 {
-		return fmt.Errorf("no price tick for %s", symbol)
 	}
 	var snap struct {
 		Last int64      `json:"lastUpdateId"`
 		Bids [][]string `json:"bids"`
 		Asks [][]string `json:"asks"`
 	}
-	if err = client.get(cc, "https://fapi.binance.com/fapi/v1/depth?symbol="+symbol+"&limit=1000", &snap); err != nil {
+	if err = newHTTP().get(cc, "https://fapi.binance.com/fapi/v1/depth?symbol="+symbol+"&limit=1000", &snap); err != nil {
 		return err
 	}
 	book := NewLocalBook(symbol, tick, snap.Last, snap.Bids, snap.Asks)

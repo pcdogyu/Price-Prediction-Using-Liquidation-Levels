@@ -141,14 +141,28 @@ func TestTradableUSDTFilter(t *testing.T) {
 }
 
 func TestBinanceUSDTPerpetualSymbolsReturnsSortedCatalog(t *testing.T) {
+	binancePublicMetadataCache.Lock()
+	binancePublicMetadataCache.info = topSymbolExchangeInfo{}
+	binancePublicMetadataCache.infoAt = time.Time{}
+	binancePublicMetadataCache.infoLoading = nil
+	binancePublicMetadataCache.Unlock()
+	t.Cleanup(func() {
+		binancePublicMetadataCache.Lock()
+		binancePublicMetadataCache.info = topSymbolExchangeInfo{}
+		binancePublicMetadataCache.infoAt = time.Time{}
+		binancePublicMetadataCache.infoLoading = nil
+		binancePublicMetadataCache.Unlock()
+	})
+	infoRequests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/fapi/v1/exchangeInfo" {
 			t.Fatalf("unexpected path %s", r.URL.Path)
 		}
+		infoRequests++
 		_, _ = w.Write([]byte(`{"symbols":[
-			{"symbol":"ETHUSDT","baseAsset":"ETH","quoteAsset":"USDT","contractType":"PERPETUAL","status":"TRADING","permissionType":"MARKET"},
+			{"symbol":"ETHUSDT","baseAsset":"ETH","quoteAsset":"USDT","contractType":"PERPETUAL","status":"TRADING","permissionType":"MARKET","filters":[{"filterType":"PRICE_FILTER","tickSize":"0.01000000"}]},
 			{"symbol":"BTCUSDT_2609","baseAsset":"BTC","quoteAsset":"USDT","contractType":"CURRENT_MONTH","status":"TRADING","permissionType":"MARKET"},
-			{"symbol":"BTCUSDT","baseAsset":"BTC","quoteAsset":"USDT","contractType":"PERPETUAL","status":"TRADING","permissionType":"MARKET"},
+			{"symbol":"BTCUSDT","baseAsset":"BTC","quoteAsset":"USDT","contractType":"PERPETUAL","status":"TRADING","permissionType":"MARKET","filters":[{"filterType":"PRICE_FILTER","tickSize":"0.10000000"}]},
 			{"symbol":"XRPBUSD","baseAsset":"XRP","quoteAsset":"BUSD","contractType":"PERPETUAL","status":"TRADING","permissionType":"MARKET"},
 			{"symbol":"SOLUSDT","baseAsset":"SOL","quoteAsset":"USDT","contractType":"PERPETUAL","status":"SETTLING","permissionType":"MARKET"}
 		]}`))
@@ -164,6 +178,15 @@ func TestBinanceUSDTPerpetualSymbolsReturnsSortedCatalog(t *testing.T) {
 	}
 	if len(rows) != 2 || rows[0].Symbol != "BTCUSDT" || rows[1].Symbol != "ETHUSDT" || rows[0].BaseAsset != "BTC" {
 		t.Fatalf("unexpected catalog: %+v", rows)
+	}
+	for symbol, want := range map[string]float64{"BTCUSDT": 0.1, "ETHUSDT": 0.01} {
+		got, err := binanceSymbolTickSize(context.Background(), symbol)
+		if err != nil || got != want {
+			t.Fatalf("tick size for %s = %v, %v; want %v", symbol, got, err, want)
+		}
+	}
+	if infoRequests != 1 {
+		t.Fatalf("multiple consumers fetched exchangeInfo %d times, want one shared fetch", infoRequests)
 	}
 }
 

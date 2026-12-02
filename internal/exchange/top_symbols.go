@@ -3,6 +3,7 @@ package exchange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -58,12 +59,18 @@ var binancePublicMetadataCache struct {
 }
 
 type topSymbolEntry struct {
-	Symbol       string `json:"symbol"`
-	BaseAsset    string `json:"baseAsset"`
-	QuoteAsset   string `json:"quoteAsset"`
-	ContractType string `json:"contractType"`
-	Status       string `json:"status"`
-	Permission   string `json:"permissionType"`
+	Symbol       string            `json:"symbol"`
+	BaseAsset    string            `json:"baseAsset"`
+	QuoteAsset   string            `json:"quoteAsset"`
+	ContractType string            `json:"contractType"`
+	Status       string            `json:"status"`
+	Permission   string            `json:"permissionType"`
+	Filters      []topSymbolFilter `json:"filters"`
+}
+
+type topSymbolFilter struct {
+	Type string `json:"filterType"`
+	Tick string `json:"tickSize"`
 }
 
 type topSymbolExchangeInfo struct {
@@ -372,6 +379,27 @@ func cachedBinanceExchangeInfo(ctx context.Context) (topSymbolExchangeInfo, erro
 		binancePublicMetadataCache.Unlock()
 		return value, err
 	}
+}
+
+func binanceSymbolTickSize(ctx context.Context, symbol string) (float64, error) {
+	info, err := cachedBinanceExchangeInfo(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, entry := range info.Symbols {
+		if !strings.EqualFold(entry.Symbol, symbol) {
+			continue
+		}
+		for _, filter := range entry.Filters {
+			if filter.Type == "PRICE_FILTER" {
+				if tick := f(filter.Tick); tick > 0 {
+					return tick, nil
+				}
+			}
+		}
+		break
+	}
+	return 0, fmt.Errorf("no price tick for %s", symbol)
 }
 
 func cachedBinanceTickers(ctx context.Context) ([]topSymbolTicker, error) {

@@ -31,6 +31,37 @@ func TestBinanceTradeMonitorPollIntervalHasSixtySecondMinimum(t *testing.T) {
 	}
 }
 
+func TestBinanceExitOrderEvidenceCacheIndexesManagedOrdersByFill(t *testing.T) {
+	cache := newBinanceExitOrderEvidenceCache([]storage.OrderRecord{
+		{
+			APIID: "main", TargetExchange: trading.ExchangeBinance, PositionEffect: trading.PositionEffectClose, PositionSide: "LONG",
+			Result: trading.OrderResult{APIID: "main", TargetExchange: trading.ExchangeBinance, InstID: "BTCUSDT", OrdID: "9101, 9102"},
+		},
+		{
+			APIID: "other", TargetExchange: trading.ExchangeBinance, PositionEffect: trading.PositionEffectClose,
+			Result: trading.OrderResult{APIID: "other", TargetExchange: trading.ExchangeBinance, InstID: "BTCUSDT", OrdID: "9101"},
+		},
+		{
+			APIID: "main", TargetExchange: trading.ExchangeBinance, PositionEffect: "open",
+			Result: trading.OrderResult{APIID: "main", TargetExchange: trading.ExchangeBinance, InstID: "BTCUSDT", OrdID: "9103"},
+		},
+	})
+
+	match, ok := cache.match(storage.BinanceFill{APIID: "main", Symbol: "BTCUSDT", OrderID: "9102"})
+	if !ok || !match.managed || match.positionSide != "LONG" {
+		t.Fatalf("managed order evidence = %#v, %v", match, ok)
+	}
+	for _, fill := range []storage.BinanceFill{
+		{APIID: "other-account", Symbol: "BTCUSDT", OrderID: "9101"},
+		{APIID: "main", Symbol: "ETHUSDT", OrderID: "9101"},
+		{APIID: "main", Symbol: "BTCUSDT", OrderID: "9103"},
+	} {
+		if match, ok := cache.match(fill); ok {
+			t.Fatalf("unexpected evidence for fill %#v: %#v", fill, match)
+		}
+	}
+}
+
 type tradeMonitorExecutor struct {
 	signals []trading.Signal
 }

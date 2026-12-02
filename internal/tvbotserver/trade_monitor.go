@@ -220,12 +220,17 @@ func (s *Server) runTradeFillMonitorOnce(ctx context.Context) {
 	if lookback <= 0 {
 		lookback = 72 * time.Hour
 	}
+	var recentBinanceOrders []storage.OrderRecord
+	if s.Orders != nil {
+		recentBinanceOrders = s.Orders.ListByTargetExchange(trading.ExchangeBinance, 10000)
+	}
+	exitEvidenceCache := newBinanceExitOrderEvidenceCache(recentBinanceOrders)
 	if lifecycleEnabled {
-		if err := s.ensureRecentBinanceTradeLifecycles(cfg, now, lookback); err != nil && s.Logger != nil {
+		if err := s.ensureRecentBinanceTradeLifecyclesFromOrders(cfg, now, lookback, recentBinanceOrders); err != nil && s.Logger != nil {
 			s.Logger.Warn("failed to sync Binance trade lifecycles", "error", err)
 		}
 	}
-	symbols := s.tradeMonitorBinanceSymbols(now, lookback)
+	symbols := s.tradeMonitorBinanceSymbolsFromOrders(now, lookback, recentBinanceOrders)
 	if len(symbols) == 0 {
 		return
 	}
@@ -249,7 +254,7 @@ func (s *Server) runTradeFillMonitorOnce(ctx context.Context) {
 				if s.Logger != nil {
 					s.Logger.Warn("failed to load Binance fills for lifecycle reconciliation", "api_id", apiID, "error", fillErr)
 				}
-			} else if err := s.processBinanceFills(ctx, cfg, client, storedFills, now); err != nil && s.Logger != nil {
+			} else if err := s.processBinanceFillsWithEvidenceCache(ctx, cfg, client, storedFills, now, exitEvidenceCache); err != nil && s.Logger != nil {
 				s.Logger.Warn("failed to reconcile persisted Binance fills", "api_id", apiID, "error", err)
 			}
 			if err := s.dispatchPendingBinanceLifecycleActions(ctx, cfg, client, apiID, now); err != nil && s.Logger != nil {
@@ -548,8 +553,15 @@ func (s *Server) ensureRecentBinanceTradeLifecycles(cfg config.Config, now time.
 	if s.Orders == nil {
 		return nil
 	}
+	return s.ensureRecentBinanceTradeLifecyclesFromOrders(cfg, now, lookback, s.Orders.ListByTargetExchange(trading.ExchangeBinance, 10000))
+}
+
+func (s *Server) ensureRecentBinanceTradeLifecyclesFromOrders(cfg config.Config, now time.Time, lookback time.Duration, orders []storage.OrderRecord) error {
+	if s.Orders == nil {
+		return nil
+	}
 	cutoff := now.Add(-lookback)
-	for _, rec := range s.Orders.List(10000) {
+	for _, rec := range orders {
 		if rec.UpdatedAt.Before(cutoff) && rec.AcceptedAt.Before(cutoff) {
 			continue
 		}
@@ -564,6 +576,14 @@ func (s *Server) ensureRecentBinanceTradeLifecycles(cfg config.Config, now time.
 }
 
 func (s *Server) tradeMonitorBinanceSymbols(now time.Time, lookback time.Duration) []string {
+	var orders []storage.OrderRecord
+	if s.Orders != nil {
+		orders = s.Orders.ListByTargetExchange(trading.ExchangeBinance, 10000)
+	}
+	return s.tradeMonitorBinanceSymbolsFromOrders(now, lookback, orders)
+}
+
+func (s *Server) tradeMonitorBinanceSymbolsFromOrders(now time.Time, lookback time.Duration, orders []storage.OrderRecord) []string {
 	seen := map[string]bool{}
 	add := func(symbol string) {
 		symbol = strings.ToUpper(strings.TrimSpace(symbol))
@@ -589,7 +609,7 @@ func (s *Server) tradeMonitorBinanceSymbols(now time.Time, lookback time.Duratio
 				add(lifecycle.Symbol)
 			}
 		}
-		for _, rec := range s.Orders.List(10000) {
+		for _, rec := range orders {
 			if rec.UpdatedAt.Before(cutoff) && rec.AcceptedAt.Before(cutoff) {
 				continue
 			}
@@ -777,6 +797,10 @@ func (s *Server) recordBinanceFillLossCooldowns(cfg config.Config, fills []stora
 }
 
 func (s *Server) processBinanceFills(ctx context.Context, cfg config.Config, client binance.Client, fills []storage.BinanceFill, now time.Time) error {
+	return s.processBinanceFillsWithEvidenceCache(ctx, cfg, client, fills, now, &binanceExitOrderEvidenceCache{})
+}
+
+func (s *Server) processBinanceFillsWithEvidenceCache(ctx context.Context, cfg config.Config, client binance.Client, fills []storage.BinanceFill, now time.Time, evidenceCache *binanceExitOrderEvidenceCache) error {
 	sort.SliceStable(fills, func(i, j int) bool {
 		if fills[i].FillTime == fills[j].FillTime {
 			return fills[i].TradeID < fills[j].TradeID
@@ -785,7 +809,7 @@ func (s *Server) processBinanceFills(ctx context.Context, cfg config.Config, cli
 	})
 	var firstErr error
 	for _, fill := range fills {
-		if err := s.processPersistedBinanceFill(ctx, cfg, client, fill, now); err != nil {
+		if err := s.processPersistedBinanceFillWithEvidenceCache(ctx, cfg, client, fill, now, evidenceCache); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -806,6 +830,10 @@ func (s *Server) processBinanceFill(ctx context.Context, cfg config.Config, clie
 }
 
 func (s *Server) processPersistedBinanceFill(ctx context.Context, cfg config.Config, client binance.Client, fill storage.BinanceFill, now time.Time) error {
+	return s.processPersistedBinanceFillWithEvidenceCache(ctx, cfg, client, fill, now, &binanceExitOrderEvidenceCache{})
+}
+
+func (s *Server) processPersistedBinanceFillWithEvidenceCache(ctx context.Context, cfg config.Config, client binance.Client, fill storage.BinanceFill, now time.Time, evidenceCache *binanceExitOrderEvidenceCache) error {
 	fill.Normalize()
 	alreadyApplied, err := s.Orders.HasBinanceFillLifecycleAssociation(fill.APIID, fill.Symbol, fill.TradeID)
 	if err != nil || alreadyApplied {
@@ -849,7 +877,7 @@ func (s *Server) processPersistedBinanceFill(ctx context.Context, cfg config.Con
 	if potentialExitCandidates == 0 {
 		return nil
 	}
-	evidence, err := s.binanceExitFillEvidence(fill, lifecycles)
+	evidence, err := s.binanceExitFillEvidence(fill, lifecycles, evidenceCache)
 	if err != nil {
 		return err
 	}
@@ -1005,8 +1033,24 @@ type binanceExitFillMatch struct {
 	positionSide string
 }
 
-func (s *Server) binanceExitFillEvidence(fill storage.BinanceFill, lifecycles []storage.TradeLifecycle) (binanceExitFillMatch, error) {
-	for _, rec := range s.Orders.List(10000) {
+type binanceExitOrderEvidenceKey struct {
+	apiID   string
+	orderID string
+}
+
+type binanceExitOrderEvidence struct {
+	symbol       string
+	positionSide string
+}
+
+type binanceExitOrderEvidenceCache struct {
+	loaded  bool
+	byOrder map[binanceExitOrderEvidenceKey][]binanceExitOrderEvidence
+}
+
+func newBinanceExitOrderEvidenceCache(orders []storage.OrderRecord) *binanceExitOrderEvidenceCache {
+	cache := &binanceExitOrderEvidenceCache{loaded: true, byOrder: make(map[binanceExitOrderEvidenceKey][]binanceExitOrderEvidence)}
+	for _, rec := range orders {
 		recAPIID := strings.TrimSpace(rec.APIID)
 		if recAPIID == "" {
 			recAPIID = strings.TrimSpace(rec.Result.APIID)
@@ -1015,7 +1059,7 @@ func (s *Server) binanceExitFillEvidence(fill storage.BinanceFill, lifecycles []
 		if strings.TrimSpace(recExchange) == "" {
 			recExchange = rec.Result.TargetExchange
 		}
-		if trading.NormalizeExchange(recExchange) != trading.ExchangeBinance || recAPIID != fill.APIID {
+		if trading.NormalizeExchange(recExchange) != trading.ExchangeBinance || recAPIID == "" {
 			continue
 		}
 		if !strings.EqualFold(strings.TrimSpace(rec.PositionEffect), trading.PositionEffectClose) && !strings.EqualFold(strings.TrimSpace(rec.Result.PositionEffect), trading.PositionEffectClose) {
@@ -1027,12 +1071,43 @@ func (s *Server) binanceExitFillEvidence(fill storage.BinanceFill, lifecycles []
 				recordSymbol = derived
 			}
 		}
-		if recordSymbol != "" && !strings.EqualFold(recordSymbol, fill.Symbol) {
-			continue
+		for _, orderID := range splitAnalysisOrderIDs(rec.Result.OrdID) {
+			key := binanceExitOrderEvidenceKey{apiID: recAPIID, orderID: strings.ToUpper(orderID)}
+			cache.byOrder[key] = append(cache.byOrder[key], binanceExitOrderEvidence{
+				symbol:       recordSymbol,
+				positionSide: firstNonEmptyString(rec.PositionSide, rec.Result.PositionSide),
+			})
 		}
-		if storage.MonitorListContains(splitAnalysisOrderIDs(rec.Result.OrdID), fill.OrderID) {
-			return binanceExitFillMatch{managed: true, positionSide: firstNonEmptyString(rec.PositionSide, rec.Result.PositionSide)}, nil
+	}
+	return cache
+}
+
+func (c *binanceExitOrderEvidenceCache) match(fill storage.BinanceFill) (binanceExitFillMatch, bool) {
+	if c == nil {
+		return binanceExitFillMatch{}, false
+	}
+	key := binanceExitOrderEvidenceKey{apiID: strings.TrimSpace(fill.APIID), orderID: strings.ToUpper(strings.TrimSpace(fill.OrderID))}
+	for _, evidence := range c.byOrder[key] {
+		if evidence.symbol == "" || strings.EqualFold(evidence.symbol, fill.Symbol) {
+			return binanceExitFillMatch{managed: true, positionSide: evidence.positionSide}, true
 		}
+	}
+	return binanceExitFillMatch{}, false
+}
+
+func (c *binanceExitOrderEvidenceCache) load(s *Server) {
+	if c == nil || c.loaded || s == nil || s.Orders == nil {
+		return
+	}
+	loaded := newBinanceExitOrderEvidenceCache(s.Orders.ListByTargetExchange(trading.ExchangeBinance, 10000))
+	c.byOrder = loaded.byOrder
+	c.loaded = true
+}
+
+func (s *Server) binanceExitFillEvidence(fill storage.BinanceFill, lifecycles []storage.TradeLifecycle, evidenceCache *binanceExitOrderEvidenceCache) (binanceExitFillMatch, error) {
+	evidenceCache.load(s)
+	if match, ok := evidenceCache.match(fill); ok {
+		return match, nil
 	}
 	page, err := s.Orders.ListExchangeOrders(storage.ExchangeOrderFilter{
 		Exchange: trading.ExchangeBinance,
