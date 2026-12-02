@@ -1031,15 +1031,7 @@ func (s *Store) CandlesRangeByExchange(ctx context.Context, exchange, symbol str
 }
 
 func (s *Store) CandleBounds(ctx context.Context, exchange, symbol string) (time.Time, time.Time, bool, error) {
-	var first, last sql.NullInt64
-	err := s.market().QueryRowContext(ctx, `SELECT MIN(ts),MAX(ts) FROM candles WHERE exchange=? AND symbol=?`, exchange, symbol).Scan(&first, &last)
-	if err != nil {
-		return time.Time{}, time.Time{}, false, err
-	}
-	if !first.Valid || !last.Valid {
-		return time.Time{}, time.Time{}, false, nil
-	}
-	return time.UnixMilli(first.Int64).UTC(), time.UnixMilli(last.Int64).UTC(), true, nil
+	return s.ExchangeSymbolBounds(ctx, exchange, symbol)
 }
 
 func (s *Store) SymbolBounds(ctx context.Context, symbol string) (time.Time, time.Time, bool, error) {
@@ -1048,7 +1040,9 @@ func (s *Store) SymbolBounds(ctx context.Context, symbol string) (time.Time, tim
 
 func (s *Store) ExchangeSymbolBounds(ctx context.Context, exchange, symbol string) (time.Time, time.Time, bool, error) {
 	var first, last sql.NullInt64
-	err := s.market().QueryRowContext(ctx, `SELECT MIN(ts),MAX(ts) FROM candles WHERE exchange=? AND symbol=?`, exchange, symbol).Scan(&first, &last)
+	err := s.market().QueryRowContext(ctx, `SELECT
+		(SELECT ts FROM candles WHERE exchange=? AND symbol=? ORDER BY ts ASC LIMIT 1),
+		(SELECT ts FROM candles WHERE exchange=? AND symbol=? ORDER BY ts DESC LIMIT 1)`, exchange, symbol, exchange, symbol).Scan(&first, &last)
 	if err != nil {
 		return time.Time{}, time.Time{}, false, err
 	}

@@ -356,6 +356,10 @@ func TestRangesPredictionsAndRetention(t *testing.T) {
 	if err != nil || !ok || !first.Equal(start) || !last.Equal(start.Add(3*time.Minute)) {
 		t.Fatalf("bounds=%v %v %v err=%v", first, last, ok, err)
 	}
+	first, last, ok, err = s.ExchangeSymbolBounds(ctx, "binance", "BTCUSDT")
+	if err != nil || !ok || !first.Equal(start) || !last.Equal(start.Add(3*time.Minute)) {
+		t.Fatalf("exchange bounds=%v %v %v err=%v", first, last, ok, err)
+	}
 	for i := 0; i < 3; i++ {
 		p := domain.Prediction{Symbol: "BTCUSDT", Time: start.Add(time.Duration(i) * time.Minute), State: "ok"}
 		if err = s.SavePrediction(ctx, p); err != nil {
