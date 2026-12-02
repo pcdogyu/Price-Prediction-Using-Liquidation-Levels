@@ -48,6 +48,8 @@ func (s *Service) deribitGammaLoop(ctx context.Context) {
 	interval := time.Duration(domain.OptionGammaRefreshSeconds) * time.Second
 	scheduledAt := time.Now().UTC().Truncate(interval)
 	for {
+		started := time.Now()
+		success, failed := 0, 0
 		for _, currency := range []string{"BTC", "ETH"} {
 			cc, cancel := context.WithTimeout(ctx, 75*time.Second)
 			point, err := client.Gamma(cc, currency, scheduledAt)
@@ -58,9 +60,19 @@ func (s *Service) deribitGammaLoop(ctx context.Context) {
 				point.Time = scheduledAt
 			}
 			s.recordOptionGamma(ctx, currency+"USDT", point, err)
+			if err != nil || point.State == "partial" || point.State == "unavailable" {
+				failed++
+			} else {
+				success++
+			}
 			if ctx.Err() != nil {
 				return
 			}
+		}
+		if failed > 0 {
+			s.log.Warn("Deribit Gamma collection cycle complete", "symbols", success+failed, "success", success, "failed", failed, "elapsed", time.Since(started))
+		} else {
+			s.log.Info("Deribit Gamma collection cycle complete", "symbols", success+failed, "success", success, "failed", failed, "elapsed", time.Since(started))
 		}
 		next := scheduledAt.Add(interval)
 		if !next.After(time.Now().UTC()) {

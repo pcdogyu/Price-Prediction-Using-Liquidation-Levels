@@ -645,6 +645,8 @@ func (s *Service) runDailyMaintenance(ctx context.Context) {
 	}
 	if ctx.Err() == nil && !failed {
 		s.log.Info("daily database maintenance complete", "elapsed", time.Since(started))
+	} else if ctx.Err() == nil {
+		s.log.Warn("daily database maintenance completed with errors", "elapsed", time.Since(started))
 	}
 }
 

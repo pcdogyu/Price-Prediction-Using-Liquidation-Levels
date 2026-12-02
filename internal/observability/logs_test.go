@@ -19,6 +19,7 @@ func TestLogQueryAndRetention(t *testing.T) {
 	defer store.Close()
 	logger.Info("backfill complete", "exchange", "binance", "candles", 42)
 	logger.Warn("training skipped", "samples", 10)
+	logger.Info("daily database maintenance complete", "elapsed", "42ms")
 	page, err := store.Query(1, time.Time{}, "WARN")
 	if err != nil {
 		t.Fatal(err)
@@ -32,6 +33,10 @@ func TestLogQueryAndRetention(t *testing.T) {
 	}
 	if len(filtered.Entries) != 1 || filtered.Entries[0].Message != "backfill complete" {
 		t.Fatalf("filtered page=%+v", filtered)
+	}
+	latestMessages, err := store.QueryRecentMessages(map[string]string{"maintenance": "daily database maintenance"})
+	if err != nil || latestMessages["maintenance"].Message != "daily database maintenance complete" {
+		t.Fatalf("latest messages=%+v error=%v", latestMessages, err)
 	}
 	old := filepath.Join(filepath.Dir(path), "application-2026-01-01T00-00-00.000.log")
 	if err = os.WriteFile(old, []byte("old"), 0o600); err != nil {

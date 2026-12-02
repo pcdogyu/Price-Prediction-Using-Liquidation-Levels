@@ -63,13 +63,16 @@ func nextVolumeArchiveNight(now time.Time) time.Time {
 }
 
 func (s *Service) importVolumeArchives(ctx context.Context) {
+	started := time.Now()
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	start, before := today.AddDate(0, 0, -30), today
 	allReady := true
+	attempted, failed := 0, 0
+	symbols := s.volumeProfileSymbols()
 	// Historical archives are processed serially after the live profile path is
 	// ready. Include active liquidation candidates so replay and backtest use the
 	// same session value areas as live signals.
-	for _, symbol := range s.volumeProfileSymbols() {
+	for _, symbol := range symbols {
 		for day := start; day.Before(before); day = day.AddDate(0, 0, 1) {
 			if ctx.Err() != nil {
 				return
@@ -77,14 +80,17 @@ func (s *Service) importVolumeArchives(ctx context.Context) {
 			imported, err := s.store.ArchiveImported(ctx, symbol, day)
 			if err != nil {
 				allReady = false
+				failed++
 				continue
 			}
 			if imported {
 				continue
 			}
+			attempted++
 			s.log.Info("volume archive import started", "symbol", symbol, "day", day.Format("2006-01-02"))
 			if err = s.importVolumeArchiveDay(ctx, symbol, day); err != nil {
 				allReady = false
+				failed++
 				_ = s.store.MarkArchiveImport(ctx, symbol, day, "failed", err.Error())
 				s.log.Warn("volume archive import failed", "symbol", symbol, "day", day.Format("2006-01-02"), "error", err)
 				continue
@@ -95,6 +101,9 @@ func (s *Service) importVolumeArchives(ctx context.Context) {
 		count, err := s.store.CompleteArchiveDays(ctx, symbol, start, before)
 		if err != nil || count < 30 {
 			allReady = false
+			if err != nil {
+				failed++
+			}
 		}
 	}
 	s.mu.Lock()
@@ -103,6 +112,13 @@ func (s *Service) importVolumeArchives(ctx context.Context) {
 	s.mu.Unlock()
 	if becameReady {
 		s.log.Info("thirty day volume profile history ready")
+	}
+	if ctx.Err() == nil {
+		if allReady {
+			s.log.Info("volume archive import pass complete", "symbols", len(symbols), "attempted", attempted, "failed", failed, "ready", true, "elapsed", time.Since(started))
+		} else {
+			s.log.Warn("volume archive import pass complete", "symbols", len(symbols), "attempted", attempted, "failed", failed, "ready", false, "elapsed", time.Since(started))
+		}
 	}
 }
 

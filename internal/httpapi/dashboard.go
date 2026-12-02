@@ -55,6 +55,15 @@ var logsHTML []byte
 //go:embed logs.js
 var logsJS []byte
 
+//go:embed service-status.html
+var serviceStatusHTML []byte
+
+//go:embed service-status.js
+var serviceStatusJS []byte
+
+//go:embed service-status.css
+var serviceStatusCSS []byte
+
 //go:embed logs.css
 var logsCSS []byte
 
@@ -101,6 +110,10 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(s.renderPage(logsHTML, "logs", "程序日志", r))
 	}))
+	mux.HandleFunc("/serviceStatus", getOnly(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(s.renderPage(serviceStatusHTML, "service-status", "服务状态", r))
+	}))
 	mux.HandleFunc("/options", getOnly(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(s.renderPage(optionsHTML, "options", "期权", r))
@@ -112,7 +125,7 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 			_, _ = w.Write(s.renderPage(pagesHTML, strings.TrimPrefix(p, "/"), t, r))
 		}))
 	}
-	for path, data := range map[string][]byte{"/assets/pages.css": pagesCSS, "/assets/pages.js": pagesJS, "/assets/options.js": optionsJS, "/assets/options.css": optionsCSS, "/assets/liquidation-analysis.js": liquidationAnalysisJS, "/assets/bubble-chart.js": bubbleChartJS, "/assets/shared.js": sharedJS, "/assets/theme.js": themeJS, "/assets/theme.css": themeCSS, "/assets/logs.js": logsJS, "/assets/logs.css": logsCSS} {
+	for path, data := range map[string][]byte{"/assets/pages.css": pagesCSS, "/assets/pages.js": pagesJS, "/assets/options.js": optionsJS, "/assets/options.css": optionsCSS, "/assets/liquidation-analysis.js": liquidationAnalysisJS, "/assets/bubble-chart.js": bubbleChartJS, "/assets/shared.js": sharedJS, "/assets/theme.js": themeJS, "/assets/theme.css": themeCSS, "/assets/logs.js": logsJS, "/assets/logs.css": logsCSS, "/assets/service-status.js": serviceStatusJS, "/assets/service-status.css": serviceStatusCSS} {
 		p, b := path, data
 		mux.HandleFunc(p, getOnly(func(w http.ResponseWriter, r *http.Request) {
 			kind := "text/javascript"

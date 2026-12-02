@@ -57,6 +57,7 @@ func defaultTVBotMenuItems() []adminMenuItem {
 		{Key: "template", Title: "告警模板", Href: "/template", Group: "trading"},
 		{Key: "trade-monitor", Title: "成交监听", Href: "/tradeMonitor", Group: "trading"},
 		{Key: "upgrade", Title: "升级", Href: "/upgradePage", Group: "admin"},
+		{Key: "service-status", Title: "服务状态", Href: "/serviceStatus", Group: "admin"},
 	}
 }
 
@@ -256,6 +257,7 @@ var tvbotMenuTabs = map[string]string{
 	"order-settings":     "orderSettings",
 	"template":           "template",
 	"trade-monitor":      "tradeMonitor",
+	"service-status":     "service-status",
 	"upgrade":            "upgrade",
 }
 

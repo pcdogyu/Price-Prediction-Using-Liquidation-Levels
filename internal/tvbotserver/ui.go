@@ -103,6 +103,7 @@ func defaultTopMenu() []TopMenuItem {
 		{Key: "template", Title: "告警模板", Href: "/template"},
 		{Key: "trade-monitor", Title: "成交监听", Href: "/tradeMonitor"},
 		{Key: "upgrade", Title: "升级", Href: "/upgradePage"},
+		{Key: "service-status", Title: "服务状态", Href: "/serviceStatus"},
 		{Key: "system-info", Title: "系统信息", Href: "/system"},
 		{Key: "menu", Title: "菜单管理", Href: "/menu"},
 		{Key: "system", Title: "用户管理", Href: "/admin"},

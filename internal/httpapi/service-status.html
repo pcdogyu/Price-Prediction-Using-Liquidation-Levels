@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="app-base" content="{{BASE}}"><script src="{{BASE}}assets/theme.js"></script>
+  <title>服务状态 · 清算墙雷达</title>
+  <link rel="stylesheet" href="{{BASE}}assets/pages.css"><link rel="stylesheet" href="{{BASE}}assets/theme.css"><link rel="stylesheet" href="{{BASE}}assets/service-status.css">
+  <script src="{{BASE}}assets/shared.js" defer></script><script src="{{BASE}}assets/service-status.js" defer></script>
+</head>
+<body>{{NAV}}
+<main class="service-shell">
+  <header class="service-head">
+    <div><p class="eyebrow">SERVICE STATUS</p><h1>服务状态</h1><p>查看后台周期任务的计划、最近执行结果和应用日志。</p></div>
+    <button id="service-refresh" type="button">刷新状态</button>
+  </header>
+  <section class="service-overview" aria-label="服务概览">
+    <article class="service-card"><span>进程</span><strong id="service-alive">读取中</strong></article>
+    <article class="service-card"><span>就绪状态</span><strong id="service-ready">读取中</strong></article>
+    <article class="service-card"><span>已连接数据源</span><strong id="service-sources">读取中</strong></article>
+    <p id="service-updated" class="service-updated" aria-live="polite">正在读取服务状态…</p>
+  </section>
+  <p id="service-error" class="service-error" role="alert" hidden></p>
+  <section class="service-panel">
+    <div class="service-panel-head"><div><h2>后台定时任务</h2><p>状态取自每项任务最近一次完成日志；“暂无记录”表示尚未看到可确认的完成结果。</p></div></div>
+    <div class="service-table-wrap"><table class="service-table">
+      <thead><tr><th scope="col">任务</th><th scope="col">计划</th><th scope="col">最近执行</th><th scope="col">结果</th><th scope="col">执行摘要</th></tr></thead>
+      <tbody id="service-tasks"><tr><td colspan="5">正在读取…</td></tr></tbody>
+    </table></div>
+  </section>
+  <section class="service-panel">
+    <div class="service-panel-head"><div><h2>最新日志</h2><p>最近 20 条应用日志，时间按北京时间显示。</p></div><a href="{{BASE}}logs">打开完整日志</a></div>
+    <div class="service-table-wrap"><table class="service-table service-logs-table">
+      <thead><tr><th scope="col">时间</th><th scope="col">级别</th><th scope="col">消息</th><th scope="col">字段</th></tr></thead>
+      <tbody id="service-logs"><tr><td colspan="4">正在读取…</td></tr></tbody>
+    </table></div>
+  </section>
+</main>
+</body>
+</html>

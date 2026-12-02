@@ -66,6 +66,7 @@ func TestUnifiedNavigationUsesRequestedOrder(t *testing.T) {
 		`href="/admin">用户管理`,
 		`href="/menu">菜单管理`,
 		`data-tab="tradeMonitor" href="/tradeMonitor">成交监听`,
+		`data-tab="service-status" href="/serviceStatus">服务状态`,
 		`href="/system">交易所信息`,
 		`data-tab="upgrade" href="/upgradePage">升级`,
 	}

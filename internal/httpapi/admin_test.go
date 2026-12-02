@@ -58,7 +58,7 @@ func TestDefaultAdminMenuUsesRequestedTopOrder(t *testing.T) {
 	want := []string{
 		"alerts", "bubbles", "liquidations", "hedge-wall", "market-info", "options",
 		"orders", "positions", "analysis", "history-orders", "stop-loss-analysis", "symbols", "config", "api-keys",
-		"order-settings", "template", "trade-monitor", "upgrade",
+		"order-settings", "template", "trade-monitor", "upgrade", "service-status",
 		"system-info", "menu", "system",
 	}
 	if len(menu) != len(want) {
@@ -328,7 +328,11 @@ func TestUnifiedAdminAndTVBotAuthorization(t *testing.T) {
 
 	for _, item := range defaultTVBotMenuItems() {
 		response := serve(http.MethodGet, item.Href, "", ordinaryCookie)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `data-tab="`+tvbotMenuTabs[item.Key]+`" href="`+item.Href+`" aria-current="page"`) {
+		expectedHref := item.Href
+		if item.Key == "service-status" {
+			expectedHref = "/liquidation/serviceStatus"
+		}
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `data-tab="`+tvbotMenuTabs[item.Key]+`" href="`+expectedHref+`" aria-current="page"`) {
 			t.Fatalf("page route %s did not render the active view: status=%d", item.Href, response.Code)
 		}
 		unauthenticated := serve(http.MethodGet, item.Href, "", nil)

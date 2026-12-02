@@ -8,6 +8,8 @@ import (
 // TVBotPageTab maps public page routes to the corresponding trading view.
 func TVBotPageTab(path string) string {
 	switch strings.TrimSuffix(path, "/") {
+	case "/serviceStatus":
+		return "service-status"
 	case "/orders":
 		return "orders"
 	case "/positions":
@@ -60,6 +62,8 @@ func TVBotTabPath(tab string) string {
 		return "/template"
 	case "tradeMonitor":
 		return "/tradeMonitor"
+	case "service-status":
+		return "/serviceStatus"
 	case "upgrade":
 		return "/upgradePage"
 	}
@@ -126,7 +130,7 @@ func RenderSystemMenu(items []TopMenuItem, link func(string) string, active func
 	if len(systemItems) == 0 {
 		return ""
 	}
-	preferredOrder := []string{"system", "menu", "trade-monitor", "system-info", "upgrade"}
+	preferredOrder := []string{"system", "menu", "trade-monitor", "service-status", "system-info", "upgrade"}
 	ordered := make([]TopMenuItem, 0, len(systemItems))
 	used := make(map[string]bool, len(systemItems))
 	for _, key := range preferredOrder {
@@ -215,7 +219,7 @@ func renderUnifiedNav(classSuffix string, items []TopMenuItem, link func(string)
 
 func isSystemMenuItem(item TopMenuItem) bool {
 	switch item.Key {
-	case "system-info", "menu", "system", "trade-monitor", "upgrade":
+	case "system-info", "menu", "system", "trade-monitor", "service-status", "upgrade":
 		return true
 	}
 	switch item.Href {

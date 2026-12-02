@@ -138,6 +138,58 @@ func (s *Store) QueryFiltered(limit int, before time.Time, minimumLevel, search 
 	return page, nil
 }
 
+// QueryRecentMessages returns the newest log entry containing each requested
+// message fragment. It scans the log files once, so status pages can find
+// infrequent scheduled task results without being limited by unrelated logs.
+func (s *Store) QueryRecentMessages(fragments map[string]string) (map[string]Entry, error) {
+	entries := make(map[string]Entry, len(fragments))
+	if s == nil || s.path == "" {
+		return entries, errors.New("application log file is not configured")
+	}
+	remaining := make(map[string]string, len(fragments))
+	for key, fragment := range fragments {
+		if key != "" && strings.TrimSpace(fragment) != "" {
+			remaining[key] = strings.ToLower(strings.TrimSpace(fragment))
+		}
+	}
+	if len(remaining) == 0 {
+		return entries, nil
+	}
+	_ = s.cleanup(time.Now().UTC())
+	files, err := s.files()
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range files {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			continue
+		}
+		lines := bytes.Split(data, []byte{'\n'})
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := bytes.TrimSpace(lines[i])
+			if len(line) == 0 {
+				continue
+			}
+			entry, parseErr := parseEntry(line)
+			if parseErr != nil {
+				continue
+			}
+			message := strings.ToLower(entry.Message)
+			for key, fragment := range remaining {
+				if strings.Contains(message, fragment) {
+					entries[key] = entry
+					delete(remaining, key)
+				}
+			}
+			if len(remaining) == 0 {
+				return entries, nil
+			}
+		}
+	}
+	return entries, nil
+}
+
 func entryMatchesSearch(entry Entry, search string) bool {
 	if strings.Contains(strings.ToLower(entry.Level), search) || strings.Contains(strings.ToLower(entry.Message), search) {
 		return true

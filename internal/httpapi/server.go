@@ -38,6 +38,7 @@ const sessionCookie = "liquidation_session"
 type Server struct {
 	http      *http.Server
 	svc       *app.Service
+	cfg       config.Config
 	log       *slog.Logger
 	auth      *authn.Manager
 	logs      *observability.Store
@@ -64,7 +65,7 @@ func New(cfg config.Config, svc *app.Service, log *slog.Logger, logs *observabil
 	for _, symbol := range symbols {
 		symbolSet[symbol] = struct{}{}
 	}
-	s := &Server{svc: svc, log: log, auth: auth, logs: logs, cg: coinglass.New(cfg.CoinGlassDebugURL, cfg.CoinGlassCaptureDir), menu: defaultAdminMenu(), symbols: symbols, symbolSet: symbolSet}
+	s := &Server{svc: svc, cfg: cfg, log: log, auth: auth, logs: logs, cg: coinglass.New(cfg.CoinGlassDebugURL, cfg.CoinGlassCaptureDir), menu: defaultAdminMenu(), symbols: symbols, symbolSet: symbolSet}
 	for _, candidate := range sessionStores {
 		if users, ok := candidate.(adminUserStore); ok {
 			s.userStore = users
@@ -115,6 +116,7 @@ func New(cfg config.Config, svc *app.Service, log *slog.Logger, logs *observabil
 	mux.HandleFunc("/api/v1/coinglass/capture", postOnly(s.coinGlassCapture))
 	mux.HandleFunc("/api/v1/coinglass/latest", getOnly(s.coinGlassLatest))
 	mux.HandleFunc("/api/v1/coinglass/schedule", getOnly(s.coinGlassSchedule))
+	mux.HandleFunc("/api/v1/service-status", getOnly(s.serviceStatus))
 	mux.HandleFunc("/api/v1/signals/latest", getOnly(s.signal))
 	mux.HandleFunc("/api/v1/symbols", getOnly(s.dashboardSymbols))
 	mux.HandleFunc("/api/v1/map", getOnly(s.liquidationMap))
