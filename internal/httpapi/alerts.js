@@ -31,6 +31,7 @@
   const notifyLabels = { queued: '已入队', sent: '已发送', suppressed: '已抑制', muted: '类别关闭', filtered: 'VAL/VAH过滤', restored: '重启回放', disabled: '通知关闭' };
   const stateClass = state => state === 'watching' ? 'warning' : state === 'aggressive' || state === 'steady' ? 'buy' : 'muted';
   let alertGamma = { anchor_symbol: 'ETHUSDT', state: 'unavailable', ignored: false };
+  let alertWatchScopeLabel = '';
   const gammaValue = gamma => gamma && Number.isFinite(Number(gamma.gamma)) ? Number(gamma.gamma) : null;
   const gammaIgnored = gamma => !!(gamma && gamma.ignored);
   const historicalGammaIgnored = row => !!(row && row.gamma_ignored);
@@ -433,8 +434,11 @@
   function metrics(data) {
     const target = $('alerts-metrics');
     if (!target) return;
+    const watchScope = data.watch_scope_label || ('前 ' + (data.thresholds.top_symbols || 50));
+    const watchExceptions = Math.max(0, Number(data.watch_exception_count) || 0);
+    const watchCount = data.monitor.length + ' / ' + watchScope + (watchExceptions ? ' + ' + watchExceptions + ' 例外' : '');
     const cells = [
-      ['监控币对', data.monitor.length + ' / ' + data.thresholds.top_symbols, ''],
+      ['监控币对', watchCount, ''],
       ['预警总数', data.alert_total, ''],
       ['激进信号', data.aggressive_total, 'buy'],
       ['稳健信号', data.steady_total, 'buy'],
@@ -450,7 +454,7 @@
     if (!target) return;
     if (!rows.length) { target.innerHTML = '<tr><td colspan="9">等待监控数据</td></tr>'; return; }
     target.innerHTML = rows.map(row => '<tr' + (row.state === 'idle' ? '' : ' class="alerts-row-active"') + '>' +
-      '<td>' + escape(row.rank) + '</td><td>' + bubbleLink(row.symbol) + '</td>' +
+      '<td>' + escape(row.rank || '例外') + '</td><td>' + bubbleLink(row.symbol) + '</td>' +
       '<td>' + money(row.quote_volume_usd) + '</td><td>' + money(row.threshold_usd) + '</td>' +
       '<td>' + escape(row.window_minutes || '—') + ' 分钟</td>' +
       '<td' + (row.long_usd >= row.threshold_usd ? ' class="buy"' : '') + '>' + money(row.long_usd) + (row.long_count ? '<span class="muted"> · ' + row.long_count + ' 笔</span>' : '') + '</td>' +
@@ -625,7 +629,7 @@
     const monitorWindow = $('alerts-monitor-window');
     if (monitorWindow) monitorWindow.textContent = settings.window_minutes || 10;
     const subtitle = $('alerts-subtitle');
-    if (subtitle) subtitle.textContent = '成交额前 ' + (settings.top_symbols || 50) + ' 币对 · ' + (settings.window_minutes || 10) + ' 分钟爆仓预警 · 激进 / 稳健 / 交易所刷单下单信号';
+    if (subtitle) subtitle.textContent = '成交额' + (alertWatchScopeLabel || ('前 ' + (settings.top_symbols || 50))) + ' 币对 · ' + (settings.window_minutes || 10) + ' 分钟爆仓预警 · 激进 / 稳健 / 交易所刷单下单信号';
     if (!strategyLoaded) strategyLoaded = true;
   }
 
@@ -639,6 +643,7 @@
       if (!response.ok) throw new Error(packet.detail || 'HTTP ' + response.status);
       const data = packet.data;
       clearError();
+      alertWatchScopeLabel = data.watch_scope_label || '';
       metrics(data);
       monitorRows(data.monitor);
       renderStrategySettings(data.thresholds);

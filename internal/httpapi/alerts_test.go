@@ -55,7 +55,7 @@ func TestAlertPageAndAssets(t *testing.T) {
 		want     []string
 		unwanted []string
 	}{
-		{path: "/alerts", key: "alerts", child: `href="/alerts" aria-current="page">概览`, want: []string{`id="alerts-metrics"`, `id="alerts-monitor-rows"`, "成交额前 50 币对"}, unwanted: []string{`id="alerts-history-rows"`, `id="alerts-backtest-run"`, `id="alerts-strategy-settings"`, `id="alerts-settings"`}},
+		{path: "/alerts", key: "alerts", child: `href="/alerts" aria-current="page">概览`, want: []string{`id="alerts-metrics"`, `id="alerts-monitor-rows"`, "成交额范围跟随下单设置"}, unwanted: []string{`id="alerts-history-rows"`, `id="alerts-backtest-run"`, `id="alerts-strategy-settings"`, `id="alerts-settings"`}},
 		{path: "/alerts/history", key: "alerts-history", child: `href="/alerts/history" aria-current="page">历史记录`, want: []string{`id="alerts-history-rows"`, `id="alerts-filters"`, "最近 30 天", "每页 20 条"}, unwanted: []string{`id="alerts-monitor-rows"`, `id="alerts-backtest-run"`, `id="alerts-strategy-settings"`}},
 		{path: "/alerts/backtest", key: "alerts-backtest", child: `href="/alerts/backtest" aria-current="page">回测`, want: []string{`id="alerts-backtest-run"`, `id="alerts-backtest-gamma-rows"`, "Gamma 翻转分层回测"}, unwanted: []string{`id="alerts-history-rows"`, `id="alerts-strategy-settings"`, `id="alerts-settings"`}},
 		{path: "/alerts/strategy", key: "alerts-strategy", child: `href="/alerts/strategy" aria-current="page">策略设置`, want: []string{`id="alerts-strategy-settings"`, `id="alerts-order-signal-settings"`, `id="alerts-method"`, `id="alerts-signal-recalculate"`}, unwanted: []string{`id="alerts-backtest-run"`, `id="alerts-settings"`}},

@@ -2,8 +2,10 @@ package app
 
 import (
 	"strings"
+	"time"
 	"unicode"
 
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/alert"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
 
@@ -12,7 +14,9 @@ import (
 // signals for.
 type AlertWatchPolicy struct {
 	MarketTurnoverLimit int
+	MarketTurnoverScope string
 	CoinpairWhitelist   []string
+	ProtectedSymbols    []string
 }
 
 // AlertWatchPolicyResolver loads a tenant's order-monitoring policy without
@@ -39,45 +43,104 @@ func (s *Service) alertWatchPolicyForTenant(tenantID string) (AlertWatchPolicy, 
 }
 
 func (s *Service) tenantAlertWatchRows(tenantID string, rows []domain.WatchSymbol) []domain.WatchSymbol {
+	filtered, _ := s.tenantAlertWatchSelection(tenantID, rows)
+	return filtered
+}
+
+func (s *Service) tenantAlertWatchSelection(tenantID string, rows []domain.WatchSymbol) ([]domain.WatchSymbol, AlertWatchPolicy) {
 	policy, err := s.alertWatchPolicyForTenant(tenantID)
 	if err != nil {
 		if s.log != nil {
 			s.log.Warn("resolve tenant alert watch policy failed; tenant monitoring paused", "tenant", tenantID, "error", err)
 		}
-		return []domain.WatchSymbol{}
+		return []domain.WatchSymbol{}, AlertWatchPolicy{}
 	}
-	return filterAlertWatchRows(rows, policy)
+	snapshot := s.backgroundCandidateSnapshot()
+	if snapshot.TenantExceptionSymbols != nil {
+		policy.ProtectedSymbols = append([]string(nil), snapshot.TenantExceptionSymbols[tenantID]...)
+	} else {
+		// Older persisted snapshots only carried the aggregate exception list.
+		policy.ProtectedSymbols = append([]string(nil), snapshot.ExceptionSymbols...)
+	}
+	return filterAlertWatchRows(rows, policy), policy
 }
 
 func filterAlertWatchRows(rows []domain.WatchSymbol, policy AlertWatchPolicy) []domain.WatchSymbol {
-	keywords := make([]string, 0, len(policy.CoinpairWhitelist))
-	for _, raw := range policy.CoinpairWhitelist {
-		if keyword := normalizeAlertCoinpair(raw); keyword != "" {
-			keywords = append(keywords, keyword)
-		}
-	}
+	protected := protectedAlertSymbols(policy.ProtectedSymbols)
 
 	filtered := make([]domain.WatchSymbol, 0, len(rows))
 	for _, row := range rows {
-		if policy.MarketTurnoverLimit > 0 && (row.Rank <= 0 || row.Rank > policy.MarketTurnoverLimit) {
+		_, isProtected := protected[normalizeAlertCoinpair(row.Symbol)]
+		if isProtected {
+			filtered = append(filtered, row)
 			continue
 		}
-		if len(policy.CoinpairWhitelist) > 0 {
-			symbol := normalizeAlertCoinpair(row.Symbol)
-			matched := false
-			for _, keyword := range keywords {
-				if strings.Contains(symbol, keyword) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
+		if !alertWatchRowWithinLimit(row, policy) || !alertWatchRowMatchesWhitelist(row, policy) {
+			continue
 		}
 		filtered = append(filtered, row)
 	}
 	return filtered
+}
+
+func protectedAlertSymbols(symbols []string) map[string]struct{} {
+	protected := make(map[string]struct{}, len(symbols))
+	for _, raw := range symbols {
+		if symbol := normalizeAlertCoinpair(raw); symbol != "" {
+			protected[symbol] = struct{}{}
+		}
+	}
+	return protected
+}
+
+func alertWatchRowWithinLimit(row domain.WatchSymbol, policy AlertWatchPolicy) bool {
+	return policy.MarketTurnoverLimit <= 0 || (row.Rank > 0 && row.Rank <= policy.MarketTurnoverLimit)
+}
+
+func alertWatchRowMatchesWhitelist(row domain.WatchSymbol, policy AlertWatchPolicy) bool {
+	if len(policy.CoinpairWhitelist) == 0 {
+		return true
+	}
+	symbol := normalizeAlertCoinpair(row.Symbol)
+	for _, raw := range policy.CoinpairWhitelist {
+		if keyword := normalizeAlertCoinpair(raw); keyword != "" && strings.Contains(symbol, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+func protectedWatchCount(rows []domain.WatchSymbol, policy AlertWatchPolicy) int {
+	protected := protectedAlertSymbols(policy.ProtectedSymbols)
+	count := 0
+	for _, row := range rows {
+		_, isProtected := protected[normalizeAlertCoinpair(row.Symbol)]
+		if isProtected && (!alertWatchRowWithinLimit(row, policy) || !alertWatchRowMatchesWhitelist(row, policy)) {
+			count++
+		}
+	}
+	return count
+}
+
+func (rtm *alertRuntime) applyTenantWatch(entries []alert.WatchEntry, rows []domain.WatchSymbol, at time.Time, failure string, policy AlertWatchPolicy) {
+	rtm.applyWatch(entries, rows, at, failure)
+	rtm.mu.Lock()
+	rtm.watchScope = policy.MarketTurnoverScope
+	rtm.watchExceptionCount = protectedWatchCount(rows, policy)
+	rtm.mu.Unlock()
+}
+
+func (s *Service) applyDefaultAlertWatch(rows []domain.WatchSymbol, at time.Time, failure string) {
+	if s == nil || s.alerts == nil {
+		return
+	}
+	owner := strings.TrimSpace(s.cfg.AuthUsername)
+	if owner == "" {
+		s.alerts.applyWatch(rowsToEntries(rows), rows, at, failure)
+		return
+	}
+	filtered, policy := s.tenantAlertWatchSelection(owner, rows)
+	s.alerts.applyTenantWatch(rowsToEntries(filtered), filtered, at, failure, policy)
 }
 
 func normalizeAlertCoinpair(value string) string {
@@ -111,9 +174,15 @@ func (s *Service) RefreshTenantAlertWatches() {
 	if s == nil || s.alerts == nil {
 		return
 	}
+	snapshot := s.backgroundCandidateSnapshot()
+	rows := snapshot.Symbols
+	at := snapshot.RefreshedAt
 	s.alerts.mu.RLock()
-	rows := append([]domain.WatchSymbol(nil), s.alerts.watch...)
-	at, failure := s.alerts.watchAt, s.alerts.watchErr
+	if len(rows) == 0 {
+		rows = append([]domain.WatchSymbol(nil), s.alerts.watch...)
+		at = s.alerts.watchAt
+	}
+	failure := s.alerts.watchErr
 	s.alerts.mu.RUnlock()
-	s.syncTenantAlertWatches(rows, at, failure)
+	s.applyDefaultAlertWatch(rows, at, failure)
 }

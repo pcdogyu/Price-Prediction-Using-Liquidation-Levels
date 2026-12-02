@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,83 @@ func TestTenantAlertWatchesUseMarketScopeAndWhitelistIndependently(t *testing.T)
 	}
 	if got := alertRuntimeWatchSymbols(bob); !reflect.DeepEqual(got, []string{"XRPUSDT"}) {
 		t.Fatalf("alice's policy update changed bob's watch: %v", got)
+	}
+}
+
+func TestProtectedPairsRemainMonitoredOutsideRankAndWhitelist(t *testing.T) {
+	rows := []domain.WatchSymbol{
+		{Symbol: "BTCUSDT", Rank: 1},
+		{Symbol: "SOLUSDT", Rank: 2},
+		{Symbol: "ETHUSDT", Rank: 21},
+	}
+	policy := AlertWatchPolicy{
+		MarketTurnoverLimit: 10,
+		CoinpairWhitelist:   []string{"BTC"},
+		ProtectedSymbols:    []string{"ETH-USDT"},
+	}
+	got := filterAlertWatchRows(rows, policy)
+	want := []domain.WatchSymbol{rows[0], rows[2]}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("filtered rows=%+v, want protected exception plus whitelisted top-rank pair %+v", got, want)
+	}
+}
+
+func TestAlertOverviewPublishesTenantOrderScopeAndExceptionCount(t *testing.T) {
+	svc, _, _ := alertTestService(t, "tenant-watch-overview.db")
+	defer svc.Close()
+
+	at := time.Now().UTC()
+	rows := []domain.WatchSymbol{
+		{Symbol: "BTCUSDT", Rank: 1, UpdatedAt: at},
+		{Symbol: "SOLUSDT", Rank: 2, UpdatedAt: at},
+		{Symbol: "ETHUSDT", Rank: 21, UpdatedAt: at},
+	}
+	svc.applyBackgroundCandidateSnapshot(domain.BackgroundSymbolSnapshot{
+		Symbols: rows, BaseCount: len(rows), RefreshedAt: at,
+		TenantExceptionSymbols: map[string][]string{"alice": {"ETHUSDT"}},
+	}, false)
+	svc.SetAlertWatchPolicyResolver(func(string) (AlertWatchPolicy, error) {
+		return AlertWatchPolicy{MarketTurnoverLimit: 10, MarketTurnoverScope: "top10", CoinpairWhitelist: []string{"BTC"}}, nil
+	})
+
+	view, err := svc.Alerts(WithTenantID(context.Background(), "alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Monitor) != 2 || view.WatchScope != "top10" || view.WatchScopeLabel != "前 10" || view.WatchExceptions != 1 {
+		t.Fatalf("tenant alert overview did not reflect its order scope: %+v", view)
+	}
+	if !strings.Contains(view.Method, "排名范围前 10") {
+		t.Fatalf("monitor description omitted the tenant order scope: %s", view.Method)
+	}
+}
+
+func TestRootAlertScopeDoesNotTruncateOtherTenantCandidatePool(t *testing.T) {
+	svc, _, _ := alertTestService(t, "root-scope-tenant-watch.db")
+	defer svc.Close()
+
+	at := time.Now().UTC()
+	rows := []domain.WatchSymbol{
+		{Symbol: "BTCUSDT", Rank: 1, UpdatedAt: at},
+		{Symbol: "ETHUSDT", Rank: 10, UpdatedAt: at},
+		{Symbol: "SOLUSDT", Rank: 20, UpdatedAt: at},
+	}
+	svc.applyBackgroundCandidateSnapshot(domain.BackgroundSymbolSnapshot{Symbols: rows, BaseCount: len(rows), RefreshedAt: at}, false)
+	svc.SetAlertWatchPolicyResolver(func(tenantID string) (AlertWatchPolicy, error) {
+		if tenantID == "alice" {
+			return AlertWatchPolicy{MarketTurnoverLimit: 20, MarketTurnoverScope: "top20"}, nil
+		}
+		return AlertWatchPolicy{MarketTurnoverLimit: 5, MarketTurnoverScope: "top5"}, nil
+	})
+	alice, err := svc.alertRuntimeForContext(WithTenantID(context.Background(), "alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rootRows := filterAlertWatchRows(rows, AlertWatchPolicy{MarketTurnoverLimit: 5, MarketTurnoverScope: "top5"})
+	svc.alerts.applyTenantWatch(rowsToEntries(rootRows), rootRows, at, "", AlertWatchPolicy{MarketTurnoverLimit: 5, MarketTurnoverScope: "top5"})
+	if got := alertRuntimeWatchSymbols(alice); !reflect.DeepEqual(got, []string{"BTCUSDT", "ETHUSDT", "SOLUSDT"}) {
+		t.Fatalf("root's top-5 policy truncated Alice's top-20 watch: %v", got)
 	}
 }
 

@@ -122,6 +122,15 @@ func TestRankTurnoverUSDTUsesOnlyEligibleRankedPairs(t *testing.T) {
 			t.Fatalf("ranked scope=%+v, want rank %d %s", rows, i+1, want)
 		}
 	}
+	allRows := rankTurnoverUSDT(tickers, tradable, 0, at)
+	if len(allRows) != 4 {
+		t.Fatalf("unlimited ranked scope size=%d, want all four eligible pairs: %+v", len(allRows), allRows)
+	}
+	for i, want := range []string{"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"} {
+		if allRows[i].Symbol != want || allRows[i].Rank != i+1 {
+			t.Fatalf("unlimited ranked scope=%+v, want rank %d %s", allRows, i+1, want)
+		}
+	}
 }
 
 // TestTradableUSDTFilter documents which exchange info entries qualify, so a delivery

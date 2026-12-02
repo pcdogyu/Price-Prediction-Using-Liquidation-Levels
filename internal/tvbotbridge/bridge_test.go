@@ -140,7 +140,7 @@ func TestAlertWatchPolicyForUserReadsTenantConfigWithoutCreatingOrderStore(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := app.AlertWatchPolicy{MarketTurnoverLimit: 20, CoinpairWhitelist: []string{"ETH", "BTC-USDT"}}
+	want := app.AlertWatchPolicy{MarketTurnoverLimit: 20, MarketTurnoverScope: tvbotconfig.MarketTurnoverScopeTop20, CoinpairWhitelist: []string{"ETH", "BTC-USDT"}}
 	if !reflect.DeepEqual(policy, want) {
 		t.Fatalf("alert watch policy=%+v, want %+v", policy, want)
 	}

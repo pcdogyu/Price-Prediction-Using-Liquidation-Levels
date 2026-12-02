@@ -142,8 +142,8 @@ func (s *Service) ensureTenantAlertRuntime(ctx context.Context, tenantID string)
 	watch := append([]domain.WatchSymbol(nil), s.alerts.watch...)
 	watchAt, watchErr := s.alerts.watchAt, s.alerts.watchErr
 	s.alerts.mu.RUnlock()
-	watch = s.tenantAlertWatchRows(tenantID, watch)
-	rtm.applyWatch(rowsToEntries(watch), watch, watchAt, watchErr)
+	watch, watchPolicy := s.tenantAlertWatchSelection(tenantID, watch)
+	rtm.applyTenantWatch(rowsToEntries(watch), watch, watchAt, watchErr, watchPolicy)
 	// The root store is the shared market source. Only the derived alert and
 	// signal rows produced with this tenant's strategy are written to rtm.store.
 	if events, historyErr := s.store.RecentLiquidationEvents(ctx, time.Now().UTC().Add(-(rtm.engine.Config().Window + rtm.cfg.Quiet)), 60000); historyErr == nil && len(events) > 0 {
@@ -167,6 +167,16 @@ func (s *Service) isLegacyAlertTenant(tenantID string) bool {
 }
 
 func (s *Service) syncTenantAlertWatches(rows []domain.WatchSymbol, at time.Time, failure string) {
+	// The root runtime can be scoped like any other tenant. Always reapply the
+	// unfiltered shared candidate snapshot so the root user's narrower settings
+	// never truncate another tenant's independent watch list.
+	snapshot := s.backgroundCandidateSnapshot()
+	if len(snapshot.Symbols) > 0 {
+		rows = snapshot.Symbols
+		if !snapshot.RefreshedAt.IsZero() {
+			at = snapshot.RefreshedAt
+		}
+	}
 	s.alertTenantsMu.Lock()
 	runtimes := make([]*alertRuntime, 0, len(s.alertTenants))
 	for _, rtm := range s.alertTenants {
@@ -174,8 +184,8 @@ func (s *Service) syncTenantAlertWatches(rows []domain.WatchSymbol, at time.Time
 	}
 	s.alertTenantsMu.Unlock()
 	for _, rtm := range runtimes {
-		watch := s.tenantAlertWatchRows(rtm.tenantID, rows)
-		rtm.applyWatch(rowsToEntries(watch), watch, at, failure)
+		watch, policy := s.tenantAlertWatchSelection(rtm.tenantID, rows)
+		rtm.applyTenantWatch(rowsToEntries(watch), watch, at, failure, policy)
 	}
 }
 

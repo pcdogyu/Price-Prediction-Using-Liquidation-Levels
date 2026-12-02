@@ -294,7 +294,8 @@ func (s *Server) alertOverview(w http.ResponseWriter, r *http.Request) {
 	view.Thresholds.BlockOpen0800To0900 = strategy.BlockOpen0800To0900
 	view.Thresholds.BlockOpen1600To1700 = strategy.BlockOpen1600To1700
 	view.Thresholds.BlockOpen2130To2230 = strategy.BlockOpen2130To2230
-	view.Method = domain.AlertMonitorMethod(view.Thresholds.WindowMinutes, view.Thresholds.RefreshMinutes, view.Thresholds.TopSymbols, view.Thresholds.ValueAreaFilterEnabled)
+	view.WatchScopeLabel = domain.AlertWatchScopeLabel(view.WatchScope, view.Thresholds.TopSymbols)
+	view.Method = domain.AlertMonitorMethod(view.Thresholds.WindowMinutes, view.Thresholds.RefreshMinutes, view.Thresholds.TopSymbols, view.WatchScopeLabel, view.Thresholds.ValueAreaFilterEnabled)
 	w.Header().Set("Cache-Control", "no-store")
 	settings, settingsErr := s.svc.AlertSettingsForContext(ctx)
 	if settingsErr != nil {

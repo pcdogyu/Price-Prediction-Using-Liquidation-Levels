@@ -240,9 +240,10 @@ func BinanceTopUSDTPerpetuals(ctx context.Context, limit int) ([]TopSymbol, erro
 // BinanceTopTurnoverUSDTPerpetuals returns the actual turnover-ranked market
 // scope used to select order-eligible Binance symbols. Unlike the alert watch
 // ranking, it does not append BTC/ETH outside the requested limit and excludes
-// stablecoin and metal-base contracts from the order ranking.
+// stablecoin and metal-base contracts from the order ranking. A zero limit
+// returns the full eligible ranking.
 func BinanceTopTurnoverUSDTPerpetuals(ctx context.Context, limit int) ([]TopSymbol, error) {
-	if limit <= 0 {
+	if limit < 0 {
 		return nil, errNoTopSymbols
 	}
 	info, err := cachedBinanceExchangeInfo(ctx)

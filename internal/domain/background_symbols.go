@@ -12,5 +12,8 @@ type BackgroundSymbolSnapshot struct {
 	TenantCount           int           `json:"tenant_count"`
 	BaseCount             int           `json:"base_count"`
 	ExceptionSymbols      []string      `json:"exception_symbols,omitempty"`
-	RefreshedAt           time.Time     `json:"refreshed_at"`
+	// TenantExceptionSymbols is kept in memory only so each alert tenant can
+	// retain its own positions and pending orders without persisting account IDs.
+	TenantExceptionSymbols map[string][]string `json:"-"`
+	RefreshedAt            time.Time           `json:"refreshed_at"`
 }

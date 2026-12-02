@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -36,8 +37,8 @@ const (
 )
 
 const (
-	// AlertTopSymbolsDefault is how many configured Binance USDM pairs by 24h
-	// quote volume the alert strategy watches.
+	// AlertTopSymbolsDefault is the legacy fallback watch scope used when there
+	// is no tenant trading configuration attached to an alert runtime.
 	AlertTopSymbolsDefault = 50
 	// AlertTimelinePageSize is the fixed page size used by the alert history UI.
 	AlertTimelinePageSize = 20
@@ -48,16 +49,42 @@ const (
 
 // AlertMonitorMethod describes the live monitor using the currently effective
 // strategy settings rather than hard-coding the default window.
-func AlertMonitorMethod(windowMinutes, refreshMinutes, topSymbols int, valueAreaFilterEnabled bool) string {
+func AlertWatchScopeLabel(scope string, fallbackTop int) string {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "top5":
+		return "前 5"
+	case "top10":
+		return "前 10"
+	case "top20":
+		return "前 20"
+	case "top50":
+		return "前 50"
+	case "top100":
+		return "前 100"
+	case "top200":
+		return "前 200"
+	case "top500":
+		return "前 500"
+	case "all":
+		return "不限排名"
+	default:
+		if fallbackTop <= 0 {
+			fallbackTop = AlertTopSymbolsDefault
+		}
+		return fmt.Sprintf("前 %d", fallbackTop)
+	}
+}
+
+func AlertMonitorMethod(windowMinutes, refreshMinutes, topSymbols int, watchScopeLabel string, valueAreaFilterEnabled bool) string {
 	_ = refreshMinutes
-	if topSymbols <= 0 {
-		topSymbols = AlertTopSymbolsDefault
+	if strings.TrimSpace(watchScopeLabel) == "" {
+		watchScopeLabel = AlertWatchScopeLabel("", topSymbols)
 	}
 	valueAreaRule := "VAL/VAH 过滤开启：多单爆仓仅在当前时段价格低于 VAL 时允许开多，空单爆仓仅在价格高于 VAH 时允许开空；价值区缺失或过期时跳过该边界并异步回溯，其他雷达过滤仍生效"
 	if !valueAreaFilterEnabled {
 		valueAreaRule = "VAL/VAH 服务端过滤关闭：爆仓方向评估不受价值区边界限制"
 	}
-	return fmt.Sprintf("监控名单来自 APP_SYMBOLS 配置范围内按 Binance 24H 成交额排序的前 %d 个 USDⓈ-M USDT 永续，持仓或挂单币对例外保留（服务启动时刷新，之后每天北京时间 07:50 刷新）。金额为公开采样强平流在 %d 分钟滑动窗口内的累计名义价值；币安每个币对每秒只推送最近一笔，因此窗口金额为下限值。超过阈值后立即进入 FIRED 评估；%s；VWAP Z-Score 加大周期 Donchian 双边边界、深度配额、指数网格和最小获利间距继续共同拦截不合格信号。", topSymbols, windowMinutes, valueAreaRule)
+	return fmt.Sprintf("监控名单按 Binance 24H 成交额排名范围%s筛选 USDⓈ-M USDT 永续，持仓或挂单币对例外保留（服务启动时刷新，之后每天北京时间 07:50 刷新）。金额为公开采样强平流在 %d 分钟滑动窗口内的累计名义价值；币安每个币对每秒只推送最近一笔，因此窗口金额为下限值。超过阈值后立即进入 FIRED 评估；%s；VWAP Z-Score 加大周期 Donchian 双边边界、深度配额、指数网格和最小获利间距继续共同拦截不合格信号。", watchScopeLabel, windowMinutes, valueAreaRule)
 }
 
 // LiquidationAlert is one alert cycle for a symbol and the liquidated position
@@ -547,6 +574,9 @@ type AlertsView struct {
 	State           string             `json:"state"`
 	Thresholds      AlertThresholds    `json:"thresholds"`
 	Method          string             `json:"method"`
+	WatchScope      string             `json:"watch_scope,omitempty"`
+	WatchScopeLabel string             `json:"watch_scope_label,omitempty"`
+	WatchExceptions int                `json:"watch_exception_count,omitempty"`
 	Gamma           AlertGamma         `json:"gamma"`
 	Monitor         []AlertMonitor     `json:"monitor"`
 	Watch           []WatchSymbol      `json:"watch"`

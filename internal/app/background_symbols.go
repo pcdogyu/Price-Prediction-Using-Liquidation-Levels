@@ -11,11 +11,12 @@ import (
 
 const BackgroundCandidateLimit = 50
 const VolumeBackfillCandidateLimit = 50
+const maxBackgroundCandidateSnapshotSymbols = 10000
 
 const backgroundCandidateLimit = BackgroundCandidateLimit
 
-// BackgroundCandidateLimitForProvider keeps the provider package decoupled
-// from the Service's internal candidate state while sharing the fixed policy.
+// BackgroundCandidateLimitForProvider exposes the legacy bootstrap candidate
+// cap to packages that still need the small fallback set.
 func BackgroundCandidateLimitForProvider() int { return BackgroundCandidateLimit }
 
 // VolumeBackfillCandidateLimitForProvider bounds historical trade replay even
@@ -101,7 +102,7 @@ func (s *Service) fallbackBackgroundCandidateSnapshot() domain.BackgroundSymbolS
 }
 
 func validBackgroundCandidateSnapshot(snapshot domain.BackgroundSymbolSnapshot) bool {
-	if len(snapshot.Symbols) == 0 || len(snapshot.Symbols) > backgroundCandidateLimit+len(snapshot.ExceptionSymbols) {
+	if len(snapshot.Symbols) == 0 || len(snapshot.Symbols) > maxBackgroundCandidateSnapshotSymbols {
 		return false
 	}
 	seen := make(map[string]struct{}, len(snapshot.Symbols))
@@ -140,6 +141,12 @@ func (s *Service) applyBackgroundCandidateSnapshot(snapshot domain.BackgroundSym
 	copySnapshot.Symbols = append([]domain.WatchSymbol(nil), snapshot.Symbols...)
 	copySnapshot.VolumeBackfillSymbols = append([]string(nil), snapshot.VolumeBackfillSymbols...)
 	copySnapshot.ExceptionSymbols = append([]string(nil), snapshot.ExceptionSymbols...)
+	if snapshot.TenantExceptionSymbols != nil {
+		copySnapshot.TenantExceptionSymbols = make(map[string][]string, len(snapshot.TenantExceptionSymbols))
+		for tenantID, symbols := range snapshot.TenantExceptionSymbols {
+			copySnapshot.TenantExceptionSymbols[tenantID] = append([]string(nil), symbols...)
+		}
+	}
 	for i := range copySnapshot.Symbols {
 		copySnapshot.Symbols[i].Symbol = strings.ToUpper(strings.TrimSpace(copySnapshot.Symbols[i].Symbol))
 		copySnapshot.Symbols[i].UpdatedAt = copySnapshot.RefreshedAt
@@ -185,7 +192,7 @@ func (s *Service) applyBackgroundCandidateSnapshot(snapshot domain.BackgroundSym
 	s.updateMarketCollectorAggregateSymbols()
 	if s.alerts != nil {
 		rows := append([]domain.WatchSymbol(nil), copySnapshot.Symbols...)
-		s.alerts.applyWatch(rowsToEntries(rows), rows, copySnapshot.RefreshedAt, "")
+		s.applyDefaultAlertWatch(rows, copySnapshot.RefreshedAt, "")
 	}
 	s.log.Info("background symbols applied", "symbols", len(copySnapshot.Symbols), "base", copySnapshot.BaseCount, "exceptions", len(copySnapshot.ExceptionSymbols), "tenants", copySnapshot.TenantCount)
 }
@@ -273,6 +280,12 @@ func (s *Service) backgroundCandidateSnapshot() domain.BackgroundSymbolSnapshot 
 	snapshot.Symbols = append([]domain.WatchSymbol(nil), snapshot.Symbols...)
 	snapshot.VolumeBackfillSymbols = append([]string(nil), snapshot.VolumeBackfillSymbols...)
 	snapshot.ExceptionSymbols = append([]string(nil), snapshot.ExceptionSymbols...)
+	if snapshot.TenantExceptionSymbols != nil {
+		snapshot.TenantExceptionSymbols = make(map[string][]string, len(snapshot.TenantExceptionSymbols))
+		for tenantID, symbols := range s.candidateSnapshot.TenantExceptionSymbols {
+			snapshot.TenantExceptionSymbols[tenantID] = append([]string(nil), symbols...)
+		}
+	}
 	return snapshot
 }
 

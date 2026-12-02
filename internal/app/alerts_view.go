@@ -34,15 +34,18 @@ func (s *Service) Alerts(ctx context.Context) (domain.AlertsView, error) {
 	view.Thresholds.BlockOpen2130To2230 = strategy.BlockOpen2130To2230
 	view.Thresholds.ValueAreaStartMinute = strategy.ValueAreaStartMinute
 	view.Thresholds.ValueAreaEndMinute = strategy.ValueAreaEndMinute
-	view.Method = domain.AlertMonitorMethod(view.Thresholds.WindowMinutes, view.Thresholds.RefreshMinutes, view.Thresholds.TopSymbols, view.Thresholds.ValueAreaFilterEnabled)
 	rtm.mu.RLock()
 	view.Watch = append(view.Watch, rtm.watch...)
 	view.WatchError = rtm.watchErr
+	view.WatchScope = rtm.watchScope
+	view.WatchExceptions = rtm.watchExceptionCount
 	if !rtm.watchAt.IsZero() {
 		at := rtm.watchAt
 		view.WatchUpdatedAt = &at
 	}
 	rtm.mu.RUnlock()
+	view.WatchScopeLabel = domain.AlertWatchScopeLabel(view.WatchScope, view.Thresholds.TopSymbols)
+	view.Method = domain.AlertMonitorMethod(view.Thresholds.WindowMinutes, view.Thresholds.RefreshMinutes, view.Thresholds.TopSymbols, view.WatchScopeLabel, view.Thresholds.ValueAreaFilterEnabled)
 	view.Monitor = rtm.engine.Snapshot(now)
 	if len(view.Monitor) > 0 {
 		view.State = "ok"

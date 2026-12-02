@@ -31,13 +31,33 @@ func TestOrderScopeBackfillRankLimitIsBoundedToFifty(t *testing.T) {
 	}
 }
 
+func TestOrderScopeCandidateRankLimitCoversLargestTenantScope(t *testing.T) {
+	checks := []struct {
+		name      string
+		scopes    []string
+		fallback  string
+		wantLimit int
+	}{
+		{name: "largest tenant scope wins", scopes: []string{tvbotconfig.MarketTurnoverScopeTop10, tvbotconfig.MarketTurnoverScopeTop500}, fallback: tvbotconfig.MarketTurnoverScopeTop20, wantLimit: 500},
+		{name: "all means no rank ceiling", scopes: []string{tvbotconfig.MarketTurnoverScopeTop10, tvbotconfig.MarketTurnoverScopeAll}, fallback: tvbotconfig.MarketTurnoverScopeTop20, wantLimit: 0},
+		{name: "fallback scope", fallback: tvbotconfig.MarketTurnoverScopeTop100, wantLimit: 100},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			if got := orderScopeCandidateRankLimit(check.scopes, check.fallback); got != check.wantLimit {
+				t.Fatalf("candidate rank limit=%d, want %d", got, check.wantLimit)
+			}
+		})
+	}
+}
+
 func TestAppendProtectedCandidatesKeepsPositionAndOrderSymbols(t *testing.T) {
 	now := time.Now().UTC()
 	snapshot := domain.BackgroundSymbolSnapshot{
 		Symbols:   []domain.WatchSymbol{{Symbol: "BTCUSDT", Rank: 1, QuoteVolumeUSD: 100}},
 		BaseCount: 1,
 	}
-	rows := []exchange.TopSymbol{{Symbol: "ETHUSDT", QuoteVolumeUSD: 80}}
+	rows := []exchange.TopSymbol{{Symbol: "ETHUSDT", Rank: 7, QuoteVolumeUSD: 80}}
 	appendProtectedCandidates(&snapshot, rows,
 		map[string]struct{}{"BTCUSDT": {}},
 		map[string]struct{}{"BTCUSDT": {}, "ETHUSDT": {}, "XRPUSDT": {}}, now)
@@ -47,7 +67,7 @@ func TestAppendProtectedCandidatesKeepsPositionAndOrderSymbols(t *testing.T) {
 	if snapshot.ExceptionSymbols[0] != "ETHUSDT" || snapshot.ExceptionSymbols[1] != "XRPUSDT" {
 		t.Fatalf("protected symbols=%v", snapshot.ExceptionSymbols)
 	}
-	if snapshot.Symbols[1].Symbol != "ETHUSDT" || snapshot.Symbols[1].QuoteVolumeUSD != 80 || snapshot.Symbols[2].Symbol != "XRPUSDT" {
+	if snapshot.Symbols[1].Symbol != "ETHUSDT" || snapshot.Symbols[1].Rank != 7 || snapshot.Symbols[1].QuoteVolumeUSD != 80 || snapshot.Symbols[2].Symbol != "XRPUSDT" || snapshot.Symbols[2].Rank != 0 {
 		t.Fatalf("protected rows=%v", snapshot.Symbols)
 	}
 }

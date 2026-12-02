@@ -40,13 +40,15 @@ type alertRuntime struct {
 	blockOpen1600To1700                         bool
 	blockOpen2130To2230                         bool
 
-	mu       sync.RWMutex
-	settings domain.NotificationSettings
-	envToken string
-	envChat  string
-	watch    []domain.WatchSymbol
-	watchAt  time.Time
-	watchErr string
+	mu                  sync.RWMutex
+	settings            domain.NotificationSettings
+	envToken            string
+	envChat             string
+	watch               []domain.WatchSymbol
+	watchAt             time.Time
+	watchErr            string
+	watchScope          string
+	watchExceptionCount int
 
 	// replayTimeline is the last explicit signal-recalculation result. It is
 	// deliberately kept separate from the persisted audit history so the page
@@ -352,11 +354,11 @@ func (s *Service) startAlerts(ctx context.Context) {
 	rtm.restoreSettings(ctx)
 	rtm.restoreStrategySettings(ctx)
 	if rows := s.candidateWatchRows(); len(rows) > 0 {
-		rtm.applyWatch(rowsToEntries(rows), rows, time.Time{}, "")
+		s.applyDefaultAlertWatch(rows, time.Time{}, "")
 	} else if rows, err := rtm.store.WatchSymbols(ctx); err != nil {
 		rtm.log.Warn("load alert watch list failed", "error", err)
 	} else if len(rows) > 0 {
-		rtm.applyWatch(rowsToEntries(rows), rows, time.Time{}, "")
+		s.applyDefaultAlertWatch(rows, time.Time{}, "")
 	}
 	rtm.seedFromHistory(ctx)
 	go rtm.notifier.Start(ctx)
