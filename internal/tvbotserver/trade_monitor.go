@@ -1044,12 +1044,19 @@ type binanceExitOrderEvidence struct {
 }
 
 type binanceExitOrderEvidenceCache struct {
-	loaded  bool
-	byOrder map[binanceExitOrderEvidenceKey][]binanceExitOrderEvidence
+	loaded                  bool
+	byOrder                 map[binanceExitOrderEvidenceKey][]binanceExitOrderEvidence
+	exchangeOrderLookups    map[binanceExitOrderEvidenceKey][]storage.ExchangeOrder
+	exchangeOrderLookupDone map[binanceExitOrderEvidenceKey]struct{}
 }
 
 func newBinanceExitOrderEvidenceCache(orders []storage.OrderRecord) *binanceExitOrderEvidenceCache {
-	cache := &binanceExitOrderEvidenceCache{loaded: true, byOrder: make(map[binanceExitOrderEvidenceKey][]binanceExitOrderEvidence)}
+	cache := &binanceExitOrderEvidenceCache{
+		loaded:                  true,
+		byOrder:                 make(map[binanceExitOrderEvidenceKey][]binanceExitOrderEvidence),
+		exchangeOrderLookups:    make(map[binanceExitOrderEvidenceKey][]storage.ExchangeOrder),
+		exchangeOrderLookupDone: make(map[binanceExitOrderEvidenceKey]struct{}),
+	}
 	for _, rec := range orders {
 		recAPIID := strings.TrimSpace(rec.APIID)
 		if recAPIID == "" {
@@ -1104,21 +1111,39 @@ func (c *binanceExitOrderEvidenceCache) load(s *Server) {
 	c.loaded = true
 }
 
+func (c *binanceExitOrderEvidenceCache) listExchangeOrders(s *Server, fill storage.BinanceFill) ([]storage.ExchangeOrder, error) {
+	if c.exchangeOrderLookups == nil {
+		c.exchangeOrderLookups = make(map[binanceExitOrderEvidenceKey][]storage.ExchangeOrder)
+	}
+	if c.exchangeOrderLookupDone == nil {
+		c.exchangeOrderLookupDone = make(map[binanceExitOrderEvidenceKey]struct{})
+	}
+	key := binanceExitOrderEvidenceKey{apiID: strings.TrimSpace(fill.APIID), orderID: strings.ToUpper(strings.TrimSpace(fill.OrderID))}
+	if _, ok := c.exchangeOrderLookupDone[key]; ok {
+		return c.exchangeOrderLookups[key], nil
+	}
+	orders, err := s.Orders.ListExchangeOrdersByRemoteOrderID(trading.ExchangeBinance, fill.APIID, fill.OrderID, 200)
+	if err != nil {
+		return nil, err
+	}
+	c.exchangeOrderLookups[key] = orders
+	c.exchangeOrderLookupDone[key] = struct{}{}
+	return orders, nil
+}
+
 func (s *Server) binanceExitFillEvidence(fill storage.BinanceFill, lifecycles []storage.TradeLifecycle, evidenceCache *binanceExitOrderEvidenceCache) (binanceExitFillMatch, error) {
+	if evidenceCache == nil {
+		evidenceCache = &binanceExitOrderEvidenceCache{}
+	}
 	evidenceCache.load(s)
 	if match, ok := evidenceCache.match(fill); ok {
 		return match, nil
 	}
-	page, err := s.Orders.ListExchangeOrders(storage.ExchangeOrderFilter{
-		Exchange: trading.ExchangeBinance,
-		APIID:    fill.APIID,
-		Query:    fill.OrderID,
-		Limit:    200,
-	})
+	orders, err := evidenceCache.listExchangeOrders(s, fill)
 	if err != nil {
 		return binanceExitFillMatch{}, err
 	}
-	for _, order := range page.Orders {
+	for _, order := range orders {
 		if strings.TrimSpace(order.RemoteOrderID) != fill.OrderID || !strings.EqualFold(strings.TrimSpace(order.InstID), fill.Symbol) {
 			continue
 		}

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -61,6 +62,23 @@ func TestExchangeOrdersUpsertDeduplicatesAndKeepsTenantDimensions(t *testing.T) 
 	}
 	if page.Total != 1 || page.Orders[0].RemoteOrderID != "1001" {
 		t.Fatalf("query result=%#v", page)
+	}
+	remoteOrders, err := store.ListExchangeOrdersByRemoteOrderID("BINANCE", "account-a", "1001", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remoteOrders) != 1 || remoteOrders[0].InstID != "BTCUSDT" {
+		t.Fatalf("remote order lookup=%#v", remoteOrders)
+	}
+	var planID, parentID, unused int
+	var queryPlan string
+	if err := store.db.QueryRow(`EXPLAIN QUERY PLAN SELECT order_key FROM exchange_orders
+		WHERE exchange = ? AND api_id = ? AND remote_order_id = ?
+		ORDER BY created_at DESC, order_key DESC LIMIT ?`, "binance", "account-a", "1001", 10).Scan(&planID, &parentID, &unused, &queryPlan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(queryPlan, "idx_exchange_orders_remote") {
+		t.Fatalf("remote order lookup query plan=%q; expected exact-lookup index", queryPlan)
 	}
 	instIDs, err := store.ListExchangeOrderInstIDs("BINANCE", "account-a", "LIVE")
 	if err != nil {

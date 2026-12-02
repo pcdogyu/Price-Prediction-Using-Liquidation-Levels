@@ -220,6 +220,50 @@ func (s *OrderStore) ListExchangeOrders(filter ExchangeOrderFilter) (ExchangeOrd
 	return ExchangeOrderPage{Orders: orders, Total: total}, nil
 }
 
+// ListExchangeOrdersByRemoteOrderID returns a narrowly scoped order lookup for
+// fill reconciliation. The exact remote-order predicate can use the matching
+// composite index, unlike the general search endpoint's substring filters.
+func (s *OrderStore) ListExchangeOrdersByRemoteOrderID(exchange, apiID, remoteOrderID string, limit int) ([]ExchangeOrder, error) {
+	if s.db == nil {
+		return nil, errors.New("sqlite database is not configured")
+	}
+	exchange = strings.ToLower(strings.TrimSpace(exchange))
+	apiID = strings.TrimSpace(apiID)
+	remoteOrderID = strings.TrimSpace(remoteOrderID)
+	if exchange == "" || apiID == "" || remoteOrderID == "" {
+		return nil, errors.New("exchange, api id, and remote order id are required")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT order_key, exchange, api_id, trade_env, remote_order_id, client_order_id,
+		inst_id, status, finish_as, side, position_side, order_type, time_in_force, price, average_price,
+		original_qty, executed_qty, remaining_qty, quote_qty, reduce_only, close_position, created_at,
+		updated_at, finished_at, raw_json, fetched_at
+		FROM exchange_orders
+		WHERE exchange = ? AND api_id = ? AND remote_order_id = ?
+		ORDER BY created_at DESC, order_key DESC LIMIT ?`, exchange, apiID, remoteOrderID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	orders := make([]ExchangeOrder, 0, limit)
+	for rows.Next() {
+		order, err := scanExchangeOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		orders = append(orders, order)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return orders, nil
+}
+
 // ListExchangeOrderInstIDs returns the distinct exchange instruments already
 // present for one account scope. Syncers use this to keep incremental history
 // refreshes bounded to symbols that have actually appeared in the account.

@@ -1094,6 +1094,7 @@ func (s *OrderStore) migrateSQLite() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_exchange_orders_time ON exchange_orders(exchange, api_id, trade_env, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_exchange_orders_inst ON exchange_orders(exchange, api_id, trade_env, inst_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_exchange_orders_remote ON exchange_orders(exchange, api_id, remote_order_id, created_at DESC, order_key DESC)`,
 		`CREATE TABLE IF NOT EXISTS exchange_order_sync_state (
 			exchange TEXT NOT NULL,
 			api_id TEXT NOT NULL,
