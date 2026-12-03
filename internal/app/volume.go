@@ -18,7 +18,7 @@ var fetchAggregateTrades = exchange.BinanceAggregateTrades
 const volumeProfileBackfillRetryDelay = 30 * time.Second
 const volumeBackfillTaskTimeout = 5 * time.Minute
 const volumeBackfillTimeoutInitialDelay = time.Minute
-const volumeBackfillTimeoutMaxDelay = 15 * time.Minute
+const volumeBackfillTimeoutMaxDelay = 2 * time.Minute
 
 var errVolumeBackfillQueueFull = errors.New("volume profile backfill queue is full")
 

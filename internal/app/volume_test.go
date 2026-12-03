@@ -52,10 +52,10 @@ func TestVolumeBackfillTimeoutDelayExponentialAndBounded(t *testing.T) {
 		{attempt: 0, want: time.Minute},
 		{attempt: 1, want: time.Minute},
 		{attempt: 2, want: 2 * time.Minute},
-		{attempt: 3, want: 4 * time.Minute},
-		{attempt: 4, want: 8 * time.Minute},
-		{attempt: 5, want: 15 * time.Minute},
-		{attempt: 20, want: 15 * time.Minute},
+		{attempt: 3, want: 2 * time.Minute},
+		{attempt: 4, want: 2 * time.Minute},
+		{attempt: 5, want: 2 * time.Minute},
+		{attempt: 20, want: 2 * time.Minute},
 	}
 	for _, tt := range tests {
 		if got := volumeBackfillTimeoutDelay(tt.attempt); got != tt.want {
