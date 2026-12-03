@@ -1491,15 +1491,15 @@ function draw(view, map, signal, volume) {
   const svg = $('market-chart');
   svg.replaceChildren();
   const candles = visibleCandles();
-  const renderedVolume = chart.atLatest ? volume : window.BubbleChart.buildWindowVolumeProfile(candles, symbol);
-  const volumeLabel = chart.atLatest ? 'Binance 当前时段成交量' : '可视窗口 K 线估算成交量';
+  const renderedVolume = window.BubbleChart.buildWindowVolumeProfile(candles, symbol);
+  const volumeLabel = '可视窗口 K 线估算成交量';
   const layout = embeddedChart ? { ...dims, candleRight: embeddedChartCandleRight, profileRight: embeddedChartCandleRight, axisPriceRight: 1718 } : dims;
   const bins = embeddedChart ? [] : (map?.bins || []);
   $('chart-title').textContent = (intervalName[chart.interval] || chart.interval) + ' K线 · 成交量分布 · 清算墙';
   const sessionRange = renderedVolume?.session_start ? ' (' + when(renderedVolume.session_start) + ' → ' + when(renderedVolume.session_end) + ')' : '';
-  const profileState = !chart.atLatest
-    ? (renderedVolume ? '可视窗口 K 线估算' + sessionRange : '历史窗口成交额不可用')
-    : volume?.state === 'ok' ? '当前时段成交量' + sessionRange : volume?.state === 'backfilling' ? '成交量回填 ' + ((volume.backfill_progress || 0) * 100).toFixed(0) + '%' + sessionRange : volume?.state === 'stale' ? '成交量已过期' + sessionRange : '成交量不可用';
+  const profileState = renderedVolume
+    ? '可视窗口 K 线估算' + sessionRange
+    : '可视窗口成交额不可用';
   const leverageText = (map?.leverages || []).map(value => value + '×').join('/');
   const coinGlassMap = map?.data_source === 'coinglass_binance_liqmap';
   const liquidationName = coinGlassMap ? 'CoinGlass Binance 清算墙' : 'CoinGlass 清算墙不可用';
@@ -1687,12 +1687,12 @@ function draw(view, map, signal, volume) {
       const fill = topThreeHighlighted ? '#a855f7' : '#60a5fa';
       const opacity = topThreeHighlighted ? .96 : bin.in_value_area ? .88 : .28;
       const rankTip = topThreeHighlighted ? '\n成交额排名 #' + bin.volume_rank : '';
-      volumeGroup.appendChild(svgNode('rect', { x: volumeRight - width, y: y(center) - barHeight / 2, width, height: barHeight, fill, opacity, 'data-volume-bar': '', 'data-volume-top-three': String(topThree), 'data-volume-highlight': String(topThreeHighlighted), 'data-tip': volumeLabel + zoomSuffix(chart.volumeZoom) + '\n价格 ' + money(bin.price_low) + ' – ' + money(bin.price_high) + '\n成交额 $' + compact(bin.volume_usd) + '\n占比 ' + (bin.volume_percent || 0).toFixed(2) + '%' + rankTip + (bin.in_value_area ? '\n69%价值区域内' : '\n价值区域外') + (chart.atLatest ? '' : '\n按K线成交额分配至典型价格，仅作估算') }));
+      volumeGroup.appendChild(svgNode('rect', { x: volumeRight - width, y: y(center) - barHeight / 2, width, height: barHeight, fill, opacity, 'data-volume-bar': '', 'data-volume-top-three': String(topThree), 'data-volume-highlight': String(topThreeHighlighted), 'data-tip': volumeLabel + zoomSuffix(chart.volumeZoom) + '\n价格 ' + money(bin.price_low) + ' – ' + money(bin.price_high) + '\n成交额 $' + compact(bin.volume_usd) + '\n占比 ' + (bin.volume_percent || 0).toFixed(2) + '%' + rankTip + (bin.in_value_area ? '\n69%价值区域内' : '\n价值区域外') + '\n按K线成交额分配至典型价格，仅作估算' }));
     });
     plot.appendChild(volumeGroup);
   }
   svg.appendChild(plot);
-  if (!embeddedChart && chartSignalPreferences.volume_profile !== false) svg.appendChild(svgNode('text', { x: (volumeLeft + volumeRight) / 2, y: top + 12, 'text-anchor': 'middle', fill: '#7dd3fc', 'font-size': 11, 'font-weight': 650, 'data-volume-title': '' }, (chart.atLatest ? '当前时段成交量' : '可视窗口 K 线估算') + zoomSuffix(chart.volumeZoom)));
+  if (!embeddedChart && chartSignalPreferences.volume_profile !== false) svg.appendChild(svgNode('text', { x: (volumeLeft + volumeRight) / 2, y: top + 12, 'text-anchor': 'middle', fill: '#7dd3fc', 'font-size': 11, 'font-weight': 650, 'data-volume-title': '' }, '可视窗口 K 线估算' + zoomSuffix(chart.volumeZoom)));
   if (!embeddedChart) svg.appendChild(svgNode('text', { x: (liquidationLeft + liquidationRight) / 2, y: top + 12, 'text-anchor': 'middle', fill: coinGlassMap ? '#7dd3fc' : '#83a0b2', 'font-size': 11, 'font-weight': 650, 'data-liquidation-title': '' }, liquidationName + zoomSuffix(chart.liquidationZoom)));
   if (!embeddedChart && coinGlassMap) {
     const above = bins.filter(bin => bin.price > high).length;

@@ -865,6 +865,14 @@ with sync_playwright() as playwright:
     idle()
     page.locator('button[data-interval="1m"]').click()
     idle()
+    profile_title_before_pan = page.locator("[data-volume-title]").inner_text()
+    assert profile_title_before_pan.startswith("可视窗口 K 线估算"), profile_title_before_pan
+    drag(12)
+    assert page.evaluate("() => chart.atLatest") is False
+    profile_title_after_pan = page.locator("[data-volume-title]").inner_text()
+    assert profile_title_after_pan == profile_title_before_pan, (profile_title_before_pan, profile_title_after_pan)
+    page.locator("#chart-latest").click()
+    idle()
     # The wheel is region dependent: the K-line strip changes how many candles are visible,
     # each profile column scales only its own bars, and the price axis keeps the previous
     # behaviour for shift + wheel or a wheel over a gutter.
@@ -882,7 +890,7 @@ with sync_playwright() as playwright:
     chart_titles = page.evaluate("() => Array.from(document.querySelectorAll('#market-chart text')).map(item => item.textContent)")
     # Panel titles carry the live multiplier through zoomSuffix, which renders "×1.25".
     zoom_text = lambda value: "×" + (str(int(round(value * 100) / 100)) if round(value * 100) % 100 == 0 else str(round(value * 100) / 100))
-    assert any(title == "当前时段成交量 " + zoom_text(volume_zoomed["volume"]) for title in chart_titles), (chart_titles, volume_zoomed)
+    assert any(title == "可视窗口 K 线估算 " + zoom_text(volume_zoomed["volume"]) for title in chart_titles), (chart_titles, volume_zoomed)
     assert any("清算" in title and title.endswith(" " + zoom_text(wall_zoomed["liquidation"])) for title in chart_titles), (chart_titles, wall_zoomed)
 
     candle_zoomed = wheel("candle", -1, 2)
