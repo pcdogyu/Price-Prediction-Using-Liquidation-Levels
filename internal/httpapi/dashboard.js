@@ -1687,7 +1687,7 @@ function draw(view, map, signal, volume) {
       const fill = topThreeHighlighted ? '#a855f7' : '#60a5fa';
       const opacity = topThreeHighlighted ? .96 : bin.in_value_area ? .88 : .28;
       const rankTip = topThreeHighlighted ? '\n成交额排名 #' + bin.volume_rank : '';
-      volumeGroup.appendChild(svgNode('rect', { x: volumeRight - width, y: y(center) - barHeight / 2, width, height: barHeight, fill, opacity, 'data-volume-bar': '', 'data-volume-top-three': String(topThree), 'data-volume-highlight': String(topThreeHighlighted), 'data-tip': volumeLabel + zoomSuffix(chart.volumeZoom) + '\n价格 ' + money(bin.price_low) + ' – ' + money(bin.price_high) + '\n成交额 $' + compact(bin.volume_usd) + '\n占比 ' + (bin.volume_percent || 0).toFixed(2) + '%' + rankTip + (bin.in_value_area ? '\n69%价值区域内' : '\n价值区域外') + (chart.atLatest ? '' : '\n按K线成交额分配至典型价格，仅作估算')) }));
+      volumeGroup.appendChild(svgNode('rect', { x: volumeRight - width, y: y(center) - barHeight / 2, width, height: barHeight, fill, opacity, 'data-volume-bar': '', 'data-volume-top-three': String(topThree), 'data-volume-highlight': String(topThreeHighlighted), 'data-tip': volumeLabel + zoomSuffix(chart.volumeZoom) + '\n价格 ' + money(bin.price_low) + ' – ' + money(bin.price_high) + '\n成交额 $' + compact(bin.volume_usd) + '\n占比 ' + (bin.volume_percent || 0).toFixed(2) + '%' + rankTip + (bin.in_value_area ? '\n69%价值区域内' : '\n价值区域外') + (chart.atLatest ? '' : '\n按K线成交额分配至典型价格，仅作估算') }));
     });
     plot.appendChild(volumeGroup);
   }
