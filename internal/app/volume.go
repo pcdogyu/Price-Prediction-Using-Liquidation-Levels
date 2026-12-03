@@ -16,7 +16,7 @@ import (
 var fetchAggregateTrades = exchange.BinanceAggregateTrades
 
 const volumeProfileBackfillRetryDelay = 30 * time.Second
-const volumeBackfillTaskTimeout = 30 * time.Second
+const volumeBackfillTaskTimeout = 5 * time.Minute
 const volumeBackfillTimeoutInitialDelay = time.Minute
 const volumeBackfillTimeoutMaxDelay = 15 * time.Minute
 
@@ -283,7 +283,7 @@ func (s *Service) scheduleVolumeBackfillRetry(ctx context.Context, symbol string
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.enqueueVolumeProfileBackfill(ctx, symbol, false, false); err != nil {
+		if err := s.enqueueVolumeProfileBackfillPriority(ctx, symbol, false, false, true); err != nil {
 			if errors.Is(err, errVolumeBackfillQueueFull) {
 				s.scheduleVolumeBackfillRetry(ctx, symbol, volumeProfileBackfillRetryDelay)
 				return
@@ -646,7 +646,28 @@ func (s *Service) marketCandleLoop(ctx context.Context) {
 	}
 }
 
-func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target time.Time) error {
+func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target time.Time) (resultErr error) {
+	startedAt := time.Now()
+	var requestPages, processedTrades int
+	var fetchDuration, writeDuration time.Duration
+	nextID := int64(0)
+	lastProgressLog := startedAt
+	logProgress := func(state string) {
+		if s.log == nil {
+			return
+		}
+		elapsed := time.Since(startedAt)
+		tradesPerSecond := 0.0
+		cursor := nextID - 1
+		if cursor < 0 {
+			cursor = 0
+		}
+		if elapsed > 0 {
+			tradesPerSecond = float64(processedTrades) / elapsed.Seconds()
+		}
+		s.log.Info("aggregate trade replay progress", "symbol", symbol, "state", state, "pages", requestPages, "trades", processedTrades, "cursor", cursor, "elapsed_ms", elapsed.Milliseconds(), "fetch_ms", fetchDuration.Milliseconds(), "write_ms", writeDuration.Milliseconds(), "trades_per_second", tradesPerSecond, "error", resultErr)
+	}
+	defer func() { logProgress("finished") }()
 	session, err := volumeprofile.SessionAt(target)
 	if err != nil {
 		return err
@@ -663,7 +684,7 @@ func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target t
 	}); err != nil {
 		return err
 	}
-	nextID := lastID + 1
+	nextID = lastID + 1
 	if lastID == 0 {
 		first, findErr := s.firstAggregateTrade(ctx, symbol, session.Start, target)
 		if findErr != nil {
@@ -677,7 +698,10 @@ func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target t
 		nextID = first
 	}
 	for ctx.Err() == nil {
+		fetchStarted := time.Now()
 		rows, requestErr := s.aggregateTradesRequest(ctx, symbol, nextID, time.Time{}, time.Time{})
+		fetchDuration += time.Since(fetchStarted)
+		requestPages++
 		if requestErr != nil {
 			return requestErr
 		}
@@ -706,12 +730,20 @@ func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target t
 			expectedID++
 		}
 		if len(page) > 0 {
+			writeStarted := time.Now()
 			if err = s.withBackfillWrite(ctx, true, func() error {
 				return s.store.ApplyAggregateTrades(ctx, symbol, session.Start, page, false)
 			}); err != nil {
+				writeDuration += time.Since(writeStarted)
 				return err
 			}
+			writeDuration += time.Since(writeStarted)
+			processedTrades += len(page)
 			nextID = page[len(page)-1].ID + 1
+		}
+		if time.Since(lastProgressLog) >= 30*time.Second {
+			logProgress("running")
+			lastProgressLog = time.Now()
 		}
 		if reachedTarget || len(rows) < 1000 {
 			break
@@ -781,9 +813,6 @@ func (s *Service) aggregateTradesRequest(ctx context.Context, symbol string, fro
 	for attempt := 0; attempt < 3; attempt++ {
 		rows, err := fetchAggregateTrades(ctx, symbol, fromID, start, end)
 		if err == nil {
-			if waitContext(ctx, 650*time.Millisecond) != nil {
-				return nil, ctx.Err()
-			}
 			return rows, nil
 		}
 		lastErr = err

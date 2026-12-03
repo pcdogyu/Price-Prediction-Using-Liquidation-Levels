@@ -19,6 +19,91 @@
     return [low - padding, high + padding];
   }
 
+  function buildWindowVolumeProfile(candles, symbol) {
+    const valid = [];
+    for (const candle of candles || []) {
+      const time = Date.parse(candle?.time);
+      if (!Number.isFinite(time) || !finite(candle?.low) || !finite(candle?.high) || !finite(candle?.close) || !finite(candle?.volume_usd)
+        || candle.low <= 0 || candle.high < candle.low || candle.close <= 0 || candle.volume_usd <= 0) continue;
+      valid.push({ candle, time, typicalPrice: (candle.high + candle.low + candle.close) / 3 });
+    }
+    if (!valid.length) return null;
+
+    let minPrice = Math.min(...valid.map(item => item.candle.low));
+    let maxPrice = Math.max(...valid.map(item => item.candle.high));
+    const rowCount = 24;
+    let width = (maxPrice - minPrice) / rowCount;
+    if (!(width > 0)) {
+      width = Math.max(minPrice * 1e-8, 1e-8);
+      minPrice -= width * rowCount / 2;
+      maxPrice = minPrice + width * rowCount;
+    }
+    const bins = Array.from({ length: rowCount }, (_, index) => ({
+      price_low: minPrice + index * width,
+      price_high: minPrice + (index + 1) * width,
+      volume_usd: 0,
+      volume_percent: 0,
+      in_value_area: false,
+      volume_rank: 0
+    }));
+    let totalVolumeUSD = 0;
+    for (const item of valid) {
+      const index = Math.max(0, Math.min(rowCount - 1, Math.floor((item.typicalPrice - minPrice) / width)));
+      bins[index].volume_usd += item.candle.volume_usd;
+      totalVolumeUSD += item.candle.volume_usd;
+    }
+    if (!(totalVolumeUSD > 0)) return null;
+    for (const bin of bins) bin.volume_percent = bin.volume_usd / totalVolumeUSD * 100;
+
+    const ranked = bins.map((bin, index) => ({ bin, index })).filter(item => item.bin.volume_usd > 0)
+      .sort((left, right) => right.bin.volume_usd - left.bin.volume_usd || left.bin.price_low - right.bin.price_low);
+    ranked.slice(0, 3).forEach((item, index) => { item.bin.volume_rank = index + 1; });
+
+    let poc = 0;
+    for (let index = 1; index < bins.length; index++) {
+      if (bins[index].volume_usd > bins[poc].volume_usd) poc = index;
+    }
+    let low = poc, high = poc, accumulated = bins[poc].volume_usd;
+    const targetVolume = totalVolumeUSD * .69;
+    while (accumulated < targetVolume && (low > 0 || high + 1 < bins.length)) {
+      const lower = low > 0 ? bins[low - 1].volume_usd : -1;
+      const upper = high + 1 < bins.length ? bins[high + 1].volume_usd : -1;
+      if (lower === upper && lower >= 0) {
+        low--;
+        accumulated += lower;
+        if (high + 1 < bins.length) {
+          high++;
+          accumulated += upper;
+        }
+      } else if (lower > upper) {
+        low--;
+        accumulated += lower;
+      } else {
+        high++;
+        accumulated += upper;
+      }
+    }
+    for (let index = low; index <= high; index++) bins[index].in_value_area = true;
+
+    const first = valid[0], last = valid[valid.length - 1];
+    return {
+      symbol: String(symbol || '').toUpperCase(),
+      source: 'binance_usdm_kline_estimate',
+      state: 'estimated',
+      session_start: new Date(first.time).toISOString(),
+      session_end: new Date(last.time).toISOString(),
+      rows: rowCount,
+      value_area_fraction: .69,
+      val: bins[low].price_low,
+      vah: bins[high].price_high,
+      total_volume_usd: totalVolumeUSD,
+      bins,
+      data_through: new Date(last.time).toISOString(),
+      backfill_progress: 1,
+      updated_at: new Date().toISOString()
+    };
+  }
+
   function normalizeMarketSymbol(value) {
     let raw = String(value || '').trim().toUpperCase();
     if (!raw) return '';
@@ -547,7 +632,7 @@
     }
   }
 
-  const exported = { candleRange, normalizeMarketSymbol, tradeTime, normalizeTradeMarkers, normalizeSignalMarkers, normalizeAlertHistoryMarkers, chartSignalPreferenceKey, filterChartMarkers, collapseTradeMarkers, keepFirstVisibleValueAreaLongOpen, nextIntervalRefreshAt, tradeMarkerLabel, tradeMarkerPlacements, mergeEvents, windowEvents, radius, placements, hitIndex, timeGridTicks, WindowLoader };
+  const exported = { candleRange, buildWindowVolumeProfile, normalizeMarketSymbol, tradeTime, normalizeTradeMarkers, normalizeSignalMarkers, normalizeAlertHistoryMarkers, chartSignalPreferenceKey, filterChartMarkers, collapseTradeMarkers, keepFirstVisibleValueAreaLongOpen, nextIntervalRefreshAt, tradeMarkerLabel, tradeMarkerPlacements, mergeEvents, windowEvents, radius, placements, hitIndex, timeGridTicks, WindowLoader };
   if (typeof module === 'object' && module.exports) module.exports = exported;
   else root.BubbleChart = exported;
 })(typeof window === 'object' ? window : globalThis);

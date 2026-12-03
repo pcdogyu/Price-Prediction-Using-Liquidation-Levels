@@ -64,6 +64,12 @@ func TestVolumeBackfillTimeoutDelayExponentialAndBounded(t *testing.T) {
 	}
 }
 
+func TestVolumeBackfillTaskTimeoutIsFiveMinutes(t *testing.T) {
+	if volumeBackfillTaskTimeout != 5*time.Minute {
+		t.Fatalf("volume backfill timeout=%s, want 5m", volumeBackfillTaskTimeout)
+	}
+}
+
 func TestScheduleVolumeBackfillRetryWaitsBeforeEnqueue(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "volume-backfill-delay.db"))
 	if err != nil {
@@ -94,6 +100,36 @@ func TestScheduleVolumeBackfillRetryWaitsBeforeEnqueue(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("retry was not enqueued after delay")
+	}
+}
+
+func TestScheduleVolumeBackfillRetryUsesPriorityQueue(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "volume-backfill-priority.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := &Service{
+		store:               st,
+		volumeContext:       ctx,
+		volumeBackfillQueue: make(chan string, 1),
+		volumePriorityQueue: make(chan string, 1),
+	}
+	svc.scheduleVolumeBackfillRetry(ctx, "SOLUSDT", 10*time.Millisecond)
+
+	select {
+	case symbol := <-svc.volumePriorityQueue:
+		if symbol != "SOLUSDT" {
+			t.Fatalf("priority retry symbol=%q, want SOLUSDT", symbol)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed-out volume replay was not queued for priority retry")
+	}
+	if len(svc.volumeBackfillQueue) != 0 {
+		t.Fatalf("priority retry also entered background queue: %d", len(svc.volumeBackfillQueue))
 	}
 }
 

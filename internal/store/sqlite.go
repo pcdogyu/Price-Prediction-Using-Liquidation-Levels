@@ -1242,6 +1242,13 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 		return err
 	}
 	defer levelStatement.Close()
+	type priceAggregate struct {
+		price       float64
+		volumeUSD   float64
+		tradeCount  int64
+		lastTradeMS int64
+	}
+	byPrice := make(map[string]priceAggregate)
 	for _, trade := range trades {
 		if trade.ID <= lastID || trade.Price <= 0 || trade.Quantity <= 0 || trade.Time.Before(sessionStart) {
 			continue
@@ -1251,12 +1258,22 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 			priceKey = strconv.FormatFloat(trade.Price, 'f', -1, 64)
 		}
 		tradeMS := trade.Time.UTC().UnixMilli()
-		if _, err = levelStatement.ExecContext(ctx, symbol, key, priceKey, trade.Price, trade.Price*trade.Quantity, 1, tradeMS); err != nil {
-			return err
+		aggregate := byPrice[priceKey]
+		aggregate.price = trade.Price
+		aggregate.volumeUSD += trade.Price * trade.Quantity
+		aggregate.tradeCount++
+		if tradeMS > aggregate.lastTradeMS {
+			aggregate.lastTradeMS = tradeMS
 		}
+		byPrice[priceKey] = aggregate
 		lastID = trade.ID
 		if tradeMS > lastTradeMS {
 			lastTradeMS = tradeMS
+		}
+	}
+	for priceKey, aggregate := range byPrice {
+		if _, err = levelStatement.ExecContext(ctx, symbol, key, priceKey, aggregate.price, aggregate.volumeUSD, aggregate.tradeCount, aggregate.lastTradeMS); err != nil {
+			return err
 		}
 	}
 	completed := oldComplete != 0 || complete

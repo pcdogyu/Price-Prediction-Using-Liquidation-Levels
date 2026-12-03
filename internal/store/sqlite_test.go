@@ -275,7 +275,7 @@ func TestVolumeProfileTradesAreAtomicAndDeduplicated(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	start := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
-	trades := []domain.AggregateTrade{{ID: 10, Symbol: "BTCUSDT", Time: start.Add(time.Second), Price: 100, PriceText: "100.0", Quantity: 2}, {ID: 11, Symbol: "BTCUSDT", Time: start.Add(2 * time.Second), Price: 101, PriceText: "101.0", Quantity: 3}}
+	trades := []domain.AggregateTrade{{ID: 10, Symbol: "BTCUSDT", Time: start.Add(time.Second), Price: 100, PriceText: "100.0", Quantity: 2}, {ID: 11, Symbol: "BTCUSDT", Time: start.Add(2 * time.Second), Price: 101, PriceText: "101.0", Quantity: 3}, {ID: 12, Symbol: "BTCUSDT", Time: start.Add(3 * time.Second), Price: 100, PriceText: "100.0", Quantity: .5}}
 	if err = s.ApplyAggregateTrades(ctx, "BTCUSDT", start, trades, true); err != nil {
 		t.Fatal(err)
 	}
@@ -283,14 +283,14 @@ func TestVolumeProfileTradesAreAtomicAndDeduplicated(t *testing.T) {
 		t.Fatal(err)
 	}
 	levels, lastID, through, complete, err := s.VolumeProfileLevels(ctx, "BTCUSDT", start)
-	if err != nil || len(levels) != 2 || lastID != 11 || !through.Equal(start.Add(2*time.Second)) || !complete {
+	if err != nil || len(levels) != 2 || lastID != 12 || !through.Equal(start.Add(3*time.Second)) || !complete {
 		t.Fatalf("levels=%#v last=%d through=%v complete=%v err=%v", levels, lastID, through, complete, err)
 	}
-	if levels[0].VolumeUSD != 200 || levels[1].VolumeUSD != 303 {
+	if levels[0].VolumeUSD != 250 || levels[1].VolumeUSD != 303 {
 		t.Fatalf("levels=%#v", levels)
 	}
 	lastID, through, complete, err = s.VolumeProfileCursor(ctx, "BTCUSDT", start)
-	if err != nil || lastID != 11 || !through.Equal(start.Add(2*time.Second)) || !complete {
+	if err != nil || lastID != 12 || !through.Equal(start.Add(3*time.Second)) || !complete {
 		t.Fatalf("cursor last=%d through=%v complete=%v err=%v", lastID, through, complete, err)
 	}
 }

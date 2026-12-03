@@ -1491,15 +1491,19 @@ function draw(view, map, signal, volume) {
   const svg = $('market-chart');
   svg.replaceChildren();
   const candles = visibleCandles();
+  const renderedVolume = chart.atLatest ? volume : window.BubbleChart.buildWindowVolumeProfile(candles, symbol);
+  const volumeLabel = chart.atLatest ? 'Binance 当前时段成交量' : '可视窗口 K 线估算成交量';
   const layout = embeddedChart ? { ...dims, candleRight: embeddedChartCandleRight, profileRight: embeddedChartCandleRight, axisPriceRight: 1718 } : dims;
   const bins = embeddedChart ? [] : (map?.bins || []);
   $('chart-title').textContent = (intervalName[chart.interval] || chart.interval) + ' K线 · 成交量分布 · 清算墙';
-  const sessionRange = volume?.session_start ? ' (' + when(volume.session_start) + ' → ' + when(volume.session_end) + ')' : '';
-  const profileState = volume?.state === 'ok' ? '当前时段成交量' + sessionRange : volume?.state === 'backfilling' ? '成交量回填 ' + ((volume.backfill_progress || 0) * 100).toFixed(0) + '%' + sessionRange : volume?.state === 'stale' ? '成交量已过期' + sessionRange : '成交量不可用';
+  const sessionRange = renderedVolume?.session_start ? ' (' + when(renderedVolume.session_start) + ' → ' + when(renderedVolume.session_end) + ')' : '';
+  const profileState = !chart.atLatest
+    ? (renderedVolume ? '可视窗口 K 线估算' + sessionRange : '历史窗口成交额不可用')
+    : volume?.state === 'ok' ? '当前时段成交量' + sessionRange : volume?.state === 'backfilling' ? '成交量回填 ' + ((volume.backfill_progress || 0) * 100).toFixed(0) + '%' + sessionRange : volume?.state === 'stale' ? '成交量已过期' + sessionRange : '成交量不可用';
   const leverageText = (map?.leverages || []).map(value => value + '×').join('/');
   const coinGlassMap = map?.data_source === 'coinglass_binance_liqmap';
   const liquidationName = coinGlassMap ? 'CoinGlass Binance 清算墙' : 'CoinGlass 清算墙不可用';
-  const range = currentRange(candles, volume);
+  const range = currentRange(candles, renderedVolume);
   const candleCountText = candles.length < chart.visibleCount ? 'K线 ' + candles.length + '/' + chart.visibleCount + '根' : 'K线 ' + chart.visibleCount + '根';
   const marketSourceText = view?.remote_syncing ? '本地K线 · Binance后台同步中' : view?.remote_sync_error ? '本地K线 · Binance同步失败，等待重试' : String(view?.source || '').includes('local') ? '本地K线' : '';
   if (!embeddedChart) renderLiquidationTop3(map, range);
@@ -1669,7 +1673,7 @@ function draw(view, map, signal, volume) {
     overlay.appendChild(wall);
     plot.appendChild(overlay);
   }
-  const volumeBins = embeddedChart || chartSignalPreferences.volume_profile === false ? [] : (volume?.bins || []);
+  const volumeBins = embeddedChart || chartSignalPreferences.volume_profile === false ? [] : (renderedVolume?.bins || []);
   if (!embeddedChart && chartSignalPreferences.volume_profile !== false && volumeBins.length) {
     const maximum = Math.max(...volumeBins.map(item => item.volume_usd), 1);
     const volumeGroup = svgNode('g', { 'clip-path': 'url(#volume-clip)' });
@@ -1683,12 +1687,12 @@ function draw(view, map, signal, volume) {
       const fill = topThreeHighlighted ? '#a855f7' : '#60a5fa';
       const opacity = topThreeHighlighted ? .96 : bin.in_value_area ? .88 : .28;
       const rankTip = topThreeHighlighted ? '\n成交额排名 #' + bin.volume_rank : '';
-      volumeGroup.appendChild(svgNode('rect', { x: volumeRight - width, y: y(center) - barHeight / 2, width, height: barHeight, fill, opacity, 'data-volume-bar': '', 'data-volume-top-three': String(topThree), 'data-volume-highlight': String(topThreeHighlighted), 'data-tip': 'Binance 当前时段成交量' + zoomSuffix(chart.volumeZoom) + '\n价格 ' + money(bin.price_low) + ' – ' + money(bin.price_high) + '\n成交额 $' + compact(bin.volume_usd) + '\n占比 ' + (bin.volume_percent || 0).toFixed(2) + '%' + rankTip + (bin.in_value_area ? '\n69%价值区域内' : '\n价值区域外') }));
+      volumeGroup.appendChild(svgNode('rect', { x: volumeRight - width, y: y(center) - barHeight / 2, width, height: barHeight, fill, opacity, 'data-volume-bar': '', 'data-volume-top-three': String(topThree), 'data-volume-highlight': String(topThreeHighlighted), 'data-tip': volumeLabel + zoomSuffix(chart.volumeZoom) + '\n价格 ' + money(bin.price_low) + ' – ' + money(bin.price_high) + '\n成交额 $' + compact(bin.volume_usd) + '\n占比 ' + (bin.volume_percent || 0).toFixed(2) + '%' + rankTip + (bin.in_value_area ? '\n69%价值区域内' : '\n价值区域外') + (chart.atLatest ? '' : '\n按K线成交额分配至典型价格，仅作估算')) }));
     });
     plot.appendChild(volumeGroup);
   }
   svg.appendChild(plot);
-  if (!embeddedChart && chartSignalPreferences.volume_profile !== false) svg.appendChild(svgNode('text', { x: (volumeLeft + volumeRight) / 2, y: top + 12, 'text-anchor': 'middle', fill: '#7dd3fc', 'font-size': 11, 'font-weight': 650, 'data-volume-title': '' }, '当前时段成交量' + zoomSuffix(chart.volumeZoom)));
+  if (!embeddedChart && chartSignalPreferences.volume_profile !== false) svg.appendChild(svgNode('text', { x: (volumeLeft + volumeRight) / 2, y: top + 12, 'text-anchor': 'middle', fill: '#7dd3fc', 'font-size': 11, 'font-weight': 650, 'data-volume-title': '' }, (chart.atLatest ? '当前时段成交量' : '可视窗口 K 线估算') + zoomSuffix(chart.volumeZoom)));
   if (!embeddedChart) svg.appendChild(svgNode('text', { x: (liquidationLeft + liquidationRight) / 2, y: top + 12, 'text-anchor': 'middle', fill: coinGlassMap ? '#7dd3fc' : '#83a0b2', 'font-size': 11, 'font-weight': 650, 'data-liquidation-title': '' }, liquidationName + zoomSuffix(chart.liquidationZoom)));
   if (!embeddedChart && coinGlassMap) {
     const above = bins.filter(bin => bin.price > high).length;
@@ -1705,15 +1709,15 @@ function draw(view, map, signal, volume) {
     svg.appendChild(svgNode('rect', { x: profileRight - rightPriceLabelWidth, y: yy - 12, width: rightPriceLabelWidth, height: 22, fill: '#071019', stroke: color, rx: 5 }));
     svg.appendChild(svgNode('text', { x: profileRight - 6, y: yy + 4, 'text-anchor': 'end', fill: color, 'font-size': 11 }, name + ' ' + money(price)));
   });
-  [['VAL', volume?.val, '#22c55e'], ['VAH', volume?.vah, '#ef4444']].forEach(([name, price, color]) => {
+  [['VAL', renderedVolume?.val, '#22c55e'], ['VAH', renderedVolume?.vah, '#ef4444']].forEach(([name, price, color]) => {
     if (embeddedChart) return;
     if (chartSignalPreferences[name === 'VAL' ? 'val_line' : 'vah_line'] === false) return;
     if (!finite(price) || price < low || price > high) return;
-    const provisional = ['backfilling', 'stale', 'unavailable'].includes(volume?.state);
+    const provisional = ['backfilling', 'stale', 'unavailable', 'estimated'].includes(renderedVolume?.state);
     const yy = y(price);
     svg.appendChild(svgNode('line', { x1: left, y1: yy, x2: profileRight, y2: yy, stroke: color, 'stroke-width': 1.7, 'stroke-dasharray': provisional ? '5 4' : '', opacity: .95, 'data-value-area-line': name, 'data-provisional': provisional }));
     svg.appendChild(svgNode('rect', { x: profileRight - rightPriceLabelWidth, y: yy - 12, width: rightPriceLabelWidth, height: 22, fill: '#071019', stroke: color, rx: 5 }));
-    svg.appendChild(svgNode('text', { x: profileRight - 6, y: yy + 4, 'text-anchor': 'end', fill: color, 'font-size': 11, 'data-value-area-label': name, 'data-provisional': provisional, 'data-tip': provisional ? '成交量分布尚未完成或已过期；此 VAL/VAH 为临时参考，数据更新后会修正' : name }, name + (provisional ? '≈ ' : ' ') + money(price)));
+    svg.appendChild(svgNode('text', { x: profileRight - 6, y: yy + 4, 'text-anchor': 'end', fill: color, 'font-size': 11, 'data-value-area-label': name, 'data-provisional': provisional, 'data-tip': renderedVolume?.state === 'estimated' ? '根据可视窗口 K 线成交额和典型价格估算，非逐笔成交数据' : provisional ? '成交量分布尚未完成或已过期；此 VAL/VAH 为临时参考，数据更新后会修正' : name }, name + (provisional ? '≈ ' : ' ') + money(price)));
   });
   if (!embeddedChart) {
     drawLiquidationBiasArrow(svg, map, currentPrice, y, low, high, layout);
