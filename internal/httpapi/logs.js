@@ -42,6 +42,28 @@
     return cell;
   }
 
+  function appendFieldLines(lines, path, value) {
+    if (Array.isArray(value)) {
+      if (!value.length) {
+        if (path) lines.push(path + '=');
+        return;
+      }
+      value.forEach((item, index) => appendFieldLines(lines, path ? path + '[' + index + ']' : '[' + index + ']', item));
+      return;
+    }
+    if (value && typeof value === 'object') {
+      const keys = Object.keys(value).sort();
+      if (!keys.length) {
+        if (path) lines.push(path + '=');
+        return;
+      }
+      keys.forEach((key) => appendFieldLines(lines, path ? path + '.' + key : key, value[key]));
+      return;
+    }
+    const text = value == null ? 'null' : String(value).replace(/\r\n?|\n/g, '\\n');
+    lines.push((path || 'value') + '=' + text);
+  }
+
   function formatFields(value) {
     if (value == null || value === '') return '-';
     let parsed = value;
@@ -49,7 +71,9 @@
       try { parsed = JSON.parse(value); } catch (_) { return value; }
     }
     if (parsed && typeof parsed === 'object' && !Object.keys(parsed).length) return '-';
-    try { return JSON.stringify(parsed, null, 2); } catch (_) { return String(parsed); }
+    const lines = [];
+    appendFieldLines(lines, '', parsed);
+    return lines.join('\n') || '-';
   }
 
   function appendEntry(entry) {
