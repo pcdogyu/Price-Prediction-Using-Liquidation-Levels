@@ -348,7 +348,7 @@ func (s *Service) pollLoop(ctx context.Context) {
 	s.poll(ctx)
 	interval := s.cfg.MarketPollInterval
 	if interval <= 0 {
-		interval = 5 * time.Minute
+		interval = time.Minute
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
