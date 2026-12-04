@@ -161,6 +161,35 @@ func TestCurrentAlertChartTaskUsesLatestKlines(t *testing.T) {
 	}
 }
 
+func TestAlertChartTaskUsesLatestKlinesAndKeepsAlertTime(t *testing.T) {
+	originalFetch := fetchAlertKlines
+	t.Cleanup(func() { fetchAlertKlines = originalFetch })
+	var gotLimit int
+	var gotUntil time.Time
+	fetchAlertKlines = func(_ context.Context, _ string, _ string, limit int, until time.Time) ([]domain.MarketCandle, bool, error) {
+		gotLimit = limit
+		gotUntil = until
+		base := time.Now().UTC().Truncate(time.Minute)
+		return []domain.MarketCandle{{Time: base, Open: 100, High: 101, Low: 99, Close: 100.5, VolumeUSD: 10}}, false, nil
+	}
+	rtm := &alertRuntime{service: &Service{klineCache: make(map[string]klineCacheEntry), log: slog.Default()}}
+	alertAt := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+	task := rtm.alertChartTask("BTCUSDT", "long", alertAt, 100)
+	wantAlertTime := alertAt.In(alertChartLocation).Format("2006-01-02 15:04:05 UTC+8")
+	if !strings.Contains(task.PhotoCaption, "报警时间 "+wantAlertTime) {
+		t.Fatalf("alert chart caption = %q, want the original alert time %q", task.PhotoCaption, wantAlertTime)
+	}
+	if _, err := task.Photo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !gotUntil.IsZero() {
+		t.Fatalf("alert chart must request the newest window, until=%v", gotUntil)
+	}
+	if gotLimit != alertChartCandleLimit {
+		t.Fatalf("alert chart candle limit = %d, want %d", gotLimit, alertChartCandleLimit)
+	}
+}
+
 func TestAlertChartHistoryKeepsAllRowsInWindow(t *testing.T) {
 	svc, _, st := alertTestService(t, "chart-history.db")
 	ctx := context.Background()

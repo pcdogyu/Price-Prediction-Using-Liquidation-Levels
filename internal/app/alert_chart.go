@@ -22,16 +22,12 @@ const alertChartCandleLimit = 720
 
 var alertChartLocation = time.FixedZone("UTC+8", 8*60*60)
 
-// alertChartTask builds the 1m time slice around the alert event, then renders it
-// when the queued photo reaches the Telegram worker. Keeping the provider call in
-// the task preserves text-then-photo ordering without delaying liquidation
-// ingestion on an upstream K-line request.
+// alertChartTask renders the newest 1m window when the queued photo reaches the
+// Telegram worker, while keeping the marker at the original alert time. Keeping
+// the provider call in the task preserves text-then-photo ordering without
+// delaying liquidation ingestion on an upstream K-line request.
 func (rtm *alertRuntime) alertChartTask(symbol, side string, at time.Time, referencePrice float64) notify.Task {
-	until := at.UTC().Add(time.Minute)
-	if at.IsZero() {
-		until = time.Time{}
-	}
-	return rtm.alertChartTaskWindow(symbol, side, at, referencePrice, until, "报警时间")
+	return rtm.alertChartTaskWindow(symbol, side, at, referencePrice, time.Time{}, "报警时间")
 }
 
 // currentAlertChartTask is used only by the manual "触发报价" action. The
