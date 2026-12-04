@@ -62,7 +62,13 @@ func nextVolumeArchiveNight(now time.Time) time.Time {
 	return next
 }
 
-func (s *Service) importVolumeArchives(ctx context.Context) {
+func (s *Service) importVolumeArchives(ctx context.Context) error {
+	return s.withTaskRun(ctx, "volume-archive", func() error {
+		return s.importVolumeArchivesCycle(ctx)
+	})
+}
+
+func (s *Service) importVolumeArchivesCycle(ctx context.Context) error {
 	started := time.Now()
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	start, before := today.AddDate(0, 0, -30), today
@@ -75,7 +81,7 @@ func (s *Service) importVolumeArchives(ctx context.Context) {
 	for _, symbol := range symbols {
 		for day := start; day.Before(before); day = day.AddDate(0, 0, 1) {
 			if ctx.Err() != nil {
-				return
+				return ctx.Err()
 			}
 			imported, err := s.store.ArchiveImported(ctx, symbol, day)
 			if err != nil {
@@ -118,8 +124,10 @@ func (s *Service) importVolumeArchives(ctx context.Context) {
 			s.log.Info("volume archive import pass complete", "symbols", len(symbols), "attempted", attempted, "failed", failed, "ready", true, "elapsed", time.Since(started))
 		} else {
 			s.log.Warn("volume archive import pass complete", "symbols", len(symbols), "attempted", attempted, "failed", failed, "ready", false, "elapsed", time.Since(started))
+			return fmt.Errorf("volume archive import is incomplete (%d failed, %d days attempted)", failed, attempted)
 		}
 	}
+	return ctx.Err()
 }
 
 func (s *Service) importVolumeArchiveDay(ctx context.Context, symbol string, day time.Time) error {

@@ -117,6 +117,7 @@ func New(cfg config.Config, svc *app.Service, log *slog.Logger, logs *observabil
 	mux.HandleFunc("/api/v1/coinglass/latest", getOnly(s.coinGlassLatest))
 	mux.HandleFunc("/api/v1/coinglass/schedule", getOnly(s.coinGlassSchedule))
 	mux.HandleFunc("/api/v1/service-status", getOnly(s.serviceStatus))
+	mux.HandleFunc("/api/v1/service-status/tasks/", postOnly(s.serviceTaskTrigger))
 	mux.HandleFunc("/api/v1/signals/latest", getOnly(s.signal))
 	mux.HandleFunc("/api/v1/symbols", getOnly(s.dashboardSymbols))
 	mux.HandleFunc("/api/v1/map", getOnly(s.liquidationMap))

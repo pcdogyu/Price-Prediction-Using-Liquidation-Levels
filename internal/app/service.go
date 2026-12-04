@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -59,6 +60,8 @@ type Service struct {
 	marketMu               sync.Mutex
 	marketHistoryMu        sync.Mutex
 	marketFetchMu          sync.Mutex
+	taskRunMu              sync.Mutex
+	taskRunLocks           map[string]chan struct{}
 	symbolCatalogMu        sync.Mutex
 	candidateMu            sync.RWMutex
 	backfillGate           chan struct{}
@@ -354,42 +357,49 @@ func (s *Service) pollLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.poll(ctx)
+			_ = s.poll(ctx)
 		}
 	}
 }
-func (s *Service) poll(ctx context.Context) {
-	started := time.Now()
-	totalSuccess, totalFailed := 0, 0
-	for _, c := range s.clients {
-		results := s.runMarketTasks(ctx, s.bootstrapSymbols(), func(ctx context.Context, sym string) error {
-			cc, cancel := context.WithTimeout(ctx, 20*time.Second)
-			defer cancel()
-			row, e := c.Current(cc, sym)
-			name := c.Name() + "_market"
-			if e != nil {
-				s.health.Fail(name, e)
-				s.log.Warn("market poll failed", "exchange", c.Name(), "symbol", sym, "error", e)
-				return e
-			}
-			if e = s.store.UpsertCandles(ctx, []domain.Candle{row}); e != nil {
-				s.log.Error("store candle failed", "error", e)
-				return e
-			}
-			s.health.Touch(name, 1)
-			return nil
-		})
-		for _, result := range results {
-			if result.err != nil {
-				totalFailed++
-			} else {
-				totalSuccess++
+func (s *Service) poll(ctx context.Context) error {
+	return s.withTaskRun(ctx, "market-poll", func() error {
+		started := time.Now()
+		totalSuccess, totalFailed := 0, 0
+		for _, c := range s.clients {
+			results := s.runMarketTasks(ctx, s.bootstrapSymbols(), func(ctx context.Context, sym string) error {
+				cc, cancel := context.WithTimeout(ctx, 20*time.Second)
+				defer cancel()
+				row, e := c.Current(cc, sym)
+				name := c.Name() + "_market"
+				if e != nil {
+					s.health.Fail(name, e)
+					s.log.Warn("market poll failed", "exchange", c.Name(), "symbol", sym, "error", e)
+					return e
+				}
+				if e = s.store.UpsertCandles(ctx, []domain.Candle{row}); e != nil {
+					s.log.Error("store candle failed", "error", e)
+					return e
+				}
+				s.health.Touch(name, 1)
+				return nil
+			})
+			for _, result := range results {
+				if result.err != nil {
+					totalFailed++
+				} else {
+					totalSuccess++
+				}
 			}
 		}
-	}
-	if ctx.Err() == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		s.log.Info("market poll cycle complete", "symbols", totalSuccess+totalFailed, "success", totalSuccess, "failed", totalFailed, "elapsed", time.Since(started))
-	}
+		if totalFailed > 0 {
+			return fmt.Errorf("market poll failed for %d of %d symbols", totalFailed, totalSuccess+totalFailed)
+		}
+		return nil
+	})
 }
 
 func (s *Service) bootstrap(ctx context.Context) {
@@ -576,10 +586,16 @@ func (s *Service) enqueueNightlyVolumeBackfills() {
 
 // runDailyMaintenance is the whole daily cleanup: row retention, the capture
 // files the browser leaves behind, and the space reclamation retention frees.
-func (s *Service) runDailyMaintenance(ctx context.Context) {
+func (s *Service) runDailyMaintenance(ctx context.Context) error {
+	return s.withTaskRun(ctx, "daily-maintenance", func() error {
+		return s.runDailyMaintenanceCycle(ctx)
+	})
+}
+
+func (s *Service) runDailyMaintenanceCycle(ctx context.Context) error {
 	release, ok := s.beginBackfill(ctx)
 	if !ok {
-		return
+		return ctx.Err()
 	}
 	defer release()
 	started := time.Now().UTC()
@@ -643,11 +659,15 @@ func (s *Service) runDailyMaintenance(ctx context.Context) {
 	} else if compact.Compacted {
 		s.log.Info("database space reclaimed", "free_bytes", compact.FreeBytes, "bytes_before", compact.BytesBefore, "bytes_after", compact.BytesAfter, "elapsed", compact.Elapsed)
 	}
-	if ctx.Err() == nil && !failed {
-		s.log.Info("daily database maintenance complete", "elapsed", time.Since(started))
-	} else if ctx.Err() == nil {
-		s.log.Warn("daily database maintenance completed with errors", "elapsed", time.Since(started))
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	if !failed {
+		s.log.Info("daily database maintenance complete", "elapsed", time.Since(started))
+		return nil
+	}
+	s.log.Warn("daily database maintenance completed with errors", "elapsed", time.Since(started))
+	return errors.New("daily database maintenance completed with errors")
 }
 
 var maintenanceLocation = time.FixedZone("Asia/Shanghai", 8*60*60)

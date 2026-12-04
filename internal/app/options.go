@@ -44,10 +44,28 @@ func (s *Service) recordOptionGamma(ctx context.Context, symbol string, point do
 }
 
 func (s *Service) deribitGammaLoop(ctx context.Context) {
-	client := exchange.NewDeribitClient()
 	interval := time.Duration(domain.OptionGammaRefreshSeconds) * time.Second
 	scheduledAt := time.Now().UTC().Truncate(interval)
 	for {
+		_ = s.collectDeribitGamma(ctx, scheduledAt)
+		next := scheduledAt.Add(interval)
+		if !next.After(time.Now().UTC()) {
+			next = time.Now().UTC().Truncate(interval).Add(interval)
+		}
+		timer := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			scheduledAt = next
+		}
+	}
+}
+
+func (s *Service) collectDeribitGamma(ctx context.Context, scheduledAt time.Time) error {
+	return s.withTaskRun(ctx, "deribit-gamma", func() error {
+		client := exchange.NewDeribitClient()
 		started := time.Now()
 		success, failed := 0, 0
 		for _, currency := range []string{"BTC", "ETH"} {
@@ -66,27 +84,16 @@ func (s *Service) deribitGammaLoop(ctx context.Context) {
 				success++
 			}
 			if ctx.Err() != nil {
-				return
+				return ctx.Err()
 			}
 		}
 		if failed > 0 {
 			s.log.Warn("Deribit Gamma collection cycle complete", "symbols", success+failed, "success", success, "failed", failed, "elapsed", time.Since(started))
-		} else {
-			s.log.Info("Deribit Gamma collection cycle complete", "symbols", success+failed, "success", success, "failed", failed, "elapsed", time.Since(started))
+			return fmt.Errorf("Deribit Gamma collection failed for %d of %d symbols", failed, success+failed)
 		}
-		next := scheduledAt.Add(interval)
-		if !next.After(time.Now().UTC()) {
-			next = time.Now().UTC().Truncate(interval).Add(interval)
-		}
-		timer := time.NewTimer(time.Until(next))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-			scheduledAt = next
-		}
-	}
+		s.log.Info("Deribit Gamma collection cycle complete", "symbols", success+failed, "success", success, "failed", failed, "elapsed", time.Since(started))
+		return nil
+	})
 }
 
 func (s *Service) Options(ctx context.Context, hours int) (domain.OptionsView, error) {

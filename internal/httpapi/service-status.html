@@ -23,12 +23,12 @@
   <section class="service-panel">
     <div class="service-panel-head"><div><h2>后台定时任务</h2><p>状态取自每项任务最近一次完成日志；“暂无记录”表示尚未看到可确认的完成结果。</p></div></div>
     <div class="service-table-wrap"><table class="service-table">
-      <thead><tr><th scope="col">任务</th><th scope="col">计划</th><th scope="col">最近执行</th><th scope="col">结果</th><th scope="col">执行摘要</th></tr></thead>
-      <tbody id="service-tasks"><tr><td colspan="5">正在读取…</td></tr></tbody>
+      <thead><tr><th scope="col">任务</th><th scope="col">计划</th><th scope="col">最近执行</th><th scope="col">结果</th><th scope="col">执行摘要</th><th id="service-actions-head" scope="col">操作</th></tr></thead>
+      <tbody id="service-tasks"><tr><td colspan="6">正在读取…</td></tr></tbody>
     </table></div>
   </section>
   <section class="service-panel">
-    <div class="service-panel-head"><div><h2>最新日志</h2><p>最近 20 条应用日志，时间按北京时间显示。</p></div><a href="{{BASE}}logs">打开完整日志</a></div>
+    <div class="service-panel-head"><div><h2>任务与服务日志</h2><p>显示最近 20 条日志，时间按北京时间显示。</p></div><a href="{{BASE}}logs">打开完整日志</a></div>
     <div class="service-table-wrap"><table class="service-table service-logs-table">
       <thead><tr><th scope="col">时间</th><th scope="col">级别</th><th scope="col">消息</th><th scope="col">字段</th></tr></thead>
       <tbody id="service-logs"><tr><td colspan="4">正在读取…</td></tr></tbody>

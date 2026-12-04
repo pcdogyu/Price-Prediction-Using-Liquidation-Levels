@@ -25,10 +25,13 @@
     return td;
   }
 
-  function renderTasks(items) {
+  function renderTasks(items, canTrigger) {
     tasks.replaceChildren();
+    document.getElementById('service-actions-head').hidden = !canTrigger;
     if (!items.length) {
-      cell(tasks.insertRow(), '暂无定时任务配置');
+      const row = tasks.insertRow();
+      const empty = cell(row, '暂无定时任务配置');
+      empty.colSpan = canTrigger ? 6 : 5;
       return;
     }
     items.forEach(task => {
@@ -60,11 +63,24 @@
         summary.textContent = '暂无匹配的执行日志';
       }
       row.appendChild(summary);
+      const action = document.createElement('td');
+      action.hidden = !canTrigger;
+      if (canTrigger) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'service-run-button';
+        button.textContent = '手动触发';
+        button.setAttribute('aria-label', '手动触发：' + task.name);
+        button.addEventListener('click', () => triggerTask(task, button));
+        action.appendChild(button);
+      }
+      row.appendChild(action);
     });
   }
 
   function renderLogs(items) {
     logs.replaceChildren();
+    items = items.slice(0, 20);
     if (!items.length) {
       const row = logs.insertRow();
       cell(row, '暂无应用日志');
@@ -86,6 +102,38 @@
     });
   }
 
+  async function triggerTask(task, button) {
+    if (button.disabled) return;
+    const originalLabel = '手动触发';
+    button.disabled = true;
+    button.classList.add('is-saving');
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = '执行中…';
+    errorBox.hidden = true;
+    try {
+      const response = await fetch(base + 'api/v1/service-status/tasks/' + encodeURIComponent(task.id), {
+        method: 'POST', cache: 'no-store', credentials: 'same-origin'
+      });
+      if (response.status === 401) { window.location.assign(base); return; }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || ('HTTP ' + response.status));
+      button.textContent = '执行完成';
+      await load();
+    } catch (err) {
+      errorBox.textContent = '任务执行失败：' + (err && err.message ? err.message : String(err));
+      errorBox.hidden = false;
+    } finally {
+      button.disabled = false;
+      button.classList.remove('is-saving');
+      button.removeAttribute('aria-busy');
+      if (button.isConnected) {
+        window.setTimeout(() => {
+          if (!button.disabled) button.textContent = originalLabel;
+        }, 2400);
+      }
+    }
+  }
+
   async function load() {
     if (refresh.disabled) return;
     refresh.disabled = true;
@@ -101,7 +149,7 @@
       document.getElementById('service-ready').textContent = data.ready ? '就绪' : '未就绪';
       document.getElementById('service-sources').textContent = (data.connected_sources || 0) + ' / ' + (data.total_sources || 0);
       document.getElementById('service-updated').textContent = '状态读取于 ' + formatTime(data.generated_at);
-      renderTasks(Array.isArray(data.tasks) ? data.tasks : []);
+      renderTasks(Array.isArray(data.tasks) ? data.tasks : [], data.can_trigger_tasks === true);
       renderLogs(Array.isArray(data.latest_logs) ? data.latest_logs : []);
     } catch (err) {
       errorBox.textContent = '服务状态读取失败：' + (err && err.message ? err.message : String(err));

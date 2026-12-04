@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"time"
@@ -73,6 +74,17 @@ func (s *Service) marketInfoLoop(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		_ = s.runMarketInfoCycle(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) runMarketInfoCycle(ctx context.Context) error {
+	return s.withTaskRun(ctx, "market-info", func() error {
 		started := time.Now()
 		results := s.runMarketTasks(ctx, s.bootstrapSymbols(), func(ctx context.Context, sym string) error {
 			cc, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -99,9 +111,8 @@ func (s *Service) marketInfoLoop(ctx context.Context) {
 				err := errors.New("mark price unavailable")
 				s.health.Fail("binance_market_info_"+sym, err)
 				return err
-			} else {
-				s.health.Touch("binance_market_info_"+sym, 1)
 			}
+			s.health.Touch("binance_market_info_"+sym, 1)
 			return nil
 		})
 		success, failed := 0, 0
@@ -112,16 +123,17 @@ func (s *Service) marketInfoLoop(ctx context.Context) {
 				success++
 			}
 		}
-		if ctx.Err() == nil {
-			s.log.Info("market info cycle complete", "symbols", len(results), "success", success, "failed", failed, "elapsed", time.Since(started))
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
+		s.log.Info("market info cycle complete", "symbols", len(results), "success", success, "failed", failed, "elapsed", time.Since(started))
+		if failed > 0 {
+			return fmt.Errorf("market info collection failed for %d of %d symbols", failed, len(results))
 		}
-	}
+		return nil
+	})
 }
+
 func (s *Service) gammaLoop(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()

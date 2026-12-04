@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/observability"
@@ -32,7 +35,7 @@ func (s *Server) serviceStatus(w http.ResponseWriter, r *http.Request) {
 		"market-poll":       "market poll cycle complete",
 		"market-info":       "market info cycle complete",
 		"deribit-gamma":     "Deribit Gamma collection cycle complete",
-		"coinglass-capture": "scheduled CoinGlass capture",
+		"coinglass-capture": "CoinGlass capture",
 		"volume-archive":    "volume archive import pass complete",
 		"daily-maintenance": "daily database maintenance",
 	})
@@ -90,7 +93,55 @@ func (s *Server) serviceStatus(w http.ResponseWriter, r *http.Request) {
 		"total_sources":     len(sources),
 		"tasks":             tasks,
 		"latest_logs":       latest,
+		"can_trigger_tasks": s.canTriggerServiceTasks(r),
 	})
+}
+
+func (s *Server) serviceTaskTrigger(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUnifiedUser(w, r) {
+		return
+	}
+	if !s.canTriggerServiceTasks(r) {
+		problem(w, http.StatusForbidden, errors.New("administrator role required"))
+		return
+	}
+	taskID := strings.TrimPrefix(r.URL.Path, "/api/v1/service-status/tasks/")
+	if taskID == "" || strings.Contains(taskID, "/") {
+		problem(w, http.StatusNotFound, errors.New("service task not found"))
+		return
+	}
+	if taskID == "coinglass-capture" {
+		s.coinGlassCapture(w, r)
+		return
+	}
+	supported := map[string]struct{}{
+		"market-poll": {}, "market-info": {}, "deribit-gamma": {},
+		"volume-archive": {}, "daily-maintenance": {},
+	}
+	if _, ok := supported[taskID]; !ok {
+		problem(w, http.StatusNotFound, errors.New("service task not found"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	defer cancel()
+	if err := s.svc.TriggerTask(ctx, taskID); err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		problem(w, status, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"task_id": taskID, "status": "completed"})
+}
+
+func (s *Server) canTriggerServiceTasks(r *http.Request) bool {
+	if !s.auth.Enabled() {
+		return true
+	}
+	cookie, err := r.Cookie(sessionCookie)
+	return err == nil && s.auth.IsAdmin(cookie.Value)
 }
 
 func newServiceTask(id, name, schedule string, entries map[string]observability.Entry) serviceTaskStatus {
