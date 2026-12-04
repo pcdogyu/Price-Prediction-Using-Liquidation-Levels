@@ -99,10 +99,10 @@ with sync_playwright() as playwright:
             assert "最近30天历史预警 " in pair_popup_status["context"], {"href": pair_href, **pair_popup_status}
             assert "历史报警信号 ·" not in pair_popup_status["error"], pair_popup_status
             assert pair_popup_status["url"].startswith(base + "/bubbles?symbol=BTCUSDT"), pair_popup_status
-            assert pair_popup_status["historyRows"] <= 400, pair_popup_status
-            if pair_popup_status["historyTotal"] > 400:
-                assert pair_popup_status["historyRows"] == 400 and pair_popup_status["historyTruncated"], pair_popup_status
-            assert pair_timeline_page_sizes and len(pair_timeline_page_sizes) <= 20 and set(pair_timeline_page_sizes) == {"20"}, pair_timeline_page_sizes
+            assert pair_popup_status["historyRows"] <= 100, pair_popup_status
+            if pair_popup_status["historyTotal"] > 100:
+                assert pair_popup_status["historyRows"] == 100 and pair_popup_status["historyTruncated"], pair_popup_status
+            assert pair_timeline_page_sizes and len(pair_timeline_page_sizes) == 1 and set(pair_timeline_page_sizes) == {"100"}, pair_timeline_page_sizes
             evidence.append({"analysis_pair_popup": pair_popup_status})
             pair_page.close()
         page.goto(base + "/bubbles", wait_until="domcontentloaded")
@@ -504,22 +504,21 @@ with sync_playwright() as playwright:
         assert state["market_max_active"] == 1, state
     page.wait_for_function("() => !automaticMarketBackfill.active && !chart.loadingOlder")
     if not production:
-        market_requests = [(query.get("symbol"), query.get("interval"), query.get("before"), query.get("limit")) for path, query in requests if path.endswith("/market")]
         snapshot_requests = [(query.get("symbol"), query.get("interval"), query.get("before")) for path, query in requests if path.endswith("/market-history")]
-        assert set(interval for _, interval, _ in snapshot_requests) == set(intervals), snapshot_requests
+        assert set(interval for _, interval, _ in snapshot_requests) == {"1m"}, snapshot_requests
         assert all(not before for _, _, before in snapshot_requests), snapshot_requests
         assert any(path.startswith("/liquidation/api/v1/market") for path, _ in requests), requests
         assert any(path.startswith("/liquidation/tvbot/analysis/trades") for path, _ in requests), requests
         assert not any(path.startswith("/api/v1/market") or path.startswith("/tvbot/analysis/trades") for path, _ in requests), requests
         assert state["history_max_active"] == 1, state
-        assert any(interval == "30m" and before for _, interval, before, _ in market_requests), market_requests
-        assert page.locator("#market-backfill-state").inner_text() == "后台回补完成：11 个周期"
+        assert page.locator("#market-backfill-state").inner_text() == "后台回补完成：1 个周期"
         cached_counts = page.evaluate("() => ({one: chart.candles.length, states: marketIntervals.map(interval => marketHistoryState(symbol, interval).candles.length)})")
-        assert cached_counts["one"] >= 470 and min(cached_counts["states"]) >= 470, cached_counts
+        assert cached_counts["one"] >= 470 and cached_counts["states"][0] >= 470 and not any(cached_counts["states"][1:]), cached_counts
         page.locator('button[data-interval="15m"]').click()
         page.wait_for_function("() => chart.interval === '15m' && chart.candles.length >= 480")
         page.evaluate("() => { window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('pageshow')); window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); }")
         page.wait_for_function("() => !automaticMarketBackfill.active && chart.interval === '15m'")
+        assert any(query.get("interval") == "15m" for path, query in requests if path.endswith("/market-history")), requests
         page.locator('button[data-interval="1m"]').click()
         page.wait_for_function("() => chart.interval === '1m' && chart.candles.length >= 480")
     if not production:
@@ -558,6 +557,7 @@ with sync_playwright() as playwright:
     })""")
     assert not pattern_view["tips"], pattern_view
     assert "形态" not in pattern_view["legend"] and pattern_view["statusRow"] is None, pattern_view
+    page.wait_for_function("() => historicalSignalView.loaded && historicalAlertView.loaded && tradeView.historyLoaded", timeout=60000)
     trade_view_status = page.evaluate("""() => ({
       count: Number(document.getElementById('market-chart').dataset.tradeMarkerCount || 0),
       signalCount: Number(document.getElementById('market-chart').dataset.signalMarkerCount || 0),
@@ -585,6 +585,8 @@ with sync_playwright() as playwright:
         assert set(trade_view_status["signalLabels"]) == {"信开多", "信平空", "信开空"}, trade_view_status
         assert any("不代表实际成交" in tip for tip in trade_view_status["signalTips"]), trade_view_status
         assert "TVBot历史信号 3条" in trade_view_status["context"], trade_view_status
+        signal_order_limits = [query.get("limit") for path, query in requests if path.endswith("/tvbot/orders")]
+        assert signal_order_limits and signal_order_limits == ["100"], signal_order_limits
         assert not trade_view_status["signalLegendHidden"], trade_view_status
         assert trade_view_status["alertCount"] == 1 and trade_view_status["alertSignalCount"] == 3, trade_view_status
         assert trade_view_status["alertLabels"] == ["预警多"], trade_view_status
@@ -592,7 +594,7 @@ with sync_playwright() as playwright:
         assert all("来源：报警历史记录" in tip for tip in trade_view_status["alertTips"]), trade_view_status
         assert not trade_view_status["alertLegendHidden"] and not trade_view_status["alertSignalLegendHidden"], trade_view_status
         assert "最近30天历史预警 1条" in trade_view_status["context"] and "策略信号 3条" in trade_view_status["context"], trade_view_status
-        assert any(query.get("limit") == "20" and query.get("stored") == "1" for path, query in requests if path.endswith("/api/v1/alerts/timeline")), requests
+        assert any(query.get("limit") == "100" and query.get("stored") == "1" for path, query in requests if path.endswith("/api/v1/alerts/timeline")), requests
     if not production:
         default_trade_view = page.evaluate("""() => ({
           count: Number(document.getElementById('market-chart').dataset.tradeMarkerCount),

@@ -72,6 +72,8 @@ if (initialSymbolButton) symbol = initialSymbolButton.dataset.symbol;
 if (requestedTradeSymbol) symbol = requestedTradeSymbol;
 document.querySelectorAll('button[data-symbol]').forEach(button => button.classList.toggle('active', button.dataset.symbol === symbol));
 let symbolCatalog = [];
+let symbolCatalogLoaded = false;
+let deferredChartHistory = null;
 const tradeView = {
   ref: String(tradeQuery.get('trade_ref') || '').trim(),
   exchange: normalizeTradeExchange(tradeQuery.get('exchange')),
@@ -462,8 +464,8 @@ async function loadHistoricalSignalView(targetSymbol = symbol) {
   }
   if (cache.market) draw(cache.market, cache.map, cache.signal, cache.volume);
   try {
-    const pageSize = 500;
-    const maxPages = 20;
+    const pageSize = 100;
+    const maxPages = 1;
     const pageURL = offset => {
       const query = new URLSearchParams({ coinpair: requestedSymbol, limit: String(pageSize), offset: String(offset) });
       return 'orders?' + query.toString();
@@ -539,8 +541,8 @@ async function loadHistoricalAlertView(targetSymbol = symbol) {
   }
   if (cache.market) draw(cache.market, cache.map, cache.signal, cache.volume);
   try {
-    const pageSize = 20;
-    const maxPages = 20;
+    const pageSize = 100;
+    const maxPages = 1;
     let cursor = '';
     let total = 0;
     const rows = [];
@@ -555,7 +557,7 @@ async function loadHistoricalAlertView(targetSymbol = symbol) {
       historicalAlertView.rows = rows;
       historicalAlertView.markers = window.BubbleChart.normalizeAlertHistoryMarkers(rows, requestedSymbol);
       historicalAlertView.total = total || rows.length;
-      historicalAlertView.truncated = page === maxPages - 1 && Boolean(cursor);
+      historicalAlertView.truncated = total > rows.length || Boolean(cursor);
       historicalAlertView.loaded = true;
       if (cache.market) draw(cache.market, cache.map, cache.signal, cache.volume);
       if (!cursor) break;
@@ -622,8 +624,6 @@ function activateSymbol(next) {
   if (input) input.value = symbol;
   cache.signal = cache.map = cache.market = cache.volume = null;
   refreshTradeMarkers();
-  loadHistoricalSignalView(symbol);
-  loadHistoricalAlertView(symbol);
   tradeView.focusAt = NaN;
   tradeView.referenceError = '';
   resetChartState({ cancelBackfill: true });
@@ -636,6 +636,7 @@ function activateSymbol(next) {
 }
 
 async function loadSymbolCatalog() {
+  if (symbolCatalogLoaded) return;
   const state = $('symbol-catalog-state');
   try {
     const packet = await json('symbols');
@@ -650,12 +651,32 @@ async function loadSymbolCatalog() {
       }));
     }
     if (state) state.textContent = symbolCatalog.length + ' 个可交易 USDT 永续';
+    symbolCatalogLoaded = true;
     if (tradeView.requestedSymbol && !symbolCatalog.some(item => window.BubbleChart.normalizeMarketSymbol(item.symbol) === symbol)) {
       tradeView.referenceError = 'Binance 不支持 ' + symbol + ' 永续 K 线，交易分析表不受影响';
     }
   } catch (error) {
     if (state) state.textContent = '币对目录暂不可用，仍可使用已配置币对';
   }
+}
+
+function scheduleDeferredChartHistory(targetSymbol = symbol) {
+  if (embeddedChart) return;
+  if (deferredChartHistory?.symbol === targetSymbol) return;
+  if (deferredChartHistory?.timer) clearTimeout(deferredChartHistory.timer);
+  if (deferredChartHistory?.idleID && typeof cancelIdleCallback === 'function') cancelIdleCallback(deferredChartHistory.idleID);
+  const task = { symbol: targetSymbol, started: false, timer: 0, idleID: 0 };
+  deferredChartHistory = task;
+  const run = () => {
+    if (deferredChartHistory !== task || task.started || task.symbol !== symbol) return;
+    task.started = true;
+    loadHistoricalTradeView();
+    loadHistoricalSignalView(task.symbol);
+    loadHistoricalAlertView(task.symbol);
+    loadSymbolCatalog();
+  };
+  if (typeof requestIdleCallback === 'function') task.idleID = requestIdleCallback(run, { timeout: 2500 });
+  else task.timer = setTimeout(run, 1000);
 }
 
 function marketPath(before = '', options = {}) {
@@ -1005,8 +1026,6 @@ function resumeAutomaticMarketBackfill() {
 }
 
 function marketBackfillProgress() {
-  const jobs = marketIntervals.map(interval => marketHistoryState(symbol, interval));
-  const completed = jobs.filter(state => state.complete).length;
   const current = automaticMarketBackfill.current || chart.interval;
   const currentState = marketHistoryState(symbol, current);
   const pages = currentState.loading
@@ -1018,13 +1037,13 @@ function marketBackfillProgress() {
     : currentState.snapshot
       ? ' · 服务端快照 ' + currentState.candles.length + '根'
       : currentState.pages ? ' · ' + currentState.pages + '页' : '';
-  return { completed, total: jobs.length, current, pages };
+  return { completed: currentState.complete ? 1 : 0, total: 1, current, pages };
 }
 
 function automaticMarketBackfillLabel() {
   if (!automaticMarketBackfill.active) return '';
   const progress = marketBackfillProgress();
-  return ' · 多周期K线回补 ' + progress.current + progress.pages + ' · ' + progress.completed + '/' + progress.total + '周期';
+  return ' · 当前周期K线回补 ' + progress.current + progress.pages;
 }
 
 function moveMarketBackfillToFront(interval) {
@@ -1135,10 +1154,11 @@ function scheduleAutomaticMarketBackfill(preferredInterval = chart.interval) {
   }
   if (!automaticMarketBackfill.active) {
     automaticMarketBackfill.active = true;
-    automaticMarketBackfill.queue = marketIntervals.slice();
+    automaticMarketBackfill.queue = [preferredInterval];
     automaticMarketBackfill.generation++;
+  } else {
+    automaticMarketBackfill.queue = [preferredInterval];
   }
-  moveMarketBackfillToFront(preferredInterval);
   updateMarketBackfillButton();
   if (!automaticMarketBackfill.timer) runAutomaticMarketBackfill(automaticMarketBackfill.generation);
 }
@@ -1252,7 +1272,7 @@ function renderLiquidationTop3(map, range) {
   const container = $('liquidation-top3');
   container.replaceChildren();
   if (map?.data_source !== 'coinglass_binance_liqmap') {
-    container.appendChild(Object.assign(document.createElement('span'), { textContent: 'CoinGlass 清算数据不可用' }));
+    container.appendChild(Object.assign(document.createElement('span'), { textContent: map?.refresh_pending ? 'CoinGlass 清算数据后台刷新中' : 'CoinGlass 清算数据不可用' }));
     return;
   }
   [['long', 'long_liquidations', '多头清算 Top3', map.top_long_liquidations || []], ['short', 'short_liquidations', '空头清算 Top3', map.top_short_liquidations || []]].forEach(([className, preference, label, peaks]) => {
@@ -1502,7 +1522,7 @@ function draw(view, map, signal, volume) {
     : '可视窗口成交额不可用';
   const leverageText = (map?.leverages || []).map(value => value + '×').join('/');
   const coinGlassMap = map?.data_source === 'coinglass_binance_liqmap';
-  const liquidationName = coinGlassMap ? 'CoinGlass Binance 清算墙' : 'CoinGlass 清算墙不可用';
+  const liquidationName = coinGlassMap ? 'CoinGlass Binance 清算墙' : map?.refresh_pending ? 'CoinGlass 清算墙后台刷新中' : 'CoinGlass 清算墙不可用';
   const range = currentRange(candles, renderedVolume);
   const candleCountText = candles.length < chart.visibleCount ? 'K线 ' + candles.length + '/' + chart.visibleCount + '根' : 'K线 ' + chart.visibleCount + '根';
   const marketSourceText = view?.remote_syncing ? '本地K线 · Binance后台同步中' : view?.remote_sync_error ? '本地K线 · Binance同步失败，等待重试' : String(view?.source || '').includes('local') ? '本地K线' : '';
@@ -1626,12 +1646,12 @@ function draw(view, map, signal, volume) {
   const signalText = historicalSignalView.loading && historicalSignalView.symbol === symbol
     ? ' · TVBot历史信号加载中'
     : historicalSignalView.loaded && historicalSignalView.symbol === symbol
-      ? ' · TVBot历史信号 ' + visibleSignalRows.length + '条 · 屏内 ' + signalMarkers.visible + '组 · 视野外 ' + signalMarkers.outside + '组' + (historicalSignalView.truncated ? ' · 仅显示最近5000条' : '')
+      ? ' · TVBot历史信号 ' + visibleSignalRows.length + '条 · 屏内 ' + signalMarkers.visible + '组 · 视野外 ' + signalMarkers.outside + '组' + (historicalSignalView.truncated ? ' · 仅显示最近100条' : '')
       : '';
   const alertText = historicalAlertView.loading && historicalAlertView.symbol === symbol
-    ? ' · 最近30天报警与策略信号加载中 ' + historicalAlertView.rows.length + '/' + Math.min(400, historicalAlertView.total || 400) + '条'
+    ? ' · 最近30天报警与策略信号加载中 ' + historicalAlertView.rows.length + '/' + Math.min(100, historicalAlertView.total || 100) + '条'
     : historicalAlertView.loaded && historicalAlertView.symbol === symbol
-      ? ' · 最近30天历史预警 ' + visibleAlertRows.length + '条 / 屏内 ' + alertMarkers.visible + '组 · 策略信号 ' + visibleAlertSignalRows.length + '条 / 屏内 ' + alertSignalMarkers.visible + '组' + (historicalAlertView.truncated ? ' · 仅显示最近400条' : '')
+      ? ' · 最近30天历史预警 ' + visibleAlertRows.length + '条 / 屏内 ' + alertMarkers.visible + '组 · 策略信号 ' + visibleAlertSignalRows.length + '条 / 屏内 ' + alertSignalMarkers.visible + '组' + (historicalAlertView.truncated ? ' · 仅显示最近100条' : '')
       : '';
   const liquidationFilterText = chart.liquidationMinimumUSD > 0 ? ' · 金额≥$' + compact(chart.liquidationMinimumUSD) : '';
   $('chart-context').textContent = context + liquidationFilterText + ' · 窗口已加载 ' + windowLiquidations.length + '笔 · 屏内气泡 ' + bubbles.points.length + '笔' + (bubbles.outside ? ' · 价格视野外 ' + bubbles.outside + '笔' : '') + tradeText + signalText + alertText + ' · ' + loadState;
@@ -2164,27 +2184,44 @@ async function refresh(resetMarket = false) {
   const cutoff = Date.now();
   const requestedSymbol = symbol;
   const requestedInterval = chart.interval;
+  const isCurrent = () => requestedSymbol === symbol && requestedInterval === chart.interval && sequence === refreshSequence;
   refreshing = true;
   try {
+    const marketRequest = json(marketPath(), { signal: controller.signal }).then(view => {
+      if (!isCurrent()) return { stale: true };
+      view.queryCutoff = cutoff;
+      const reset = resetMarket || !chart.candles.length;
+      mergeMarket(view, false, reset);
+      lastFailures = [];
+      if (cache.market) updateTicker(cache.market);
+      draw(cache.market, cache.map, cache.signal, cache.volume);
+      if (!embeddedChart) {
+        ensureWindowLiquidations();
+        updateCoinGlassCountdown();
+        scheduleDeferredChartHistory(requestedSymbol);
+        if (cache.market) scheduleAutomaticMarketBackfill(requestedInterval);
+      }
+      showFailures(lastFailures);
+      return { ok: true };
+    }, error => ({ error }));
     const specs = embeddedChart
-      ? [['market', '市场行情', marketPath()]]
-      : [['signal', '预测', 'signals/latest?symbol=' + symbol], ['map', '清算地图', 'map?symbol=' + symbol], ['volume', '成交量分布', 'volume-profile?symbol=' + symbol], ['market', '市场行情', marketPath()], ['schedule', '抓取计划', 'coinglass/schedule']];
-    const results = await Promise.allSettled(specs.map(item => json(item[2], { signal: controller.signal })));
-    if (requestedSymbol !== symbol || requestedInterval !== chart.interval || sequence !== refreshSequence) return;
+      ? []
+      : [['signal', '预测', 'signals/latest?symbol=' + requestedSymbol], ['map', '清算地图', 'map?symbol=' + requestedSymbol], ['volume', '成交量分布', 'volume-profile?symbol=' + requestedSymbol], ['schedule', '抓取计划', 'coinglass/schedule']];
+    const auxiliaryRequest = Promise.allSettled(specs.map(item => json(item[2], { signal: controller.signal })));
+    const [marketResult, results] = await Promise.all([marketRequest, auxiliaryRequest]);
+    if (!isCurrent() || marketResult?.stale) return;
     lastFailures = [];
+    if (marketResult?.error && marketResult.error.name !== 'AbortError') {
+      lastFailures.push('市场行情 · ' + (marketResult.error.message || '请求失败'));
+    }
     results.forEach((result, index) => {
       const [key, label] = specs[index];
       if (result.status === 'fulfilled') {
-        if (key === 'market') {
-          result.value.queryCutoff = cutoff;
-          const reset = resetMarket || !chart.candles.length;
-          mergeMarket(result.value, false, reset);
-        }
-        else if (key === 'schedule') cache.schedule = { ...result.value, received_at_ms: Date.now() };
+        if (key === 'schedule') cache.schedule = { ...result.value, received_at_ms: Date.now() };
         else cache[key] = result.value;
       } else {
         if (key === 'map') cache.map = null;
-        lastFailures.push(label + ' · ' + result.reason.message);
+        if (result.reason?.name !== 'AbortError') lastFailures.push(label + ' · ' + (result.reason?.message || '请求失败'));
       }
     });
     if (cache.market) updateTicker(cache.market);
@@ -2737,6 +2774,7 @@ document.querySelectorAll('button[data-interval]').forEach(button => {
   button.classList.toggle('active', button.dataset.interval === chart.interval);
   button.addEventListener('click', () => {
     if (chart.interval === button.dataset.interval) return;
+    cancelAutomaticMarketBackfill(false);
     chart.interval = button.dataset.interval;
     try { localStorage.setItem('liquidation.interval', chart.interval); } catch (_) { /* keep current interval */ }
     document.querySelectorAll('button[data-interval]').forEach(item => item.classList.toggle('active', item === button));
@@ -2832,10 +2870,6 @@ if (!embeddedChart) {
 }
 if (embeddedChart) refresh(true);
 else {
-  loadHistoricalTradeView();
-  loadHistoricalSignalView(symbol);
-  loadHistoricalAlertView(symbol);
-  loadSymbolCatalog();
   refresh(true);
 }
 setInterval(() => { if (!refreshing) refresh(false); }, 10000);

@@ -43,6 +43,7 @@ type Server struct {
 	auth      *authn.Manager
 	logs      *observability.Store
 	cg        *coinglass.Capturer
+	cgCapture func(context.Context, string) (coinglass.Result, error)
 	tvbot     http.Handler
 	userStore adminUserStore
 	symbols   []string
@@ -50,9 +51,11 @@ type Server struct {
 	menuMu    sync.RWMutex
 	menu      []adminMenuItem
 
-	cgScheduleMu sync.RWMutex
-	cgInterval   time.Duration
-	cgNext       time.Time
+	cgScheduleMu  sync.RWMutex
+	cgInterval    time.Duration
+	cgNext        time.Time
+	cgCaptureMu   sync.Mutex
+	cgCaptureNext map[string]time.Time
 }
 
 func New(cfg config.Config, svc *app.Service, log *slog.Logger, logs *observability.Store, sessionStores ...authn.SessionStore) (*Server, error) {
@@ -65,7 +68,8 @@ func New(cfg config.Config, svc *app.Service, log *slog.Logger, logs *observabil
 	for _, symbol := range symbols {
 		symbolSet[symbol] = struct{}{}
 	}
-	s := &Server{svc: svc, cfg: cfg, log: log, auth: auth, logs: logs, cg: coinglass.New(cfg.CoinGlassDebugURL, cfg.CoinGlassCaptureDir), menu: defaultAdminMenu(), symbols: symbols, symbolSet: symbolSet}
+	capturer := coinglass.New(cfg.CoinGlassDebugURL, cfg.CoinGlassCaptureDir)
+	s := &Server{svc: svc, cfg: cfg, log: log, auth: auth, logs: logs, cg: capturer, cgCapture: capturer.CaptureSymbol, menu: defaultAdminMenu(), symbols: symbols, symbolSet: symbolSet}
 	for _, candidate := range sessionStores {
 		if users, ok := candidate.(adminUserStore); ok {
 			s.userStore = users
@@ -519,24 +523,59 @@ func (s *Server) liquidationMap(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, e)
 		return
 	}
-	m, err := s.cg.LiquidationMap(sym, 2*time.Hour)
-	if err != nil {
-		// The scheduled capture intentionally keeps the common BTC/ETH maps
-		// warm. A pair selected from the exchange-wide catalog is refreshed on
-		// demand so it does not have to be added to APP_SYMBOLS or hardcoded in
-		// the browser capture list.
-		if _, captureErr := s.cg.CaptureSymbol(r.Context(), sym); captureErr == nil {
-			m, err = s.cg.LiquidationMap(sym, 2*time.Hour)
-		} else {
-			s.log.Warn("CoinGlass liquidation map refresh failed", "symbol", sym, "error", captureErr, "previous_error", err)
+	// Return the newest persisted map immediately, including stale data, and
+	// refresh it in the background. A cache miss is also non-blocking so this
+	// endpoint cannot delay the first candle render while CoinGlass loads.
+	m, err := s.cg.LiquidationMap(sym, 0)
+	if err == nil {
+		freshFor := s.cfg.CoinGlassCaptureInterval
+		if freshFor <= 0 {
+			freshFor = 10 * time.Minute
 		}
-	}
-	if err != nil {
-		s.log.Warn("CoinGlass liquidation map unavailable", "symbol", sym, "error", err)
-		problem(w, http.StatusServiceUnavailable, fmt.Errorf("CoinGlass liquidation map unavailable: %w", err))
+		if m.CapturedAt == nil || time.Since(*m.CapturedAt) > freshFor {
+			s.requestCoinGlassCapture(sym)
+		}
+		writeJSON(w, http.StatusOK, m)
 		return
 	}
-	writeJSON(w, http.StatusOK, m)
+	s.requestCoinGlassCapture(sym)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"symbol":          sym,
+		"data_source":     "coinglass_pending",
+		"refresh_pending": true,
+	})
+}
+
+func (s *Server) requestCoinGlassCapture(symbol string) {
+	if s.cgCapture == nil {
+		return
+	}
+	now := time.Now()
+	minimumInterval := s.cfg.CoinGlassCaptureInterval
+	if minimumInterval < time.Minute {
+		minimumInterval = time.Minute
+	}
+	s.cgCaptureMu.Lock()
+	if s.cgCaptureNext == nil {
+		s.cgCaptureNext = make(map[string]time.Time)
+	}
+	if next := s.cgCaptureNext[symbol]; next.After(now) {
+		s.cgCaptureMu.Unlock()
+		return
+	}
+	s.cgCaptureNext[symbol] = now.Add(minimumInterval)
+	capture := s.cgCapture
+	s.cgCaptureMu.Unlock()
+	go func() {
+		if _, err := capture(context.Background(), symbol); err != nil {
+			s.cgCaptureMu.Lock()
+			s.cgCaptureNext[symbol] = time.Now().Add(time.Minute)
+			s.cgCaptureMu.Unlock()
+			if !errors.Is(err, coinglass.ErrBusy) {
+				s.log.Warn("CoinGlass liquidation map background refresh failed", "symbol", symbol, "error", err)
+			}
+		}
+	}()
 }
 func (s *Server) market(w http.ResponseWriter, r *http.Request) {
 	sym, e := s.symbol(r)

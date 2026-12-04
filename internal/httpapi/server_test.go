@@ -11,11 +11,13 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/app"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/authn"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/coinglass"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/observability"
@@ -154,11 +156,32 @@ func TestRoutesAndDashboardAssets(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"source":"binance_usdm_local"`) || !strings.Contains(w.Body.String(), `"has_more":false`) || !strings.Contains(w.Body.String(), `"time":"`+now.Format(time.RFC3339)) {
 		t.Fatalf("market history snapshot status=%d body=%s", w.Code, w.Body.String())
 	}
+	var captureCalls atomic.Int32
+	captureStarted := make(chan struct{}, 2)
+	releaseCapture := make(chan struct{})
+	srv.cgCapture = func(context.Context, string) (coinglass.Result, error) {
+		captureCalls.Add(1)
+		captureStarted <- struct{}{}
+		<-releaseCapture
+		return coinglass.Result{}, nil
+	}
+	t.Cleanup(func() { close(releaseCapture) })
 	r = httptest.NewRequest(http.MethodGet, "/api/v1/map?symbol=BTCUSDT", nil)
 	w = httptest.NewRecorder()
 	srv.http.Handler.ServeHTTP(w, r)
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "CoinGlass liquidation map unavailable") {
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"data_source":"coinglass_pending"`) || !strings.Contains(w.Body.String(), `"refresh_pending":true`) {
 		t.Fatalf("CoinGlass-only map status=%d body=%s", w.Code, w.Body.String())
+	}
+	select {
+	case <-captureStarted:
+	case <-time.After(time.Second):
+		t.Fatal("CoinGlass cache miss did not start a background capture")
+	}
+	r = httptest.NewRequest(http.MethodGet, "/api/v1/map?symbol=BTCUSDT", nil)
+	w = httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusAccepted || captureCalls.Load() != 1 {
+		t.Fatalf("repeated CoinGlass cache miss status=%d capture_calls=%d body=%s", w.Code, captureCalls.Load(), w.Body.String())
 	}
 	session, err := volumeprofile.SessionAt(now)
 	if err != nil {
