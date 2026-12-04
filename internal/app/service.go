@@ -366,7 +366,7 @@ func (s *Service) poll(ctx context.Context) error {
 		started := time.Now()
 		totalSuccess, totalFailed := 0, 0
 		for _, c := range s.clients {
-			results := s.runMarketTasks(ctx, s.bootstrapSymbols(), func(ctx context.Context, sym string) error {
+			results := s.runMarketTasks(ctx, s.marketPollSymbols(), func(ctx context.Context, sym string) error {
 				cc, cancel := context.WithTimeout(ctx, 20*time.Second)
 				defer cancel()
 				row, e := c.Current(cc, sym)
