@@ -58,3 +58,35 @@ func TestNextVolumeArchiveNight(t *testing.T) {
 		}
 	}
 }
+
+func TestVolumeArchiveWindowDefersLatestDayDuringPublicationGrace(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		now               time.Time
+		wantBefore        time.Time
+		wantDeferred      bool
+		wantScheduledDays int
+	}{
+		{
+			name:              "before grace expires",
+			now:               time.Date(2026, 12, 4, 7, 49, 0, 0, time.UTC),
+			wantBefore:        time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC),
+			wantDeferred:      true,
+			wantScheduledDays: 29,
+		},
+		{
+			name:              "at grace boundary",
+			now:               time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC),
+			wantBefore:        time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC),
+			wantDeferred:      false,
+			wantScheduledDays: 30,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, before, deferred := volumeArchiveWindow(tc.now)
+			if !before.Equal(tc.wantBefore) || deferred != tc.wantDeferred || int(before.Sub(start)/(24*time.Hour)) != tc.wantScheduledDays {
+				t.Fatalf("window=(%s,%s,deferred=%t,days=%d), want before=%s deferred=%t days=%d", start, before, deferred, int(before.Sub(start)/(24*time.Hour)), tc.wantBefore, tc.wantDeferred, tc.wantScheduledDays)
+			}
+		})
+	}
+}

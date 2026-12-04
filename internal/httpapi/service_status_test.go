@@ -89,3 +89,10 @@ func TestServiceStatusPageAndAPI(t *testing.T) {
 		t.Fatalf("service status CSS status=%d body=%s", asset.Code, asset.Body.String())
 	}
 }
+
+func TestServiceTaskOutcomeTreatsDeferredArchivesAsPartial(t *testing.T) {
+	entry := observability.Entry{Level: "WARN", Fields: map[string]any{"failed": float64(0), "ready": false, "deferred_latest_day": true}}
+	if got := serviceTaskOutcome(entry); got != "partial" {
+		t.Fatalf("deferred archive task status=%q, want partial", got)
+	}
+}

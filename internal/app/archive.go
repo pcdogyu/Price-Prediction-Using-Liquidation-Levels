@@ -21,6 +21,7 @@ import (
 )
 
 const archiveBaseURL = "https://data.binance.vision/data/futures/um/daily/aggTrades"
+const volumeArchivePublicationGrace = 12 * time.Hour
 
 func (s *Service) volumeArchiveLoop(ctx context.Context) {
 	// Current-session continuity has priority over historical reconstruction.
@@ -70,8 +71,7 @@ func (s *Service) importVolumeArchives(ctx context.Context) error {
 
 func (s *Service) importVolumeArchivesCycle(ctx context.Context) error {
 	started := time.Now()
-	today := time.Now().UTC().Truncate(24 * time.Hour)
-	start, before := today.AddDate(0, 0, -30), today
+	start, before, deferredLatestDay := volumeArchiveWindow(started)
 	allReady := true
 	attempted, failed := 0, 0
 	symbols := s.volumeProfileSymbols()
@@ -121,13 +121,27 @@ func (s *Service) importVolumeArchivesCycle(ctx context.Context) error {
 	}
 	if ctx.Err() == nil {
 		if allReady {
-			s.log.Info("volume archive import pass complete", "symbols", len(symbols), "attempted", attempted, "failed", failed, "ready", true, "elapsed", time.Since(started))
+			s.log.Info("volume archive import pass complete", "symbols", len(symbols), "attempted", attempted, "failed", failed, "deferred_latest_day", deferredLatestDay, "ready", true, "elapsed", time.Since(started))
 		} else {
-			s.log.Warn("volume archive import pass complete", "symbols", len(symbols), "attempted", attempted, "failed", failed, "ready", false, "elapsed", time.Since(started))
-			return fmt.Errorf("volume archive import is incomplete (%d failed, %d days attempted)", failed, attempted)
+			s.log.Warn("volume archive import pass complete", "symbols", len(symbols), "attempted", attempted, "failed", failed, "deferred_latest_day", deferredLatestDay, "ready", false, "elapsed", time.Since(started))
+			if failed > 0 {
+				return fmt.Errorf("volume archive import is incomplete (%d failed, %d days attempted)", failed, attempted)
+			}
 		}
 	}
 	return ctx.Err()
+}
+
+func volumeArchiveWindow(now time.Time) (start, before time.Time, deferredLatestDay bool) {
+	utc := now.UTC()
+	today := utc.Truncate(24 * time.Hour)
+	before = today
+	if utc.Sub(today) < volumeArchivePublicationGrace {
+		before = before.AddDate(0, 0, -1)
+		deferredLatestDay = true
+	}
+	start = today.AddDate(0, 0, -30)
+	return start, before, deferredLatestDay
 }
 
 func (s *Service) importVolumeArchiveDay(ctx context.Context, symbol string, day time.Time) error {
