@@ -102,7 +102,10 @@ func (h *HealthRegistry) Snapshot() map[string]Health {
 
 type httpClient struct{ c *http.Client }
 
-func newHTTP() httpClient { return httpClient{&http.Client{Timeout: 20 * time.Second}} }
+func newHTTP() httpClient { return newHTTPWithTimeout(20 * time.Second) }
+func newHTTPWithTimeout(timeout time.Duration) httpClient {
+	return httpClient{&http.Client{Timeout: timeout}}
+}
 func (h httpClient) get(ctx context.Context, raw string, v any) error {
 	displayPath := raw
 	if parsed, parseErr := url.Parse(raw); parseErr == nil {
@@ -192,7 +195,7 @@ func ms(v any) time.Time {
 
 type Binance struct{ httpClient }
 
-func NewBinance() Client      { return &Binance{newHTTP()} }
+func NewBinance() Client      { return &Binance{newHTTPWithTimeout(60 * time.Second)} }
 func (*Binance) Name() string { return "binance" }
 func (b *Binance) History(ctx context.Context, symbol string, since, until time.Time) ([]domain.Candle, error) {
 	var out []domain.Candle
