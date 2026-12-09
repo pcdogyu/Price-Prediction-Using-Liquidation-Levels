@@ -3341,7 +3341,7 @@ const tvbotHTML = `<!doctype html>
     const analysisTradeColumnDefs = [
       { id: "entry_time", title: "开仓时间", colClass: "analysis-entry-time-col", tdClass: "time", render: (row) => analysisTradeTimeRangeText(row, "entry_time") },
       { id: "exit_time", title: "平仓时间", colClass: "analysis-exit-time-col", tdClass: "time", render: (row) => analysisTradeTimeRangeText(row, "exit_time") },
-      { id: "holding_time", title: "持仓时间", colClass: "analysis-holding-time-col", tdClass: "time", render: (row) => analysisTradeHoldingTimeText(row) },
+      { id: "holding_time", title: "单笔持仓时长", colClass: "analysis-holding-time-col", tdClass: "time", render: (row) => analysisTradeHoldingTimeText(row) },
       { id: "inst_id", title: "币对", colClass: "analysis-inst-id-col", renderHTML: (row) => analysisTradeSymbolHTML(row) },
       { id: "side", title: "方向", colClass: "analysis-side-col", toneClass: (row) => analysisPositionSideToneClass(row.side), render: (row) => analysisPositionSideText(row.side) },
       { id: "gamma", title: "Gamma", colClass: "analysis-gamma-col", render: (row) => analysisGammaDirectionText(row) },
@@ -4247,9 +4247,9 @@ const tvbotHTML = `<!doctype html>
       const days = Math.floor(totalMinutes / 1440);
       const hours = Math.floor((totalMinutes % 1440) / 60);
       const minutes = totalMinutes % 60;
-      const hh = String(hours).padStart(2, "0");
-      const mm = String(minutes).padStart(2, "0");
-      return days > 0 ? (days + "天 " + hh + ":" + mm) : (hh + ":" + mm);
+      if (days > 0) return days + "天" + hours + "小时" + minutes + "分";
+      if (hours > 0) return hours + "小时" + minutes + "分";
+      return minutes + "分";
     }
 
     function exchangeTimestampMs(value) {
@@ -5371,7 +5371,7 @@ const tvbotHTML = `<!doctype html>
         page: String(requestedPage),
         page_size: String(analysisTradePageSize)
       });
-      let endpoint = "/tvbot/analysis/records";
+      let endpoint = "/tvbot/analysis/trades";
       if (exchange === "binance") {
         qs.set("exchange", exchange);
         if (state.analysis && state.analysis.binance_api_id) qs.set("binance_api_id", state.analysis.binance_api_id);
@@ -8780,16 +8780,14 @@ const tvbotHTML = `<!doctype html>
       const prev = $("analysis-trade-prev");
       const next = $("analysis-trade-next");
       if (section) section.hidden = false;
-      if (title) title.textContent = label + " 逐笔成交盈亏";
-      const cols = $("analysis-trade-cols");
-      if (cols) cols.innerHTML = "";
-      const head = $("analysis-trade-head");
-      const recordColumns = currentTableColumnDefs("analysis_records");
-      if (head) head.innerHTML = exchange === "binance" ? "<tr>" + recordColumns.map((col) => tableColumnHeaderHTML("analysis_records", col)).join("") + "</tr>" : "<tr><th>成交时间（北京时间）</th><th>币对</th><th>成交编号</th><th>订单编号</th><th>买卖</th><th>持仓方向</th><th>成交价</th><th>成交数量</th><th>已实现盈亏</th><th>手续费</th></tr>";
+      if (title) title.textContent = label + " 逐笔持仓盈亏";
+      renderAnalysisTradeHead();
+      const columns = currentAnalysisTradeColumns();
+      const columnCount = analysisTradeColumnCount();
       if (!rowsEl) return;
       if (errorText || !state.analysisTrades) {
-        const message = errorText || "正在加载逐笔成交记录…";
-        rowsEl.innerHTML = '<tr><td colspan="' + (exchange === "binance" ? recordColumns.length : 10) + '" class="muted">' + escapeHTML(message) + '</td></tr>';
+        const message = errorText || "正在加载逐笔持仓记录…";
+        rowsEl.innerHTML = '<tr><td colspan="' + columnCount + '" class="muted">' + escapeHTML(message) + '</td></tr>';
         if (status) status.textContent = message;
         if (pageInfo) pageInfo.textContent = "-";
         if (prev) prev.disabled = true;
@@ -8797,22 +8795,15 @@ const tvbotHTML = `<!doctype html>
         return;
       }
       const packet = state.analysisTrades;
-      const rows = Array.isArray(packet.trades) ? packet.trades : [];
-      const amount = (value) => value === null || value === undefined || String(value).trim() === "" ? "-" : analysisAmountText(value);
-      rowsEl.innerHTML = rows.map((row) => {
-        if (exchange === "binance") return "<tr>" + recordColumns.map((col) => {
-          const toneValue = col.id === "pnl" ? row.fill_pnl : col.id === "pnl_ratio" ? analysisRecordPnLRatioValue(row) : null;
-          const tone = toneValue === null ? "" : signedToneClass(toneValue);
-          return '<td' + (tone ? ' class="' + escapeHTML(tone) + '"' : '') + '>' + escapeHTML(col.render(row)) + '</td>';
-        }).join("") + "</tr>";
-        const values = [analysisTimeText(row.fill_time), row.inst_id || "-", row.trade_id || "-", row.ord_id || "-", row.side || "-", row.pos_side || "-", amount(row.fill_px), amount(row.fill_sz), amount(row.fill_pnl), amount(row.fee) + (row.fee_ccy ? " " + row.fee_ccy : "")];
-        return "<tr>" + values.map((value, index) => '<td' + (index === 8 ? ' class="' + escapeHTML(signedToneClass(row.fill_pnl)) + '"' : '') + '>' + escapeHTML(value) + '</td>').join("") + "</tr>";
-      }).join("") || '<tr><td colspan="' + (exchange === "binance" ? recordColumns.length : 10) + '" class="muted">暂无逐笔成交记录</td></tr>';
+      const rawTrades = analysisTradesForActiveExchange();
+      const trades = state.analysisTradeAggregate ? aggregateAnalysisTrades(rawTrades) : rawTrades;
+      rowsEl.innerHTML = trades.map((row) => "<tr>" + columns.map((col) => analysisTradeCellHTML(col, row)).join("") + "</tr>").join("") || '<tr><td colspan="' + columnCount + '" class="muted">暂无逐笔持仓记录</td></tr>';
       const total = Number(packet.total || 0);
       const pages = Math.max(1, Number(packet.total_pages || 1));
       state.analysisTradePage = Math.min(Math.max(1, Number(packet.page || 1)), pages);
       const syncNote = packet.sync_state === "syncing" ? " · 正在同步" : packet.sync_state === "failed" ? " · 同步失败，显示本地记录" : "";
-      if (status) { status.textContent = "共 " + total + " 笔 · 盈亏为交易所已实现盈亏" + (exchange === "binance" ? "，小额盈亏按持仓归并，手续费计入最后平仓记录" : "，手续费单列") + syncNote; status.title = packet.sync_error || ""; }
+      const rowNote = state.analysisTradeAggregate ? "（当前页 " + trades.length + " 组）" : "";
+      if (status) { status.textContent = "共 " + total + " 笔已平仓持仓" + rowNote + " · 开仓时间、单笔持仓时长及平仓来源" + syncNote; status.title = packet.sync_error || ""; }
       if (pageInfo) pageInfo.textContent = total ? "第 " + state.analysisTradePage + " / " + pages + " 页" : "-";
       if (prev) prev.disabled = state.analysisTradePage <= 1;
       if (next) next.disabled = state.analysisTradePage >= pages;

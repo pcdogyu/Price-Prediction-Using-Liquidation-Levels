@@ -494,7 +494,7 @@ func TestRenderTVBotAnalysisAddsTradeTimeColumns(t *testing.T) {
 	page := renderTVBotHTML(BuildInfo{CommitHash: "test"}, httptest.NewRequest("GET", "/tvbot", nil))
 	entryColumn := strings.Index(page, `{ id: "entry_time", title: "开仓时间"`)
 	exitColumn := strings.Index(page, `{ id: "exit_time", title: "平仓时间"`)
-	holdingColumn := strings.Index(page, `{ id: "holding_time", title: "持仓时间"`)
+	holdingColumn := strings.Index(page, `{ id: "holding_time", title: "单笔持仓时长"`)
 	if entryColumn < 0 || exitColumn < 0 || holdingColumn < 0 || entryColumn >= exitColumn || exitColumn >= holdingColumn {
 		t.Fatalf("analysis columns should put holding time after exit time: entry=%d exit=%d holding=%d", entryColumn, exitColumn, holdingColumn)
 	}
@@ -555,11 +555,23 @@ func TestRenderTVBotAnalysisAddsTradeTimeColumns(t *testing.T) {
 	}
 }
 
-func TestRenderTVBotAnalysisShowsIndividualFills(t *testing.T) {
+func TestRenderTVBotAnalysisShowsIndividualPositionTrades(t *testing.T) {
 	page := renderTVBotHTML(BuildInfo{CommitHash: "test"}, httptest.NewRequest("GET", "/tvbot", nil))
-	for _, want := range []string{`/tvbot/analysis/records`, `id="analysis-trade-aggregate-toggle" hidden`, `逐笔成交盈亏`, `id: "pnl_ratio", title: "盈亏比"`, `analysisRecordPnLRatioText(row)`, `amount(row.fill_pnl)`, `amount(row.fee)`, `if (section) section.hidden = false;`} {
+	for _, want := range []string{
+		`let endpoint = "/tvbot/analysis/trades"`,
+		`id="analysis-trade-aggregate-toggle" hidden`,
+		`逐笔持仓盈亏`,
+		`{ id: "entry_time", title: "开仓时间"`,
+		`{ id: "holding_time", title: "单笔持仓时长"`,
+		`{ id: "exit_source", title: "平仓来源"`,
+		`analysisTradeCellHTML(col, row)`,
+		`return violation ? label + " · <15分钟" : label`,
+		`return hours + "小时" + minutes + "分";`,
+		`return days + "天" + hours + "小时" + minutes + "分";`,
+		`if (section) section.hidden = false;`,
+	} {
 		if !strings.Contains(page, want) {
-			t.Fatalf("analysis fill history missing %q", want)
+			t.Fatalf("analysis position trade history missing %q", want)
 		}
 	}
 }
