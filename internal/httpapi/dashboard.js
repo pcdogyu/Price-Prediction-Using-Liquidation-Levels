@@ -1285,6 +1285,31 @@ function renderLiquidationTop3(map, range) {
   });
 }
 
+function liquidationMapAtCurrentPrice(map, currentPrice) {
+  if (map?.data_source !== 'coinglass_binance_liqmap' || !finite(currentPrice) || !finite(map.mark_price)) return map;
+  const bins = (map.bins || []).flatMap(bin => {
+    if (!finite(bin.price)) return [];
+    const longUSD = bin.price < currentPrice ? (finite(bin.long_usd) ? bin.long_usd : 0) : 0;
+    const shortUSD = bin.price > currentPrice ? (finite(bin.short_usd) ? bin.short_usd : 0) : 0;
+    const totalUSD = longUSD + shortUSD;
+    return totalUSD > 0 ? [{ ...bin, total_usd: totalUSD, long_usd: longUSD, short_usd: shortUSD }] : [];
+  });
+  const topLong = (map.top_long_liquidations || []).filter(peak => finite(peak.price) && peak.price < currentPrice);
+  const topShort = (map.top_short_liquidations || []).filter(peak => finite(peak.price) && peak.price > currentPrice);
+  const aboveUSD = bins.reduce((total, bin) => total + (bin.price > currentPrice ? bin.total_usd : 0), 0);
+  const belowUSD = bins.reduce((total, bin) => total + (bin.price < currentPrice ? bin.total_usd : 0), 0);
+  return {
+    ...map,
+    bins,
+    top_long_liquidations: topLong,
+    top_short_liquidations: topShort,
+    liquidation_above_usd: aboveUSD,
+    liquidation_below_usd: belowUSD,
+    liquidation_direction: belowUSD > aboveUSD ? 'up' : aboveUSD > belowUSD ? 'down' : 'balanced',
+    display_mark_price: currentPrice
+  };
+}
+
 function layoutRankLabels(items, minimumY, maximumY, gap = 20) {
   const labels = items.slice().sort((a, b) => a.targetY - b.targetY);
   labels.forEach(item => { item.labelY = Math.max(minimumY, Math.min(maximumY, item.targetY)); });
@@ -1477,7 +1502,7 @@ function drawTradeMarkers(plot, markers, range, scale, y, left, candleRight, top
 }
 
 function drawLiquidationBiasArrow(svg, map, currentPrice, y, low, high, layout) {
-  if (map?.data_source !== 'coinglass_binance_liqmap' || !finite(currentPrice) || currentPrice < low || currentPrice > high) return;
+  if (map?.data_source !== 'coinglass_binance_liqmap' || map.stale || !finite(currentPrice) || currentPrice < low || currentPrice > high) return;
   const aboveUSD = Number(map.liquidation_above_usd);
   const belowUSD = Number(map.liquidation_below_usd);
   if (!Number.isFinite(aboveUSD) || !Number.isFinite(belowUSD) || map.liquidation_direction === 'balanced') return;
@@ -1508,6 +1533,8 @@ function drawChartWatermark(svg, layout) {
 }
 
 function draw(view, map, signal, volume) {
+  const currentPrice = view?.summary?.last_price || signal?.mark_price;
+  map = liquidationMapAtCurrentPrice(map, currentPrice);
   const svg = $('market-chart');
   svg.replaceChildren();
   const candles = visibleCandles();
@@ -1669,7 +1696,7 @@ function draw(view, map, signal, volume) {
     bins.forEach(bin => {
       if (bin.price < low - binWidth || bin.price > high + binWidth) return;
       const width = Math.sqrt(bin.total_usd / maximum) * (liquidationRight - liquidationLeft) * chart.liquidationZoom;
-      const color = bin.price < (map.mark_price || signal?.mark_price) ? '#fb7185' : '#2dd4bf';
+      const color = bin.price < (map.display_mark_price || map.mark_price || signal?.mark_price) ? '#fb7185' : '#2dd4bf';
       const leverageRows = Object.entries(bin.leverage_usd || {}).filter(([, amount]) => amount > 0).sort((a, b) => Number(a[0]) - Number(b[0]));
       const visibleLeverageRows = leverageRows.filter(([leverage]) => chartSignalPreferences['leverage_' + leverage + 'x'] !== false);
       const leverageTip = visibleLeverageRows.map(([leverage, amount]) => '\n' + leverage + 'x $' + compact(amount)).join('');
@@ -1720,7 +1747,6 @@ function draw(view, map, signal, volume) {
     if (above) svg.appendChild(svgNode('text', { x: liquidationLeft, y: top + 28, fill: '#7dd3fc', 'font-size': 11, 'data-liquidation-outside': 'above' }, '↑ 上方视野外 ' + above + '档'));
     if (below) svg.appendChild(svgNode('text', { x: liquidationLeft, y: plotBottom - 8, fill: '#7dd3fc', 'font-size': 11, 'data-liquidation-outside': 'below' }, '↓ 下方视野外 ' + below + '档'));
   }
-  const currentPrice = view?.summary?.last_price || signal?.mark_price;
   const levels = embeddedChart ? [] : [['现价', currentPrice, '#f8fafc', '4 5']];
   levels.forEach(([name, price, color, dash]) => {
     if (!price || price < low || price > high) return;
