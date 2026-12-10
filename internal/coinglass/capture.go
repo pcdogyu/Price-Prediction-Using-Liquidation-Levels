@@ -27,10 +27,13 @@ var (
 )
 
 type Capturer struct {
-	debugURL string
-	dir      string
-	client   *http.Client
-	mu       sync.Mutex
+	debugURL      string
+	dir           string
+	client        *http.Client
+	mu            sync.Mutex
+	historyMu     sync.Mutex
+	historyLoaded time.Time
+	historyMaps   map[string]ParsedResponse
 }
 
 type Response struct {
@@ -198,36 +201,56 @@ func (c *Capturer) Latest() (Result, error) {
 }
 
 func (c *Capturer) LiquidationMap(symbol string, maxAge time.Duration) (engine.MapResult, error) {
-	latest, err := c.Latest()
-	if err != nil {
-		return engine.MapResult{}, err
-	}
 	symbol = strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(symbol)), "USDT")
-	var selected *ParsedResponse
-	for index := range latest.Parsed {
-		item := &latest.Parsed[index]
-		if item.Symbol == symbol && item.Scope == "binance" && item.Code == "0" && item.Success {
-			selected = item
-			break
+	latest, latestErr := c.Latest()
+	if latestErr == nil {
+		for _, item := range latest.Parsed {
+			if !strings.EqualFold(item.Symbol, symbol) || item.Scope != "binance" || !parsedMapSucceeded(item) {
+				continue
+			}
+			if item.CapturedAt.IsZero() {
+				// Captures written before per-symbol timestamps were introduced remain
+				// readable and use the capture-level timestamp as a compatibility path.
+				item.CapturedAt = latest.CapturedAt
+			}
+			if result, err := liquidationMapFromParsed(symbol, item, maxAge); err == nil {
+				return result, nil
+			} else {
+				latestErr = err
+			}
 		}
 	}
-	if selected == nil {
+
+	if item, ok, err := c.latestHistoricalMap(symbol); err != nil {
+		if latestErr == nil {
+			latestErr = err
+		}
+	} else if ok {
+		if result, mapErr := liquidationMapFromParsed(symbol, item, maxAge); mapErr == nil {
+			return result, nil
+		} else if latestErr == nil {
+			latestErr = mapErr
+		}
+	}
+	if latestErr != nil {
+		return engine.MapResult{}, latestErr
+	}
+	return engine.MapResult{}, fmt.Errorf("CoinGlass Binance map for %s is unavailable", symbol)
+}
+
+func liquidationMapFromParsed(symbol string, selected ParsedResponse, maxAge time.Duration) (engine.MapResult, error) {
+	if selected.Code != "0" || !selected.Success {
 		return engine.MapResult{}, fmt.Errorf("CoinGlass Binance map for %s is unavailable", symbol)
 	}
 	capturedAt := selected.CapturedAt
-	if capturedAt.IsZero() {
-		// Captures written before per-symbol timestamps were introduced remain
-		// readable and use the capture-level timestamp as a compatibility path.
-		capturedAt = latest.CapturedAt
-	}
-	if maxAge > 0 && time.Since(capturedAt) > maxAge {
+	if maxAge > 0 && (capturedAt.IsZero() || time.Since(capturedAt) > maxAge) {
 		return engine.MapResult{}, fmt.Errorf("latest CoinGlass capture is stale: %s", capturedAt.Format(time.RFC3339))
 	}
 	var data struct {
 		LastPrice float64            `json:"lastPrice"`
 		LiqMapV2  map[string][][]any `json:"liqMapV2"`
 	}
-	if err = json.Unmarshal(selected.Data, &data); err != nil {
+	if err := json.Unmarshal(selected.Data, &data); err != nil {
 		return engine.MapResult{}, fmt.Errorf("decode CoinGlass %s liquidation map: %w", symbol, err)
 	}
 	if data.LastPrice <= 0 || len(data.LiqMapV2) == 0 {
@@ -293,6 +316,84 @@ func (c *Capturer) LiquidationMap(symbol string, maxAge time.Duration) (engine.M
 		LiquidationBelowUSD:  belowUSD,
 		LiquidationDirection: direction,
 	}, nil
+}
+
+func parsedMapSucceeded(item ParsedResponse) bool {
+	if item.Code != "0" || !item.Success || !json.Valid(item.Data) {
+		return false
+	}
+	var data struct {
+		LastPrice float64            `json:"lastPrice"`
+		LiqMapV2  map[string][][]any `json:"liqMapV2"`
+	}
+	if json.Unmarshal(item.Data, &data) != nil || data.LastPrice <= 0 {
+		return false
+	}
+	allowed := map[int]bool{10: true, 25: true, 50: true, 100: true}
+	for price, rows := range data.LiqMapV2 {
+		if parsedPrice, err := strconv.ParseFloat(price, 64); err != nil || parsedPrice <= 0 {
+			continue
+		}
+		for _, row := range rows {
+			if len(row) < 3 {
+				continue
+			}
+			amount, amountOK := row[1].(float64)
+			leverage, leverageOK := row[2].(float64)
+			if amountOK && amount > 0 && leverageOK && allowed[int(leverage)] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *Capturer) latestHistoricalMap(symbol string) (ParsedResponse, bool, error) {
+	c.historyMu.Lock()
+	defer c.historyMu.Unlock()
+	now := time.Now()
+	if c.historyMaps == nil || now.Sub(c.historyLoaded) >= time.Minute {
+		maps := make(map[string]ParsedResponse)
+		entries, err := os.ReadDir(c.dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ParsedResponse{}, false, fmt.Errorf("read CoinGlass capture history: %w", err)
+		}
+		for index := len(entries) - 1; index >= 0; index-- {
+			entry := entries[index]
+			if entry.IsDir() || !isCaptureName(entry.Name()) {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || now.Sub(info.ModTime()) > domain.CoinGlassCaptureRetention {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(c.dir, entry.Name()))
+			if err != nil {
+				continue
+			}
+			var capture Result
+			if json.Unmarshal(data, &capture) != nil {
+				continue
+			}
+			for _, item := range capture.Parsed {
+				key := strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(item.Symbol)), "USDT")
+				if key == "" || item.Scope != "binance" || !parsedMapSucceeded(item) {
+					continue
+				}
+				if _, exists := maps[key]; exists {
+					continue
+				}
+				if item.CapturedAt.IsZero() {
+					item.CapturedAt = capture.CapturedAt
+				}
+				maps[key] = item
+			}
+		}
+		c.historyMaps = maps
+		c.historyLoaded = now
+	}
+	item, ok := c.historyMaps[symbol]
+	return item, ok, nil
 }
 
 func liquidationDirection(bins []domain.MapBin, markPrice float64) (aboveUSD, belowUSD float64, direction string) {
@@ -377,6 +478,9 @@ func mergeParsedResponses(previous, current []ParsedResponse, capturedAt time.Ti
 	for _, item := range current {
 		key := strings.ToUpper(item.Symbol) + "|" + strings.ToLower(item.Scope)
 		if index, ok := positions[key]; ok {
+			if parsedResponseSucceeded(merged[index]) && !parsedResponseSucceeded(item) {
+				continue
+			}
 			merged[index] = item
 			continue
 		}
@@ -384,6 +488,16 @@ func mergeParsedResponses(previous, current []ParsedResponse, capturedAt time.Ti
 		merged = append(merged, item)
 	}
 	return merged
+}
+
+func parsedResponseSucceeded(item ParsedResponse) bool {
+	if item.Code != "0" || !item.Success || !json.Valid(item.Data) || string(item.Data) == "null" {
+		return false
+	}
+	if item.Scope == "binance" {
+		return parsedMapSucceeded(item)
+	}
+	return true
 }
 
 func decodeMapResponses(conn *websocket.Conn, id int, symbols []string) ([]ParsedResponse, error) {

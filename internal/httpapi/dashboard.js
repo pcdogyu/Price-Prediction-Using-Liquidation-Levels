@@ -1279,8 +1279,8 @@ function renderLiquidationTop3(map, range) {
     if (chartSignalPreferences[preference] === false) return;
     const span = document.createElement('span');
     span.className = className;
-    span.textContent = label + '：' + (peaks.length ? peaks.map((peak, index) => (index + 1) + ') ' + money(peak.price) + (range && peak.price > range[1] ? ' ↑视野外' : range && peak.price < range[0] ? ' ↓视野外' : '')).join(' / ') : '—');
-    span.title = peaks.map((peak, index) => (index + 1) + ') ' + money(peak.price) + ' · $' + compact(peak.amount_usd)).join('\n');
+    span.textContent = label + (map.stale ? '（旧快照）' : '') + '：' + (peaks.length ? peaks.map((peak, index) => (index + 1) + ') ' + money(peak.price) + (range && peak.price > range[1] ? ' ↑视野外' : range && peak.price < range[0] ? ' ↓视野外' : '')).join(' / ') : '—');
+    span.title = (map.captured_at ? '抓取时间 ' + when(map.captured_at) + '\n' : '') + peaks.map((peak, index) => (index + 1) + ') ' + money(peak.price) + ' · $' + compact(peak.amount_usd)).join('\n');
     container.appendChild(span);
   });
 }
@@ -1522,7 +1522,7 @@ function draw(view, map, signal, volume) {
     : '可视窗口成交额不可用';
   const leverageText = (map?.leverages || []).map(value => value + '×').join('/');
   const coinGlassMap = map?.data_source === 'coinglass_binance_liqmap';
-  const liquidationName = coinGlassMap ? 'CoinGlass Binance 清算墙' : map?.refresh_pending ? 'CoinGlass 清算墙后台刷新中' : 'CoinGlass 清算墙不可用';
+  const liquidationName = coinGlassMap ? (map.stale ? 'CoinGlass Binance 清算墙（旧快照，后台刷新中）' : 'CoinGlass Binance 清算墙') : map?.refresh_pending ? 'CoinGlass 清算墙后台刷新中' : 'CoinGlass 清算墙不可用';
   const range = currentRange(candles, renderedVolume);
   const candleCountText = candles.length < chart.visibleCount ? 'K线 ' + candles.length + '/' + chart.visibleCount + '根' : 'K线 ' + chart.visibleCount + '根';
   const marketSourceText = view?.remote_syncing ? '本地K线 · Binance后台同步中' : view?.remote_sync_error ? '本地K线 · Binance同步失败，等待重试' : String(view?.source || '').includes('local') ? '本地K线' : '';

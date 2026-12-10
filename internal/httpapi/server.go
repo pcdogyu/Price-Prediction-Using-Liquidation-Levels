@@ -534,6 +534,8 @@ func (s *Server) liquidationMap(w http.ResponseWriter, r *http.Request) {
 		}
 		if m.CapturedAt == nil || time.Since(*m.CapturedAt) > freshFor {
 			s.requestCoinGlassCapture(sym)
+			m.Stale = true
+			m.RefreshPending = true
 		}
 		writeJSON(w, http.StatusOK, m)
 		return

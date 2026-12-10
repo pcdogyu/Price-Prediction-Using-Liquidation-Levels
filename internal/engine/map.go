@@ -31,6 +31,8 @@ type MapResult struct {
 	Upper                *domain.Wall             `json:"upper_wall,omitempty"`
 	Lower                *domain.Wall             `json:"lower_wall,omitempty"`
 	CapturedAt           *time.Time               `json:"captured_at,omitempty"`
+	Stale                bool                     `json:"stale,omitempty"`
+	RefreshPending       bool                     `json:"refresh_pending,omitempty"`
 	TopLong              []domain.LiquidationPeak `json:"top_long_liquidations,omitempty"`
 	TopShort             []domain.LiquidationPeak `json:"top_short_liquidations,omitempty"`
 	LiquidationAboveUSD  float64                  `json:"liquidation_above_usd"`

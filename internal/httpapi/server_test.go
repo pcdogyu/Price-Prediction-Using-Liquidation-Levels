@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -44,6 +45,75 @@ func testService(t *testing.T, cfg config.Config, logger *slog.Logger, logs *obs
 		t.Fatal(err)
 	}
 	return srv, st
+}
+
+func TestLiquidationMapServesHistoricalSnapshotWhileRefreshIsPending(t *testing.T) {
+	srv, st := testService(t, config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	defer st.Close()
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	previousAt := now.Add(-time.Hour)
+	good := coinglass.Result{
+		CapturedAt: previousAt,
+		Parsed: []coinglass.ParsedResponse{{
+			Symbol: "ETH", Scope: "binance", Code: "0", Success: true, CapturedAt: previousAt,
+			Data: json.RawMessage(`{"lastPrice":100,"liqMapV2":{"90":[[0,1500,10]],"110":[[1,5000,25]]}}`),
+		}},
+	}
+	failed := coinglass.Result{
+		CapturedAt: now,
+		Parsed: []coinglass.ParsedResponse{{
+			Symbol: "ETH", Scope: "binance", Code: "40000", Success: false, CapturedAt: now,
+			Data: json.RawMessage(`null`),
+		}},
+	}
+	for path, result := range map[string]coinglass.Result{
+		filepath.Join(dir, "coinglass-"+previousAt.Format("20060102T150405.000000000Z")+".json"): good,
+		filepath.Join(dir, "latest.json"): failed,
+	} {
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv.cg = coinglass.New("", dir)
+	started := make(chan string, 1)
+	srv.cgCapture = func(_ context.Context, symbol string) (coinglass.Result, error) {
+		started <- symbol
+		return coinglass.Result{}, nil
+	}
+
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/map?symbol=ETHUSDT", nil)
+	w := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("historical map status=%d body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		DataSource     string          `json:"data_source"`
+		CapturedAt     *time.Time      `json:"captured_at"`
+		MarkPrice      float64         `json:"mark_price"`
+		Bins           []domain.MapBin `json:"bins"`
+		Stale          bool            `json:"stale"`
+		RefreshPending bool            `json:"refresh_pending"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.DataSource != "coinglass_binance_liqmap" || body.CapturedAt == nil || !body.CapturedAt.Equal(previousAt) || body.MarkPrice != 100 || len(body.Bins) != 2 || !body.Stale || !body.RefreshPending {
+		t.Fatalf("map response=%+v", body)
+	}
+	select {
+	case symbol := <-started:
+		if symbol != "ETHUSDT" {
+			t.Fatalf("refresh symbol=%q", symbol)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stale map did not start a background refresh")
+	}
 }
 
 func TestSecurityHeadersPermitOnlyEmbeddedCharts(t *testing.T) {

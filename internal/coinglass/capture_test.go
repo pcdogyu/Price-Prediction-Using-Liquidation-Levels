@@ -159,6 +159,67 @@ func TestCaptureStoresMapResponses(t *testing.T) {
 	}
 }
 
+func TestLiquidationMapFallsBackToRecentSuccessfulCapture(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	previousAt := now.Add(-48 * time.Hour)
+	good := Result{
+		CapturedAt: previousAt,
+		Parsed: []ParsedResponse{{
+			Symbol: "ETH", Scope: "binance", Code: "0", Success: true,
+			CapturedAt: previousAt,
+			Data:       json.RawMessage(`{"lastPrice":100,"liqMapV2":{"90":[[0,1500,10]],"110":[[1,5000,25]]}}`),
+		}},
+	}
+	failed := Result{
+		CapturedAt: now,
+		Parsed: []ParsedResponse{{
+			Symbol: "ETH", Scope: "binance", Code: "40000", Success: false,
+			CapturedAt: now,
+			Data:       json.RawMessage(`null`),
+		}},
+	}
+	for path, result := range map[string]Result{
+		filepath.Join(dir, capturePrefix+previousAt.Format("20060102T150405.000000000Z")+".json"): good,
+		filepath.Join(dir, "latest.json"): failed,
+	} {
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	capturer := New("", dir)
+	result, err := capturer.LiquidationMap("ETHUSDT", 0)
+	if err != nil {
+		t.Fatalf("historical CoinGlass map error=%v", err)
+	}
+	if result.CapturedAt == nil || !result.CapturedAt.Equal(previousAt) || result.MarkPrice != 100 || len(result.Bins) != 2 {
+		t.Fatalf("historical CoinGlass map=%+v", result)
+	}
+	if _, err = capturer.LiquidationMap("ETHUSDT", 2*time.Hour); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("stale map should remain unavailable to freshness-limited callers: %v", err)
+	}
+}
+
+func TestMergeParsedResponsesKeepsLastSuccessfulMap(t *testing.T) {
+	previous := ParsedResponse{
+		Symbol: "ETH", Scope: "binance", Code: "0", Success: true,
+		Data: json.RawMessage(`{"lastPrice":100,"liqMapV2":{"90":[[0,1500,10]]}}`),
+	}
+	failed := ParsedResponse{
+		Symbol: "ETH", Scope: "binance", Code: "40000", Success: false,
+		Data: json.RawMessage(`null`),
+	}
+	merged := mergeParsedResponses([]ParsedResponse{previous}, []ParsedResponse{failed}, time.Now())
+	if len(merged) != 1 || merged[0].Code != "0" || !merged[0].Success {
+		t.Fatalf("failed refresh replaced successful map: %+v", merged)
+	}
+}
+
 func TestNormalizeCaptureSymbols(t *testing.T) {
 	symbols, err := normalizeCaptureSymbols("btc", "BTCUSDT", "SOLUSDT")
 	if err != nil || strings.Join(symbols, ",") != "BTC,SOL" {
