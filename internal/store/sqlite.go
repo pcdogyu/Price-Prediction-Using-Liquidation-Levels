@@ -1237,16 +1237,15 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	levelStatement, err := tx.PrepareContext(ctx, `INSERT INTO volume_profile_levels(symbol,session_ts,price_key,price,volume_usd,trade_count,last_trade_ts) VALUES(?,?,?,?,?,?,?) ON CONFLICT(symbol,session_ts,price_key) DO UPDATE SET volume_usd=volume_profile_levels.volume_usd+excluded.volume_usd,trade_count=volume_profile_levels.trade_count+excluded.trade_count,last_trade_ts=MAX(volume_profile_levels.last_trade_ts,excluded.last_trade_ts)`)
-	if err != nil {
-		return err
-	}
-	defer levelStatement.Close()
 	type priceAggregate struct {
 		price       float64
 		volumeUSD   float64
 		tradeCount  int64
 		lastTradeMS int64
+	}
+	type priceLevel struct {
+		key       string
+		aggregate priceAggregate
 	}
 	byPrice := make(map[string]priceAggregate)
 	for _, trade := range trades {
@@ -1271,9 +1270,36 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 			lastTradeMS = tradeMS
 		}
 	}
+	levels := make([]priceLevel, 0, len(byPrice))
 	for priceKey, aggregate := range byPrice {
-		if _, err = levelStatement.ExecContext(ctx, symbol, key, priceKey, aggregate.price, aggregate.volumeUSD, aggregate.tradeCount, aggregate.lastTradeMS); err != nil {
-			return err
+		levels = append(levels, priceLevel{key: priceKey, aggregate: aggregate})
+	}
+	// A 128-row statement uses 896 bind variables, below SQLite's traditional
+	// 999-parameter limit. This avoids one database/sql and SQLite statement
+	// execution per price level while keeping one transaction per input batch.
+	const levelBatchSize = 128
+	for start := 0; start < len(levels); start += levelBatchSize {
+		end := start + levelBatchSize
+		if end > len(levels) {
+			end = len(levels)
+		}
+		batch := levels[start:end]
+		args := make([]any, 0, len(batch)*7)
+		for _, level := range batch {
+			aggregate := level.aggregate
+			args = append(args, symbol, key, level.key, aggregate.price, aggregate.volumeUSD, aggregate.tradeCount, aggregate.lastTradeMS)
+		}
+		statement, prepareErr := tx.PrepareContext(ctx, aggregateTradeLevelsUpsertSQL(len(batch)))
+		if prepareErr != nil {
+			return prepareErr
+		}
+		_, execErr := statement.ExecContext(ctx, args...)
+		closeErr := statement.Close()
+		if execErr != nil {
+			return execErr
+		}
+		if closeErr != nil {
+			return closeErr
 		}
 	}
 	completed := oldComplete != 0 || complete
@@ -1282,6 +1308,20 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 		return err
 	}
 	return tx.Commit()
+}
+
+func aggregateTradeLevelsUpsertSQL(rows int) string {
+	var query strings.Builder
+	query.Grow(280 + rows*16)
+	query.WriteString(`INSERT INTO volume_profile_levels(symbol,session_ts,price_key,price,volume_usd,trade_count,last_trade_ts) VALUES`)
+	for row := 0; row < rows; row++ {
+		if row > 0 {
+			query.WriteByte(',')
+		}
+		query.WriteString("(?,?,?,?,?,?,?)")
+	}
+	query.WriteString(` ON CONFLICT(symbol,session_ts,price_key) DO UPDATE SET volume_usd=volume_profile_levels.volume_usd+excluded.volume_usd,trade_count=volume_profile_levels.trade_count+excluded.trade_count,last_trade_ts=MAX(volume_profile_levels.last_trade_ts,excluded.last_trade_ts)`)
+	return query.String()
 }
 
 func (s *Store) VolumeProfileLevels(ctx context.Context, symbol string, sessionStart time.Time) ([]volumeprofile.Level, int64, time.Time, bool, error) {

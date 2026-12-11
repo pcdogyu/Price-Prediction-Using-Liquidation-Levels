@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -292,6 +293,51 @@ func TestVolumeProfileTradesAreAtomicAndDeduplicated(t *testing.T) {
 	lastID, through, complete, err = s.VolumeProfileCursor(ctx, "BTCUSDT", start)
 	if err != nil || lastID != 12 || !through.Equal(start.Add(3*time.Second)) || !complete {
 		t.Fatalf("cursor last=%d through=%v complete=%v err=%v", lastID, through, complete, err)
+	}
+}
+
+func TestVolumeProfileTradesBatchUniquePriceLevels(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "batched-volume-profile.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	start := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+	trades := make([]domain.AggregateTrade, 0, 300)
+	for index := 1; index <= 300; index++ {
+		trades = append(trades, domain.AggregateTrade{ID: int64(index), Symbol: "BTCUSDT", Time: start.Add(time.Duration(index) * time.Second),
+			Price: float64(index), PriceText: strconv.Itoa(index), Quantity: 1})
+	}
+	// Three hundred unique prices require three SQL batches at the configured
+	// batch size, including a partial final batch.
+	if err = s.ApplyAggregateTrades(ctx, "BTCUSDT", start, trades, true); err != nil {
+		t.Fatal(err)
+	}
+	levels, lastID, through, complete, err := s.VolumeProfileLevels(ctx, "BTCUSDT", start)
+	if err != nil || len(levels) != 300 || lastID != 300 || !through.Equal(start.Add(300*time.Second)) || !complete {
+		t.Fatalf("levels=%d last=%d through=%v complete=%v err=%v", len(levels), lastID, through, complete, err)
+	}
+	if levels[0].Price != 1 || levels[0].VolumeUSD != 1 || levels[128].Price != 129 || levels[128].VolumeUSD != 129 {
+		t.Fatalf("batch-boundary levels were not persisted: first=%+v price129=%+v", levels[0], levels[128])
+	}
+
+	updates := []domain.AggregateTrade{
+		{ID: 301, Symbol: "BTCUSDT", Time: start.Add(301 * time.Second), Price: 1, PriceText: "1", Quantity: 2},
+		{ID: 302, Symbol: "BTCUSDT", Time: start.Add(302 * time.Second), Price: 129, PriceText: "129", Quantity: 3},
+	}
+	if err = s.ApplyAggregateTrades(ctx, "BTCUSDT", start, updates, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ApplyAggregateTrades(ctx, "BTCUSDT", start, updates, true); err != nil {
+		t.Fatal(err)
+	}
+	levels, lastID, through, complete, err = s.VolumeProfileLevels(ctx, "BTCUSDT", start)
+	if err != nil || len(levels) != 300 || lastID != 302 || !through.Equal(start.Add(302*time.Second)) || !complete {
+		t.Fatalf("levels=%d last=%d through=%v complete=%v err=%v", len(levels), lastID, through, complete, err)
+	}
+	if levels[0].VolumeUSD != 3 || levels[128].VolumeUSD != 516 {
+		t.Fatalf("conflicting level totals differ: first=%+v price129=%+v", levels[0], levels[128])
 	}
 }
 
