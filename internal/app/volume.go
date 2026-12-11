@@ -558,13 +558,17 @@ func (s *Service) applyLiveAggregateTrades(ctx context.Context, trades []domain.
 	}
 	groups := make(map[groupKey][]domain.AggregateTrade)
 	sessions := make(map[groupKey]volumeprofile.Session)
+	var session volumeprofile.Session
 	for _, trade := range trades {
 		if !s.volumeRequestedSymbol(trade.Symbol) {
 			continue
 		}
-		session, err := volumeprofile.SessionAt(trade.Time)
-		if err != nil {
-			return err
+		if trade.Time.Before(session.Start) || !trade.Time.Before(session.End) {
+			var err error
+			session, err = volumeprofile.SessionAt(trade.Time)
+			if err != nil {
+				return err
+			}
 		}
 		key := groupKey{trade.Symbol, session.Start.UnixMilli()}
 		groups[key] = append(groups[key], trade)

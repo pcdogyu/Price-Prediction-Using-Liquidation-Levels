@@ -15,6 +15,38 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/volumeprofile"
 )
 
+func TestUpsertCandlesAcrossBatchesPreservesMarketMetrics(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "candles.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	const symbol = "BTCUSDT"
+	rows := make([]domain.Candle, candleUpsertBatchSize, candleUpsertBatchSize+2)
+	for i := range rows {
+		rows[i] = domain.Candle{Exchange: "binance", Symbol: symbol, Time: base.Add(time.Duration(i) * time.Minute), Close: 100}
+	}
+	rows[0].OpenInterestUSD = 1000
+	rows[0].FundingRate = 0.001
+	rows[0].LongShortRatio = 1.25
+	rows = append(rows,
+		domain.Candle{Exchange: "binance", Symbol: symbol, Time: base, Close: 101},
+		domain.Candle{Exchange: "binance", Symbol: symbol, Time: base, Close: 102},
+	)
+	if err := s.UpsertCandles(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Candles(ctx, symbol, base)
+	if err != nil || len(got) != candleUpsertBatchSize {
+		t.Fatalf("stored %d candles, err=%v", len(got), err)
+	}
+	if c := got[0]; c.Close != 102 || c.OpenInterestUSD != 1000 || c.FundingRate != 0.001 || c.LongShortRatio != 1.25 {
+		t.Fatalf("unexpected candle after repeated updates: %+v", c)
+	}
+}
+
 func TestRetentionIndexesAndBatchedCleanup(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "retention.db"))
 	if err != nil {

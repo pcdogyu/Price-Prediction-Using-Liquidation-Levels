@@ -978,6 +978,8 @@ func hasColumnOn(ctx context.Context, db *sql.DB, table, column string) bool {
 	return false
 }
 
+const candleUpsertBatchSize = 64 // 12 parameters per candle, below SQLite's 999-variable limit.
+
 func (s *Store) UpsertCandles(ctx context.Context, cs []domain.Candle) error {
 	if len(cs) == 0 {
 		return nil
@@ -987,16 +989,21 @@ func (s *Store) UpsertCandles(ctx context.Context, cs []domain.Candle) error {
 		return err
 	}
 	defer tx.Rollback()
-	q := `INSERT INTO candles(exchange,symbol,ts,open,high,low,close,volume_usd,taker_buy_usd,open_interest_usd,funding_rate,long_short_ratio) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(exchange,symbol,ts) DO UPDATE SET open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,volume_usd=excluded.volume_usd,taker_buy_usd=excluded.taker_buy_usd,open_interest_usd=CASE WHEN excluded.open_interest_usd>0 THEN excluded.open_interest_usd ELSE candles.open_interest_usd END,funding_rate=CASE WHEN excluded.funding_rate!=0 THEN excluded.funding_rate ELSE candles.funding_rate END,long_short_ratio=CASE WHEN excluded.long_short_ratio>0 THEN excluded.long_short_ratio ELSE candles.long_short_ratio END`
-	st, err := tx.PrepareContext(ctx, q)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	for _, c := range cs {
-		if _, err = st.ExecContext(ctx, c.Exchange, c.Symbol, c.Time.UTC().UnixMilli(), c.Open, c.High, c.Low, c.Close, c.VolumeUSD, c.TakerBuyUSD, c.OpenInterestUSD, c.FundingRate, c.LongShortRatio); err != nil {
+	const insert = `INSERT INTO candles(exchange,symbol,ts,open,high,low,close,volume_usd,taker_buy_usd,open_interest_usd,funding_rate,long_short_ratio) VALUES`
+	const row = `(?,?,?,?,?,?,?,?,?,?,?,?)`
+	const conflict = ` ON CONFLICT(exchange,symbol,ts) DO UPDATE SET open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,volume_usd=excluded.volume_usd,taker_buy_usd=excluded.taker_buy_usd,open_interest_usd=CASE WHEN excluded.open_interest_usd>0 THEN excluded.open_interest_usd ELSE candles.open_interest_usd END,funding_rate=CASE WHEN excluded.funding_rate!=0 THEN excluded.funding_rate ELSE candles.funding_rate END,long_short_ratio=CASE WHEN excluded.long_short_ratio>0 THEN excluded.long_short_ratio ELSE candles.long_short_ratio END`
+	args := make([]any, 0, 12*min(len(cs), candleUpsertBatchSize))
+	for len(cs) > 0 {
+		size := min(len(cs), candleUpsertBatchSize)
+		args = args[:0]
+		for _, c := range cs[:size] {
+			args = append(args, c.Exchange, c.Symbol, c.Time.UnixMilli(), c.Open, c.High, c.Low, c.Close, c.VolumeUSD, c.TakerBuyUSD, c.OpenInterestUSD, c.FundingRate, c.LongShortRatio)
+		}
+		q := insert + strings.Repeat(row+",", size-1) + row + conflict
+		if _, err = tx.ExecContext(ctx, q, args...); err != nil {
 			return err
 		}
+		cs = cs[size:]
 	}
 	return tx.Commit()
 }
