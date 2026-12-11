@@ -30,8 +30,10 @@ type Store struct {
 	settingsDB *sql.DB
 	authDB     *sql.DB
 
-	volumeLevelUpsertMu sync.Mutex
-	volumeLevelUpsert   *sql.Stmt
+	volumeStatementsMu sync.Mutex
+	volumeLevelUpsert  *sql.Stmt
+	volumeCursorSelect *sql.Stmt
+	volumeCursorUpsert *sql.Stmt
 }
 
 func Open(path string) (*Store, error) {
@@ -501,12 +503,16 @@ func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.volumeLevelUpsertMu.Lock()
-	volumeLevelUpsert := s.volumeLevelUpsert
+	s.volumeStatementsMu.Lock()
+	volumeStatements := []*sql.Stmt{s.volumeLevelUpsert, s.volumeCursorSelect, s.volumeCursorUpsert}
 	s.volumeLevelUpsert = nil
-	s.volumeLevelUpsertMu.Unlock()
-	if volumeLevelUpsert != nil {
-		_ = volumeLevelUpsert.Close()
+	s.volumeCursorSelect = nil
+	s.volumeCursorUpsert = nil
+	s.volumeStatementsMu.Unlock()
+	for _, statement := range volumeStatements {
+		if statement != nil {
+			_ = statement.Close()
+		}
 	}
 	if s.alertsDB != nil && s.alertsDB != s.db && s.alertsDB != s.marketDB {
 		if err := s.alertsDB.Close(); err != nil {
@@ -1237,13 +1243,9 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 	}
 	const levelBatchSize = 128
 	sort.Slice(trades, func(i, j int) bool { return trades[i].ID < trades[j].ID })
-	var cachedStatement *sql.Stmt
-	if len(trades) >= levelBatchSize {
-		cached, err := s.volumeLevelUpsertStatement(ctx, levelBatchSize)
-		if err != nil {
-			return err
-		}
-		cachedStatement = cached
+	cursorSelect, levelUpsert, cursorUpsert, err := s.volumeProfileStatements(ctx, levelBatchSize)
+	if err != nil {
+		return err
 	}
 	tx, err := s.volume().BeginTx(ctx, nil)
 	if err != nil {
@@ -1253,9 +1255,14 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 	key := sessionStart.UTC().UnixMilli()
 	var lastID, lastTradeMS int64
 	var oldComplete int
-	err = tx.QueryRowContext(ctx, `SELECT last_agg_id,last_trade_ts,complete FROM volume_profile_cursors WHERE symbol=? AND session_ts=?`, symbol, key).Scan(&lastID, &lastTradeMS, &oldComplete)
+	cursorSelectTx := tx.StmtContext(ctx, cursorSelect)
+	err = cursorSelectTx.QueryRowContext(ctx, symbol, key).Scan(&lastID, &lastTradeMS, &oldComplete)
+	closeErr := cursorSelectTx.Close()
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	type priceAggregate struct {
 		price       float64
@@ -1295,28 +1302,23 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 		levels = append(levels, priceLevel{key: priceKey, aggregate: aggregate})
 	}
 	// A 128-row statement uses 896 bind variables, below SQLite's traditional
-	// 999-parameter limit. This avoids one database/sql and SQLite statement
-	// execution per price level while keeping one transaction per input batch.
+	// 999-parameter limit. Null-key padding lets full and tail batches reuse the
+	// same statement and avoids per-level executions.
 	for start := 0; start < len(levels); start += levelBatchSize {
 		end := start + levelBatchSize
 		if end > len(levels) {
 			end = len(levels)
 		}
 		batch := levels[start:end]
-		args := make([]any, 0, len(batch)*7)
+		args := make([]any, 0, levelBatchSize*7)
 		for _, level := range batch {
 			aggregate := level.aggregate
 			args = append(args, symbol, key, level.key, aggregate.price, aggregate.volumeUSD, aggregate.tradeCount, aggregate.lastTradeMS)
 		}
-		var statement *sql.Stmt
-		if len(batch) == levelBatchSize && cachedStatement != nil {
-			statement = tx.StmtContext(ctx, cachedStatement)
-		} else {
-			statement, err = tx.PrepareContext(ctx, aggregateTradeLevelsUpsertSQL(len(batch)))
-			if err != nil {
-				return err
-			}
+		for padding := len(batch); padding < levelBatchSize; padding++ {
+			args = append(args, symbol, key, nil, nil, nil, nil, nil)
 		}
+		statement := tx.StmtContext(ctx, levelUpsert)
 		_, execErr := statement.ExecContext(ctx, args...)
 		closeErr := statement.Close()
 		if execErr != nil {
@@ -1327,38 +1329,58 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 		}
 	}
 	completed := oldComplete != 0 || complete
-	_, err = tx.ExecContext(ctx, `INSERT INTO volume_profile_cursors(symbol,session_ts,last_agg_id,last_trade_ts,complete,updated_ts) VALUES(?,?,?,?,?,?) ON CONFLICT(symbol,session_ts) DO UPDATE SET last_agg_id=MAX(volume_profile_cursors.last_agg_id,excluded.last_agg_id),last_trade_ts=MAX(volume_profile_cursors.last_trade_ts,excluded.last_trade_ts),complete=excluded.complete,updated_ts=excluded.updated_ts`, symbol, key, lastID, lastTradeMS, boolInt(completed), time.Now().UTC().UnixMilli())
+	statement := tx.StmtContext(ctx, cursorUpsert)
+	_, err = statement.ExecContext(ctx, symbol, key, lastID, lastTradeMS, boolInt(completed), time.Now().UTC().UnixMilli())
+	closeErr = statement.Close()
 	if err != nil {
 		return err
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	return tx.Commit()
 }
 
-func (s *Store) volumeLevelUpsertStatement(ctx context.Context, rows int) (*sql.Stmt, error) {
-	s.volumeLevelUpsertMu.Lock()
-	defer s.volumeLevelUpsertMu.Unlock()
-	if s.volumeLevelUpsert != nil {
-		return s.volumeLevelUpsert, nil
+func (s *Store) volumeProfileStatements(ctx context.Context, rows int) (*sql.Stmt, *sql.Stmt, *sql.Stmt, error) {
+	// Prepare before BeginTx: the volume database may allow only one connection,
+	// so preparing while a transaction holds it would wait on itself.
+	s.volumeStatementsMu.Lock()
+	defer s.volumeStatementsMu.Unlock()
+	if s.volumeLevelUpsert != nil && s.volumeCursorSelect != nil && s.volumeCursorUpsert != nil {
+		return s.volumeCursorSelect, s.volumeLevelUpsert, s.volumeCursorUpsert, nil
 	}
-	statement, err := s.volume().PrepareContext(ctx, aggregateTradeLevelsUpsertSQL(rows))
+	selectStatement, err := s.volume().PrepareContext(ctx, `SELECT last_agg_id,last_trade_ts,complete FROM volume_profile_cursors WHERE symbol=? AND session_ts=?`)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	s.volumeLevelUpsert = statement
-	return statement, nil
+	levelStatement, err := s.volume().PrepareContext(ctx, aggregateTradeLevelsUpsertSQL(rows))
+	if err != nil {
+		_ = selectStatement.Close()
+		return nil, nil, nil, err
+	}
+	cursorStatement, err := s.volume().PrepareContext(ctx, `INSERT INTO volume_profile_cursors(symbol,session_ts,last_agg_id,last_trade_ts,complete,updated_ts) VALUES(?,?,?,?,?,?) ON CONFLICT(symbol,session_ts) DO UPDATE SET last_agg_id=MAX(volume_profile_cursors.last_agg_id,excluded.last_agg_id),last_trade_ts=MAX(volume_profile_cursors.last_trade_ts,excluded.last_trade_ts),complete=excluded.complete,updated_ts=excluded.updated_ts`)
+	if err != nil {
+		_ = levelStatement.Close()
+		_ = selectStatement.Close()
+		return nil, nil, nil, err
+	}
+	s.volumeCursorSelect = selectStatement
+	s.volumeLevelUpsert = levelStatement
+	s.volumeCursorUpsert = cursorStatement
+	return selectStatement, levelStatement, cursorStatement, nil
 }
 
 func aggregateTradeLevelsUpsertSQL(rows int) string {
 	var query strings.Builder
 	query.Grow(280 + rows*16)
-	query.WriteString(`INSERT INTO volume_profile_levels(symbol,session_ts,price_key,price,volume_usd,trade_count,last_trade_ts) VALUES`)
+	query.WriteString(`INSERT INTO volume_profile_levels(symbol,session_ts,price_key,price,volume_usd,trade_count,last_trade_ts) SELECT column1,column2,column3,column4,column5,column6,column7 FROM (VALUES`)
 	for row := 0; row < rows; row++ {
 		if row > 0 {
 			query.WriteByte(',')
 		}
 		query.WriteString("(?,?,?,?,?,?,?)")
 	}
-	query.WriteString(` ON CONFLICT(symbol,session_ts,price_key) DO UPDATE SET volume_usd=volume_profile_levels.volume_usd+excluded.volume_usd,trade_count=volume_profile_levels.trade_count+excluded.trade_count,last_trade_ts=MAX(volume_profile_levels.last_trade_ts,excluded.last_trade_ts)`)
+	query.WriteString(`) WHERE column3 IS NOT NULL ON CONFLICT(symbol,session_ts,price_key) DO UPDATE SET volume_usd=volume_profile_levels.volume_usd+excluded.volume_usd,trade_count=volume_profile_levels.trade_count+excluded.trade_count,last_trade_ts=MAX(volume_profile_levels.last_trade_ts,excluded.last_trade_ts)`)
 	return query.String()
 }
 

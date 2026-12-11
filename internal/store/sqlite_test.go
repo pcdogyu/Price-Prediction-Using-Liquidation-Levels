@@ -362,13 +362,15 @@ func TestVolumeProfileFullBatchStatementReused(t *testing.T) {
 		}
 	}
 	applyBatch(0)
-	cachedStatement := s.volumeLevelUpsert
-	if cachedStatement == nil {
-		t.Fatal("full-batch upsert statement was not cached")
+	cachedLevelStatement := s.volumeLevelUpsert
+	cachedCursorSelect := s.volumeCursorSelect
+	cachedCursorUpsert := s.volumeCursorUpsert
+	if cachedLevelStatement == nil || cachedCursorSelect == nil || cachedCursorUpsert == nil {
+		t.Fatal("volume profile statements were not cached")
 	}
 	applyBatch(1)
-	if got := s.volumeLevelUpsert; got != cachedStatement {
-		t.Fatal("full-batch upsert statement was replaced instead of reused")
+	if s.volumeLevelUpsert != cachedLevelStatement || s.volumeCursorSelect != cachedCursorSelect || s.volumeCursorUpsert != cachedCursorUpsert {
+		t.Fatal("volume profile statements were replaced instead of reused")
 	}
 }
 
