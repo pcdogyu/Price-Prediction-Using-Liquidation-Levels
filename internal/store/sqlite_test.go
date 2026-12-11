@@ -341,6 +341,37 @@ func TestVolumeProfileTradesBatchUniquePriceLevels(t *testing.T) {
 	}
 }
 
+func TestVolumeProfileFullBatchStatementReused(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "cached-volume-profile.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	start := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+	applyBatch := func(batch int) {
+		trades := make([]domain.AggregateTrade, 0, 128)
+		for index := 1; index <= 128; index++ {
+			id := int64(batch*128 + index)
+			price := float64(batch*128 + index)
+			trades = append(trades, domain.AggregateTrade{ID: id, Symbol: "BTCUSDT", Time: start.Add(time.Duration(id) * time.Second),
+				Price: price, PriceText: strconv.FormatFloat(price, 'f', -1, 64), Quantity: 1})
+		}
+		if err = s.ApplyAggregateTrades(ctx, "BTCUSDT", start, trades, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applyBatch(0)
+	cachedStatement := s.volumeLevelUpsert
+	if cachedStatement == nil {
+		t.Fatal("full-batch upsert statement was not cached")
+	}
+	applyBatch(1)
+	if got := s.volumeLevelUpsert; got != cachedStatement {
+		t.Fatal("full-batch upsert statement was replaced instead of reused")
+	}
+}
+
 func TestOpenReadOnlyReadsExistingHistoryWithoutWriting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.db")
 	writable, err := Open(path)

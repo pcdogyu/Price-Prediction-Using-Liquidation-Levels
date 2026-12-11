@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/authn"
@@ -28,6 +29,9 @@ type Store struct {
 	modelsDB   *sql.DB
 	settingsDB *sql.DB
 	authDB     *sql.DB
+
+	volumeLevelUpsertMu sync.Mutex
+	volumeLevelUpsert   *sql.Stmt
 }
 
 func Open(path string) (*Store, error) {
@@ -496,6 +500,13 @@ func (s *Store) auth() *sql.DB {
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
+	}
+	s.volumeLevelUpsertMu.Lock()
+	volumeLevelUpsert := s.volumeLevelUpsert
+	s.volumeLevelUpsert = nil
+	s.volumeLevelUpsertMu.Unlock()
+	if volumeLevelUpsert != nil {
+		_ = volumeLevelUpsert.Close()
 	}
 	if s.alertsDB != nil && s.alertsDB != s.db && s.alertsDB != s.marketDB {
 		if err := s.alertsDB.Close(); err != nil {
@@ -1224,7 +1235,16 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 	if len(trades) == 0 && !complete {
 		return nil
 	}
+	const levelBatchSize = 128
 	sort.Slice(trades, func(i, j int) bool { return trades[i].ID < trades[j].ID })
+	var cachedStatement *sql.Stmt
+	if len(trades) >= levelBatchSize {
+		cached, err := s.volumeLevelUpsertStatement(ctx, levelBatchSize)
+		if err != nil {
+			return err
+		}
+		cachedStatement = cached
+	}
 	tx, err := s.volume().BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1277,7 +1297,6 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 	// A 128-row statement uses 896 bind variables, below SQLite's traditional
 	// 999-parameter limit. This avoids one database/sql and SQLite statement
 	// execution per price level while keeping one transaction per input batch.
-	const levelBatchSize = 128
 	for start := 0; start < len(levels); start += levelBatchSize {
 		end := start + levelBatchSize
 		if end > len(levels) {
@@ -1289,9 +1308,14 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 			aggregate := level.aggregate
 			args = append(args, symbol, key, level.key, aggregate.price, aggregate.volumeUSD, aggregate.tradeCount, aggregate.lastTradeMS)
 		}
-		statement, prepareErr := tx.PrepareContext(ctx, aggregateTradeLevelsUpsertSQL(len(batch)))
-		if prepareErr != nil {
-			return prepareErr
+		var statement *sql.Stmt
+		if len(batch) == levelBatchSize && cachedStatement != nil {
+			statement = tx.StmtContext(ctx, cachedStatement)
+		} else {
+			statement, err = tx.PrepareContext(ctx, aggregateTradeLevelsUpsertSQL(len(batch)))
+			if err != nil {
+				return err
+			}
 		}
 		_, execErr := statement.ExecContext(ctx, args...)
 		closeErr := statement.Close()
@@ -1308,6 +1332,20 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *Store) volumeLevelUpsertStatement(ctx context.Context, rows int) (*sql.Stmt, error) {
+	s.volumeLevelUpsertMu.Lock()
+	defer s.volumeLevelUpsertMu.Unlock()
+	if s.volumeLevelUpsert != nil {
+		return s.volumeLevelUpsert, nil
+	}
+	statement, err := s.volume().PrepareContext(ctx, aggregateTradeLevelsUpsertSQL(rows))
+	if err != nil {
+		return nil, err
+	}
+	s.volumeLevelUpsert = statement
+	return statement, nil
 }
 
 func aggregateTradeLevelsUpsertSQL(rows int) string {
