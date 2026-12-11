@@ -9116,10 +9116,13 @@ const tvbotHTML = `<!doctype html>
       }
       chartPoints.forEach((point, index) => { point.index = index; });
       const values = chartPoints.map((point) => point.value);
-      const min = Math.min.apply(null, values);
-      const max = Math.max.apply(null, values);
-      const span = max - min || 0.0001;
+      const dataMin = Math.min.apply(null, values);
+      const dataMax = Math.max.apply(null, values);
       const baselineValue = chartPoints[0].value;
+      const symmetricExtent = isAnalysisChart ? Math.max(Math.abs(dataMax - baselineValue), Math.abs(dataMin - baselineValue)) : 0;
+      const min = isAnalysisChart ? baselineValue - symmetricExtent : dataMin;
+      const max = isAnalysisChart ? baselineValue + symmetricExtent : dataMax;
+      const span = isAnalysisChart ? max - min : (max - min || 0.0001);
       const timed = chartPoints.filter((point) => point.date);
       const timeValues = timed.map((point) => point.date.getTime());
       const minTime = timeValues.length ? Math.min.apply(null, timeValues) : 0;
@@ -9130,7 +9133,7 @@ const tvbotHTML = `<!doctype html>
         if (chartPoints.length === 1) return pad.left + plotWidth / 2;
         return pad.left + point.index * plotWidth / Math.max(1, points.length - 1);
       };
-      const y = (v) => pad.top + (max - v) * plotHeight / span;
+      const y = (v) => span > 0 ? pad.top + (max - v) * plotHeight / span : pad.top + plotHeight / 2;
       const positiveColor = "#138a55";
       const negativeColor = "#d64545";
       const colorForDelta = (delta) => Number(delta) < 0 ? negativeColor : positiveColor;
