@@ -739,6 +739,56 @@ func TestTimedOutVolumeSessionResumesFromDurablePageCursor(t *testing.T) {
 	}
 }
 
+func TestVolumeReplayYieldsWithSavedCursorAndFollowsLiveTrades(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "volume-replay-slice.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const symbol = "BTCUSDT"
+	target := time.Date(2026, time.December, 11, 12, 0, 0, 0, time.UTC)
+	session, err := volumeprofile.SessionAt(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trade := func(id int64, at time.Time) domain.AggregateTrade {
+		return domain.AggregateTrade{ID: id, Symbol: symbol, Time: at, Price: 100, Quantity: 1, PriceText: "100"}
+	}
+	if err := st.ApplyAggregateTrades(ctx, symbol, session.Start, []domain.AggregateTrade{trade(1, target)}, false); err != nil {
+		t.Fatal(err)
+	}
+	originalFetch := fetchAggregateTrades
+	t.Cleanup(func() { fetchAggregateTrades = originalFetch })
+	fetchAggregateTrades = func(_ context.Context, _ string, fromID int64, _, _ time.Time) ([]domain.AggregateTrade, error) {
+		rows := make([]domain.AggregateTrade, 1000)
+		for i := range rows {
+			rows[i] = trade(fromID+int64(i), target.Add(time.Second))
+		}
+		return rows, nil
+	}
+	svc := &Service{store: st, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := svc.syncVolumeSessionExclusive(ctx, symbol, target); !errors.Is(err, errVolumeReplayYield) {
+		t.Fatalf("replay error=%v, want yield", err)
+	}
+	wantID := int64(1 + volumeReplayPagesPerTurn*1000)
+	if id, _, complete, err := st.VolumeProfileCursor(ctx, symbol, session.Start); id != wantID || complete || err != nil {
+		t.Fatalf("yielded cursor=%d complete=%v err=%v", id, complete, err)
+	}
+	fetchAggregateTrades = func(_ context.Context, _ string, fromID int64, _, _ time.Time) ([]domain.AggregateTrade, error) {
+		if fromID != wantID+1 {
+			t.Fatalf("resumed from %d, want %d", fromID, wantID+1)
+		}
+		return []domain.AggregateTrade{trade(fromID, target.Add(2*time.Second))}, nil
+	}
+	if err := svc.syncVolumeSessionExclusive(ctx, symbol, target); err != nil {
+		t.Fatal(err)
+	}
+	if id, _, complete, err := st.VolumeProfileCursor(ctx, symbol, session.Start); id != wantID+1 || !complete || err != nil {
+		t.Fatalf("completed cursor=%d complete=%v err=%v", id, complete, err)
+	}
+}
+
 func TestNightlyRankedBackfillQueuesIncompleteVolumeProfiles(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "nightly-volume-queue.db"))
@@ -878,6 +928,41 @@ func TestFullVolumeQueueDoesNotDropOtherLiveSymbols(t *testing.T) {
 	id, _, complete, err := st.VolumeProfileCursor(ctx, "ZZZUSDT", session.Start)
 	if err != nil || id != 2 || !complete {
 		t.Fatalf("cursor=%d complete=%v err=%v", id, complete, err)
+	}
+}
+
+func TestVolumeReplayHandoffUsesBufferedLiveTrades(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "volume-handoff.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const symbol = "BTCUSDT"
+	at := time.Now().UTC()
+	session, err := volumeprofile.SessionAt(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{store: st, volumeRequested: map[string]struct{}{symbol: {}}, volumePending: map[string]struct{}{symbol: {}}}
+	trade := func(id int64) domain.AggregateTrade {
+		return domain.AggregateTrade{ID: id, Symbol: symbol, Time: at, Price: 100, Quantity: 1, PriceText: "100"}
+	}
+	if err := st.ApplyAggregateTrades(ctx, symbol, session.Start, []domain.AggregateTrade{trade(1)}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.applyLiveAggregateTrades(ctx, []domain.AggregateTrade{trade(2), trade(3)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyAggregateTrades(ctx, symbol, session.Start, []domain.AggregateTrade{trade(2)}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.applyLiveAggregateTrades(ctx, []domain.AggregateTrade{trade(4)}); err != nil {
+		t.Fatal(err)
+	}
+	levels, id, _, complete, err := st.VolumeProfileLevels(ctx, symbol, session.Start)
+	if err != nil || id != 4 || !complete || len(levels) != 1 || levels[0].VolumeUSD != 400 {
+		t.Fatalf("handoff cursor=%d complete=%v levels=%v err=%v", id, complete, levels, err)
 	}
 }
 

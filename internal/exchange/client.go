@@ -102,6 +102,18 @@ func (h *HealthRegistry) Snapshot() map[string]Health {
 
 type httpClient struct{ c *http.Client }
 
+type httpTimingKey struct{}
+
+// HTTPRequestTiming measures sequential exchange requests that share a context.
+type HTTPRequestTiming struct {
+	Queue time.Duration
+	HTTP  time.Duration
+}
+
+func WithHTTPRequestTiming(ctx context.Context, timing *HTTPRequestTiming) context.Context {
+	return context.WithValue(ctx, httpTimingKey{}, timing)
+}
+
 func newHTTP() httpClient { return newHTTPWithTimeout(20 * time.Second) }
 func newHTTPWithTimeout(timeout time.Duration) httpClient {
 	return httpClient{&http.Client{Timeout: timeout}}
@@ -119,6 +131,7 @@ func (h httpClient) get(ctx context.Context, raw string, v any) error {
 		return e
 	}
 	req.Header.Set("User-Agent", "liquidation-predictor/1.0")
+	timing, _ := ctx.Value(httpTimingKey{}).(*HTTPRequestTiming)
 	var request binancerest.Request
 	var release func()
 	if binancerest.IsBinanceURL(raw) {
@@ -133,11 +146,21 @@ func (h httpClient) get(ctx context.Context, raw string, v any) error {
 			Priority: binancerest.PriorityBackground,
 			Weight:   binancerest.WeightForPath(raw),
 		}
-		release, e = binancerest.Default().Acquire(ctx, request)
+		if timing == nil {
+			release, e = binancerest.Default().Acquire(ctx, request)
+		} else {
+			started := time.Now()
+			release, e = binancerest.Default().Acquire(ctx, request)
+			timing.Queue += time.Since(started)
+		}
 		if e != nil {
 			return e
 		}
 		defer release()
+	}
+	if timing != nil {
+		started := time.Now()
+		defer func() { timing.HTTP += time.Since(started) }()
 	}
 	resp, e := h.c.Do(req)
 	if e != nil {

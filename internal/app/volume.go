@@ -17,6 +17,12 @@ var fetchAggregateTrades = exchange.BinanceAggregateTrades
 
 const volumeProfileBackfillRetryDelay = 30 * time.Second
 const volumeBackfillTaskTimeout = 5 * time.Minute
+const volumeReplayPagesPerTurn = 24
+const volumeLiveTailLimit = 4096
+const volumeLiveTailSymbols = 64
+
+var errVolumeReplayYield = errors.New("volume replay yielded after a page slice")
+
 const volumeBackfillTimeoutInitialDelay = time.Minute
 const volumeBackfillTimeoutMaxDelay = 2 * time.Minute
 
@@ -215,6 +221,17 @@ func (s *Service) volumeBackfillLoop(ctx context.Context) {
 		if !claimed {
 			continue
 		}
+		// Start the live feed before replay so the consumer can bridge the handoff.
+		s.volumeMu.Lock()
+		if s.volumeStreamSymbols == nil {
+			s.volumeStreamSymbols = make(map[string]struct{})
+		}
+		_, alreadyStreaming := s.volumeStreamSymbols[symbol]
+		s.volumeStreamSymbols[symbol] = struct{}{}
+		s.volumeMu.Unlock()
+		if !alreadyStreaming {
+			s.updateMarketCollectorAggregateSymbols()
+		}
 		if s.log != nil {
 			s.log.Info("aggregate trade replay started", "symbol", symbol, "timeout", volumeBackfillTaskTimeout)
 		}
@@ -226,6 +243,13 @@ func (s *Service) volumeBackfillLoop(ctx context.Context) {
 			s.volumeMu.Lock()
 			delete(s.volumePending, symbol)
 			delete(s.volumeActive, symbol)
+			if errors.Is(err, errVolumeReplayYield) {
+				s.volumeMu.Unlock()
+				if queueErr := s.enqueueVolumeProfileBackfill(ctx, symbol, false, true); queueErr != nil && ctx.Err() == nil {
+					s.scheduleVolumeBackfillRetry(ctx, symbol, volumeProfileBackfillRetryDelay)
+				}
+				continue
+			}
 			if timedOut {
 				if s.volumeBackfillTimeouts == nil {
 					s.volumeBackfillTimeouts = make(map[string]int)
@@ -265,14 +289,7 @@ func (s *Service) volumeBackfillLoop(ctx context.Context) {
 				s.volumeBackfillRetryAt = make(map[string]time.Time)
 			}
 			s.volumeBackfillRetryAt[symbol] = time.Now().Add(volumeProfileBackfillRetryDelay)
-			_, alreadyStreaming := s.volumeStreamSymbols[symbol]
-			if !alreadyStreaming {
-				s.volumeStreamSymbols[symbol] = struct{}{}
-			}
 			s.volumeMu.Unlock()
-			if !alreadyStreaming {
-				s.updateMarketCollectorAggregateSymbols()
-			}
 			s.requeueIncompleteVolumeProfile(ctx, symbol)
 		}
 	}
@@ -498,10 +515,7 @@ func (s *Service) enqueueVolumeProfileBackfillPriority(ctx context.Context, symb
 }
 
 func (s *Service) syncVolumeSessionExclusive(ctx context.Context, symbol string, target time.Time) error {
-	// The session may contain many REST pages. Keep the shared gate only around
-	// each page write in syncVolumeSession so a waiting writer can make progress
-	// while this symbol waits on Binance.
-	return s.syncVolumeSession(ctx, symbol, target)
+	return s.replayVolumeSession(ctx, symbol, target, true)
 }
 
 func (s *Service) volumeBootstrapSymbols() []string {
@@ -551,6 +565,11 @@ func (s *Service) volumeProfileSymbols() []string {
 	return result
 }
 
+type volumeLiveTail struct {
+	start  time.Time
+	trades []domain.AggregateTrade
+}
+
 func (s *Service) applyLiveAggregateTrades(ctx context.Context, trades []domain.AggregateTrade) error {
 	type groupKey struct {
 		symbol string
@@ -587,15 +606,33 @@ func (s *Service) applyLiveAggregateTrades(ctx context.Context, trades []domain.
 	for _, key := range keys {
 		rows := groups[key]
 		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
-		lastID, _, complete, err := s.store.VolumeProfileCursor(ctx, key.symbol, sessions[key].Start)
+		start := sessions[key].Start
+		lastID, _, complete, err := s.store.VolumeProfileCursor(ctx, key.symbol, start)
 		if err != nil {
 			return err
 		}
+		incoming := rows
+		tail := s.volumeLiveTails[key.symbol]
+		if complete && lastID > 0 && tail.start.Equal(start) {
+			rows = make([]domain.AggregateTrade, 0, len(tail.trades)+len(incoming))
+			rows = append(rows, tail.trades...)
+			rows = append(rows, incoming...)
+			sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+		}
 		if !complete || lastID == 0 || aggregateTradeGap(rows, lastID) {
-			if err = s.store.SetVolumeProfileComplete(ctx, key.symbol, sessions[key].Start, false); err != nil {
-				return err
+			s.rememberVolumeTail(key.symbol, start, incoming)
+			if complete {
+				if err = s.store.SetVolumeProfileComplete(ctx, key.symbol, start, false); err != nil {
+					return err
+				}
 			}
-			if err = s.enqueueVolumeProfileBackfill(ctx, key.symbol, false, false); err != nil && !errors.Is(err, errVolumeBackfillQueueFull) {
+			s.volumeMu.Lock()
+			_, pending := s.volumePending[key.symbol]
+			s.volumeMu.Unlock()
+			if !pending {
+				err = s.enqueueVolumeProfileBackfill(ctx, key.symbol, false, false)
+			}
+			if err != nil && !errors.Is(err, errVolumeBackfillQueueFull) {
 				return err
 			}
 			// Historical replay runs on the backfill worker. Keeping this live
@@ -603,11 +640,48 @@ func (s *Service) applyLiveAggregateTrades(ctx context.Context, trades []domain.
 			// requested session catches up through the exchange REST endpoint.
 			continue
 		}
-		if err = s.store.ApplyAggregateTrades(ctx, key.symbol, sessions[key].Start, rows, true); err != nil {
+		if err = s.store.ApplyAggregateTrades(ctx, key.symbol, start, rows, true); err != nil {
 			return err
+		}
+		if !tail.start.After(start) {
+			delete(s.volumeLiveTails, key.symbol)
 		}
 	}
 	return nil
+}
+
+// The live loop owns this bounded tail. Trades beyond its capacity are still
+// recovered from REST if the remaining tail cannot close the ID gap.
+func (s *Service) rememberVolumeTail(symbol string, start time.Time, rows []domain.AggregateTrade) {
+	tail := s.volumeLiveTails[symbol]
+	if tail.start.After(start) {
+		return
+	}
+	if !tail.start.Equal(start) {
+		tail = volumeLiveTail{start: start}
+	}
+	if len(rows) >= volumeLiveTailLimit {
+		tail.trades = tail.trades[:0]
+		rows = rows[len(rows)-volumeLiveTailLimit:]
+	} else if overflow := len(tail.trades) + len(rows) - volumeLiveTailLimit; overflow > 0 {
+		tail.trades = tail.trades[:copy(tail.trades, tail.trades[overflow:])]
+	}
+	tail.trades = append(tail.trades, rows...)
+	if s.volumeLiveTails == nil {
+		s.volumeLiveTails = make(map[string]volumeLiveTail)
+	}
+	if _, exists := s.volumeLiveTails[symbol]; !exists && len(s.volumeLiveTails) >= volumeLiveTailSymbols {
+		oldestSymbol := ""
+		var oldest time.Time
+		for candidate, buffered := range s.volumeLiveTails {
+			at := buffered.trades[len(buffered.trades)-1].Time
+			if oldestSymbol == "" || at.Before(oldest) {
+				oldestSymbol, oldest = candidate, at
+			}
+		}
+		delete(s.volumeLiveTails, oldestSymbol)
+	}
+	s.volumeLiveTails[symbol] = tail
 }
 
 // marketCandleLoop persists live candles independently from the volume-profile
@@ -650,10 +724,16 @@ func (s *Service) marketCandleLoop(ctx context.Context) {
 	}
 }
 
-func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target time.Time) (resultErr error) {
+func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target time.Time) error {
+	return s.replayVolumeSession(ctx, symbol, target, false)
+}
+
+func (s *Service) replayVolumeSession(ctx context.Context, symbol string, target time.Time, followLive bool) (resultErr error) {
 	startedAt := time.Now()
 	var requestPages, processedTrades int
 	var fetchDuration, writeDuration time.Duration
+	var requestTiming exchange.HTTPRequestTiming
+	ctx = exchange.WithHTTPRequestTiming(ctx, &requestTiming)
 	nextID := int64(0)
 	lastProgressLog := startedAt
 	logProgress := func(state string) {
@@ -669,7 +749,11 @@ func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target t
 		if elapsed > 0 {
 			tradesPerSecond = float64(processedTrades) / elapsed.Seconds()
 		}
-		s.log.Info("aggregate trade replay progress", "symbol", symbol, "state", state, "pages", requestPages, "trades", processedTrades, "cursor", cursor, "elapsed_ms", elapsed.Milliseconds(), "fetch_ms", fetchDuration.Milliseconds(), "write_ms", writeDuration.Milliseconds(), "trades_per_second", tradesPerSecond, "error", resultErr)
+		logErr := resultErr
+		if errors.Is(logErr, errVolumeReplayYield) {
+			state, logErr = "yielded", nil
+		}
+		s.log.Info("aggregate trade replay progress", "symbol", symbol, "state", state, "pages", requestPages, "trades", processedTrades, "cursor", cursor, "elapsed_ms", elapsed.Milliseconds(), "fetch_ms", fetchDuration.Milliseconds(), "queue_ms", requestTiming.Queue.Milliseconds(), "http_ms", requestTiming.HTTP.Milliseconds(), "write_ms", writeDuration.Milliseconds(), "trades_per_second", tradesPerSecond, "error", logErr)
 	}
 	defer func() { logProgress("finished") }()
 	session, err := volumeprofile.SessionAt(target)
@@ -679,18 +763,22 @@ func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target t
 	if target.After(session.End) {
 		target = session.End
 	}
-	lastID, _, _, err := s.store.VolumeProfileCursor(ctx, symbol, session.Start)
+	lastID, _, complete, err := s.store.VolumeProfileCursor(ctx, symbol, session.Start)
 	if err != nil {
 		return err
 	}
-	if err = s.withBackfillWrite(ctx, true, func() error {
-		return s.store.SetVolumeProfileComplete(ctx, symbol, session.Start, false)
-	}); err != nil {
-		return err
+	if complete {
+		if err = s.withBackfillWrite(ctx, true, func() error {
+			return s.store.SetVolumeProfileComplete(ctx, symbol, session.Start, false)
+		}); err != nil {
+			return err
+		}
 	}
 	nextID = lastID + 1
 	if lastID == 0 {
+		firstStarted := time.Now()
 		first, findErr := s.firstAggregateTrade(ctx, symbol, session.Start, target)
+		fetchDuration += time.Since(firstStarted)
 		if findErr != nil {
 			return findErr
 		}
@@ -726,7 +814,7 @@ func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target t
 				expectedID++
 				continue
 			}
-			if trade.Time.After(target) {
+			if !trade.Time.Before(session.End) || (!followLive && trade.Time.After(target)) {
 				reachedTarget = true
 				break
 			}
@@ -754,6 +842,9 @@ func (s *Service) syncVolumeSession(ctx context.Context, symbol string, target t
 		}
 		if len(page) == 0 {
 			return errors.New("aggregate trade backfill made no progress")
+		}
+		if followLive && requestPages >= volumeReplayPagesPerTurn {
+			return errVolumeReplayYield
 		}
 	}
 	if ctx.Err() != nil {

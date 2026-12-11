@@ -100,6 +100,7 @@ type Service struct {
 	volumeProfileCache     map[string]valueAreaProfileCache
 	volumeContext          context.Context
 	volumeLiveInput        chan domain.AggregateTrade
+	volumeLiveTails        map[string]volumeLiveTail // Owned by volumeProfileLoop.
 	marketLiveInput        chan domain.AggregateTrade
 	volumeRequested        map[string]struct{}
 	volumeStreamSymbols    map[string]struct{}
