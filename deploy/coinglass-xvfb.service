@@ -7,7 +7,7 @@ Type=simple
 User=liquidation
 Group=liquidation
 Environment=HOME=/var/lib/liquidation-predictor/browser-home
-ExecStart=/usr/bin/Xvfb :99 -screen 0 1600x900x24 -nolisten tcp -noreset
+ExecStart=/usr/bin/Xvfb :99 -screen 0 1280x720x24 -nolisten tcp -noreset
 Restart=always
 RestartSec=2
 NoNewPrivileges=true

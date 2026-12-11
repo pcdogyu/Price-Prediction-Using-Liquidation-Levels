@@ -131,6 +131,62 @@ backup_tree() {
   fi
 }
 
+update_coinglass_display() {
+  local display_units=(coinglass-xvfb.service coinglass-browser.service)
+  local active_units=() unit attempt
+  local browser_was_active=false novnc_was_active=false
+
+  for unit in "${display_units[@]}"; do
+    # CoinGlass is optional. Leave hosts without the display stack alone.
+    [[ -f "/etc/systemd/system/$unit" ]] || return 0
+  done
+  if cmp -s "deploy/${display_units[0]}" "/etc/systemd/system/${display_units[0]}" &&
+     cmp -s "deploy/${display_units[1]}" "/etc/systemd/system/${display_units[1]}"; then
+    return 0
+  fi
+
+  systemd-analyze verify "deploy/${display_units[0]}" "deploy/${display_units[1]}" || return 1
+  for unit in "${display_units[@]}"; do
+    backup_file "/etc/systemd/system/$unit" "$unit" || return 1
+  done
+  for unit in coinglass-xvfb.service coinglass-openbox.service coinglass-browser.service coinglass-vnc.service coinglass-novnc.service; do
+    if systemctl is-active --quiet "$unit"; then
+      active_units+=("$unit")
+      case "$unit" in
+        coinglass-browser.service) browser_was_active=true ;;
+        coinglass-novnc.service) novnc_was_active=true ;;
+      esac
+    fi
+  done
+
+  if install -o root -g root -m 0644 "deploy/${display_units[0]}" "deploy/${display_units[1]}" /etc/systemd/system/ &&
+     systemctl daemon-reload; then
+    if ((${#active_units[@]} == 0)); then
+      return 0
+    fi
+    if systemctl restart "${active_units[@]}"; then
+      for ((attempt=0; attempt<15; attempt++)); do
+        if { ! $browser_was_active || curl -fsS --max-time 2 http://127.0.0.1:9222/json/version >/dev/null; } &&
+           { ! $novnc_was_active || curl -fsS --max-time 2 http://127.0.0.1:6080/vnc.html >/dev/null; }; then
+          echo "coinglass_display_units=updated"
+          return 0
+        fi
+        sleep 2
+      done
+    fi
+  fi
+
+  echo "CoinGlass display update failed; restoring previous units" >&2
+  for unit in "${display_units[@]}"; do
+    install -o root -g root -m 0644 "$backup/$unit" "/etc/systemd/system/$unit" || return 1
+  done
+  systemctl daemon-reload || return 1
+  if ((${#active_units[@]} > 0)); then
+    systemctl restart "${active_units[@]}" || return 1
+  fi
+  return 1
+}
+
 backup_file /etc/tv-okx-bot/data/orders.json tvbot-orders.json
 backup_file "$legacy_root/data/binance-credentials.json" tvbot-binance-credentials.json
 backup_file "$legacy_state/okx-credentials.json" tvbot-okx-credentials.json
@@ -139,6 +195,7 @@ backup_file /etc/tv-okx-bot/config.json tvbot-config.json
 backup_file /etc/liquidation-predictor.env liquidation-predictor.env
 backup_file "$binary" liquidation-predictor
 backup_file "$collector_binary" market-collector
+update_coinglass_display
 sha256sum "$backup"/* > "$backup/sha256.txt"
 backup_tree "$data_root/users" "$backup/tvbot-user-credentials"
 
