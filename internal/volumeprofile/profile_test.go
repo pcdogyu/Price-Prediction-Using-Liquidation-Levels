@@ -12,10 +12,14 @@ func TestSessionBoundariesAndDST(t *testing.T) {
 	cases := []struct {
 		name, now, start, end, kind string
 	}{
-		{"summer morning", "2026-07-01T01:00:00Z", "2026-07-01T00:00:00Z", "2026-07-01T13:30:00Z", "shanghai_0800"},
-		{"summer open", "2026-07-01T13:30:00Z", "2026-07-01T13:30:00Z", "2026-07-02T00:00:00Z", "new_york_0930"},
-		{"winter morning", "2026-01-05T01:00:00Z", "2026-01-05T00:00:00Z", "2026-01-05T14:30:00Z", "shanghai_0800"},
-		{"winter open", "2026-01-05T14:30:00Z", "2026-01-05T14:30:00Z", "2026-01-06T00:00:00Z", "new_york_0930"},
+		{"summer before daily reset", "2026-06-30T15:59:59Z", "2026-06-30T13:30:00Z", "2026-06-30T16:00:00Z", "new_york_0930"},
+		{"summer daily reset", "2026-06-30T16:00:00Z", "2026-06-30T16:00:00Z", "2026-07-01T13:30:00Z", "shanghai_0000"},
+		{"summer morning", "2026-07-01T01:00:00Z", "2026-06-30T16:00:00Z", "2026-07-01T13:30:00Z", "shanghai_0000"},
+		{"summer open", "2026-07-01T13:30:00Z", "2026-07-01T13:30:00Z", "2026-07-01T16:00:00Z", "new_york_0930"},
+		{"winter before daily reset", "2026-01-04T15:59:59Z", "2026-01-04T14:30:00Z", "2026-01-04T16:00:00Z", "new_york_0930"},
+		{"winter daily reset", "2026-01-04T16:00:00Z", "2026-01-04T16:00:00Z", "2026-01-05T14:30:00Z", "shanghai_0000"},
+		{"winter morning", "2026-01-05T01:00:00Z", "2026-01-04T16:00:00Z", "2026-01-05T14:30:00Z", "shanghai_0000"},
+		{"winter open", "2026-01-05T14:30:00Z", "2026-01-05T14:30:00Z", "2026-01-05T16:00:00Z", "new_york_0930"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,8 +35,8 @@ func TestSessionBoundariesAndDST(t *testing.T) {
 }
 
 func TestBuildTwentyFourBinsValueAreaAndTopThree(t *testing.T) {
-	start := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
-	session := Session{Start: start, End: start.Add(13*time.Hour + 30*time.Minute), ResetKind: "shanghai_0800"}
+	start := time.Date(2026, 6, 30, 16, 0, 0, 0, time.UTC)
+	session := Session{Start: start, End: start.Add(21*time.Hour + 30*time.Minute), ResetKind: "shanghai_0000"}
 	levels := []Level{{Price: 100, VolumeUSD: 10}, {Price: 101, VolumeUSD: 20}, {Price: 102, VolumeUSD: 70}, {Price: 103, VolumeUSD: 20}, {Price: 104, VolumeUSD: 10}}
 	p := Build("BTCUSDT", session, levels, start.Add(time.Hour), start.Add(time.Hour), true)
 	if p.Rows != 24 || len(p.Bins) != 24 || p.ValueAreaFraction != .69 || p.VAL == nil || p.VAH == nil || *p.VAL > *p.VAH {
@@ -57,8 +61,8 @@ func TestBuildTwentyFourBinsValueAreaAndTopThree(t *testing.T) {
 }
 
 func TestBuildValueAreaUsesSixtyNinePercentOfTotalVolume(t *testing.T) {
-	start := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
-	session := Session{Start: start, End: start.Add(13*time.Hour + 30*time.Minute), ResetKind: "shanghai_0800"}
+	start := time.Date(2026, 6, 30, 16, 0, 0, 0, time.UTC)
+	session := Session{Start: start, End: start.Add(21*time.Hour + 30*time.Minute), ResetKind: "shanghai_0000"}
 	profile := Build("BTCUSDT", session, []Level{
 		{Price: 100, VolumeUSD: 15.5},
 		{Price: 101, VolumeUSD: 68.5},

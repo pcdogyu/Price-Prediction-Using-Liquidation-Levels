@@ -32,7 +32,7 @@ type boundary struct {
 	kind string
 }
 
-// SessionAt returns the interval bounded by 08:00 Asia/Shanghai and 09:30
+// SessionAt returns the interval bounded by midnight Asia/Shanghai and 09:30
 // America/New_York. Both boundaries are applied every calendar day; the IANA
 // timezone database supplies the US daylight-saving transition automatically.
 func SessionAt(now time.Time) (Session, error) {
@@ -51,7 +51,7 @@ func SessionAt(now time.Time) (Session, error) {
 		date := local.AddDate(0, 0, offset)
 		y, m, d := date.Date()
 		candidates = append(candidates,
-			boundary{time.Date(y, m, d, 8, 0, 0, 0, shanghai).UTC(), "shanghai_0800"},
+			boundary{time.Date(y, m, d, 0, 0, 0, 0, shanghai).UTC(), "shanghai_0000"},
 			boundary{time.Date(y, m, d, 9, 30, 0, 0, newYork).UTC(), "new_york_0930"},
 		)
 	}
