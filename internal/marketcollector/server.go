@@ -115,7 +115,7 @@ func (s *Server) serveClient(ctx context.Context, conn net.Conn) {
 			case <-client.done:
 				return
 			case payload := <-client.send:
-				if _, err := conn.Write(append(payload, '\n')); err != nil {
+				if _, err := conn.Write(payload); err != nil {
 					_ = conn.Close()
 					return
 				}
@@ -199,6 +199,7 @@ func (s *Server) broadcast(event Event) error {
 	if err != nil {
 		return err
 	}
+	payload = append(payload, '\n')
 	symbol := event.Symbol
 	if symbol == "" {
 		switch event.Type {

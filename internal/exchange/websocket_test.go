@@ -55,3 +55,17 @@ func TestParseBinanceAggregateTradeAndUMFilter(t *testing.T) {
 		t.Fatalf("Binance regular market streams require the routed /market endpoint: %s", binanceMarketStreamBase)
 	}
 }
+
+func TestParseRawBinanceAggregateTradeOwnsItsFields(t *testing.T) {
+	payload := []byte(`{"e":"aggTrade","s":"BTCUSDT","a":456,"p":"100.500","q":"2.25","T":1700000000100,"m":false}`)
+	trade, ok := ParseBinanceAggregateTrade(payload, []string{"BTCUSDT"})
+	clear(payload) // The WebSocket reader can reuse the frame after decoding.
+	if !ok || trade.Symbol != "BTCUSDT" || trade.ID != 456 || trade.Price != 100.5 || trade.PriceText != "100.500" || trade.Quantity != 2.25 || trade.BuyerIsMaker || trade.Time.UnixMilli() != 1700000000100 {
+		t.Fatalf("unexpected trade: %+v, valid=%v", trade, ok)
+	}
+	for _, frame := range []string{`{"result":null,"id":1}`, `{"data":null,"e":"aggTrade","s":"BTCUSDT","a":456,"p":"100.5","q":"2.25","T":1700000000100}`} {
+		if _, ok := ParseBinanceAggregateTrade([]byte(frame), []string{"BTCUSDT"}); ok {
+			t.Fatalf("control or empty wrapper accepted as a trade: %s", frame)
+		}
+	}
+}

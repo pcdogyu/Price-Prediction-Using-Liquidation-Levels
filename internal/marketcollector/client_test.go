@@ -29,6 +29,32 @@ func TestSubscriptionNormalizesAndDeduplicatesSymbols(t *testing.T) {
 	}
 }
 
+func TestCollectorBroadcastQueuesFramedTradesInOrder(t *testing.T) {
+	server := NewServer("", nil, nil)
+	first := &serverClient{send: make(chan []byte, 2), done: make(chan struct{})}
+	second := &serverClient{send: make(chan []byte, 2), done: make(chan struct{})}
+	server.clients[first] = Subscription{AggregateSymbols: []string{"BTCUSDT"}}
+	server.clients[second] = Subscription{AggregateSymbols: []string{"BTCUSDT"}}
+	for _, id := range []int64{41, 42} {
+		if err := server.broadcast(Event{Type: eventAggregate, AggregateTrade: &domain.AggregateTrade{ID: id, Symbol: "BTCUSDT"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, client := range []*serverClient{first, second} {
+		for _, id := range []int64{41, 42} {
+			select {
+			case frame := <-client.send:
+				var event Event
+				if err := json.Unmarshal(frame, &event); err != nil || frame[len(frame)-1] != '\n' || event.AggregateTrade == nil || event.AggregateTrade.ID != id {
+					t.Fatalf("expected newline-framed trade %d, frame=%q err=%v", id, frame, err)
+				}
+			default:
+				t.Fatalf("missing queued trade %d", id)
+			}
+		}
+	}
+}
+
 func TestClientReceivesEventsFromCollectorSocket(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix-domain socket integration test requires Linux socket path semantics")

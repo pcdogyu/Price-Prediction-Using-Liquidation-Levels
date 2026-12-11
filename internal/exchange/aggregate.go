@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -75,18 +77,35 @@ func runDynamicBinanceAggregateTrades(ctx context.Context, symbols func() []stri
 	}
 	health.Set("binance_agg_trades", Health{Connected: true, Coverage: 1})
 
-	frames := make(chan []byte, 8192)
+	frames := make(chan *bytes.Buffer, 8192)
 	readErr := make(chan error, 1)
+	readCtx, stopReading := context.WithCancel(ctx)
+	defer stopReading()
+	frameBuffers := sync.Pool{New: func() any { return new(bytes.Buffer) }}
+	releaseFrame := func(frame *bytes.Buffer) {
+		// Oversized frames can be processed without retaining their allocations.
+		if frame.Cap() <= 4096 {
+			frame.Reset()
+			frameBuffers.Put(frame)
+		}
+	}
 	go func() {
 		for {
-			_, payload, readError := c.ReadMessage()
+			_, reader, readError := c.NextReader()
 			if readError != nil {
 				readErr <- readError
 				return
 			}
+			frame := frameBuffers.Get().(*bytes.Buffer)
+			if _, readError = frame.ReadFrom(reader); readError != nil {
+				releaseFrame(frame)
+				readErr <- readError
+				return
+			}
 			select {
-			case frames <- payload:
-			case <-ctx.Done():
+			case frames <- frame:
+			case <-readCtx.Done():
+				releaseFrame(frame)
 				return
 			}
 		}
@@ -110,8 +129,9 @@ func runDynamicBinanceAggregateTrades(ctx context.Context, symbols func() []stri
 			current = next
 		case <-deadline.C:
 			return fmt.Errorf("proactive 24h reconnect")
-		case payload := <-frames:
-			trade, ok := ParseBinanceAggregateTrade(payload, current)
+		case frame := <-frames:
+			trade, ok := ParseBinanceAggregateTrade(frame.Bytes(), current)
+			releaseFrame(frame)
 			if !ok {
 				continue
 			}
@@ -178,25 +198,36 @@ func equalAggregateSymbols(a, b []string) bool {
 	return true
 }
 
+type binanceAggregateTradeMessage struct {
+	Event      string `json:"e"`
+	EventTime  int64  `json:"E"`
+	Symbol     string `json:"s"`
+	ID         int64  `json:"a"`
+	Price      string `json:"p"`
+	Qty        string `json:"q"`
+	Time       int64  `json:"T"`
+	Type       int    `json:"st"`
+	BuyerMaker bool   `json:"m"`
+}
+
 func ParseBinanceAggregateTrade(payload []byte, symbols []string) (domain.AggregateTrade, bool) {
-	var envelope struct {
+	var frame struct {
+		binanceAggregateTradeMessage
 		Data json.RawMessage `json:"data"`
 	}
-	if json.Unmarshal(payload, &envelope) == nil && len(envelope.Data) > 0 {
-		payload = envelope.Data
+	// The live /ws stream sends raw trades. Decode those in one pass while
+	// accepting the wrapped format used by the combined stream.
+	if err := json.Unmarshal(payload, &frame); err != nil {
+		return domain.AggregateTrade{}, false
 	}
-	var message struct {
-		Event      string `json:"e"`
-		EventTime  int64  `json:"E"`
-		Symbol     string `json:"s"`
-		ID         int64  `json:"a"`
-		Price      string `json:"p"`
-		Qty        string `json:"q"`
-		Time       int64  `json:"T"`
-		Type       int    `json:"st"`
-		BuyerMaker bool   `json:"m"`
+	message := frame.binanceAggregateTradeMessage
+	if len(frame.Data) != 0 {
+		message = binanceAggregateTradeMessage{}
+		if err := json.Unmarshal(frame.Data, &message); err != nil {
+			return domain.AggregateTrade{}, false
+		}
 	}
-	if json.Unmarshal(payload, &message) != nil || message.Event != "aggTrade" || !allowed(message.Symbol, symbols) {
+	if message.Event != "aggTrade" || !allowed(message.Symbol, symbols) {
 		return domain.AggregateTrade{}, false
 	}
 	// The unified stream may append st=2 for COIN-M. Missing st is the legacy
