@@ -113,7 +113,7 @@ func (s *Service) liquidationMarketContext(ctx context.Context, event domain.Liq
 	if err != nil {
 		return withValueArea(alert.MarketContext{Price: event.Price})
 	}
-	market := buildLiquidationMarketContext(event, cfg, rows)
+	market := buildLiveLiquidationMarketContext(event, cfg, rows)
 	needsRepair := s.alertCandleRepairCandidate(symbol, rows, cfg)
 	if len(rows) == 0 && s.isConfiguredAlertSymbol(symbol) {
 		needsRepair = true
@@ -128,7 +128,7 @@ func (s *Service) liquidationMarketContext(ctx context.Context, event domain.Liq
 	if err := s.store.UpsertCandles(ctx, repaired); err != nil {
 		s.log.Warn("store alert candle repair failed", "symbol", symbol, "error", err)
 	}
-	return withValueArea(buildLiquidationMarketContext(event, cfg, repaired))
+	return withValueArea(buildLiveLiquidationMarketContext(event, cfg, repaired))
 }
 
 func (s *Service) alertCandleRepairCandidate(symbol string, rows []domain.Candle, cfg alert.Config) bool {
@@ -185,14 +185,25 @@ func (s *Service) repairAlertCandleWindow(ctx context.Context, symbol string, at
 	return marketCandlesToDomain(symbol, rows), true
 }
 
-// buildLiquidationMarketContext is the allocation-local part of the live
-// context builder. Historical replay uses it with one candle query per symbol
-// instead of issuing a SQLite range query for every liquidation event.
+// buildLiquidationMarketContext overlays the event onto a private candle
+// window, preserving the caller's data for replay and chart consumers.
 func buildLiquidationMarketContext(event domain.LiquidationEvent, cfg alert.Config, rows []domain.Candle) alert.MarketContext {
-	return buildLiquidationMarketContextWithDonchian(event, cfg, rows, 0, 0, false, false)
+	return buildLiquidationMarketContextInternal(event, cfg, rows, 0, 0, false, false, true)
 }
 
 func buildLiquidationMarketContextWithDonchian(event domain.LiquidationEvent, cfg alert.Config, rows []domain.Candle, high, low float64, rangeReady, rangeComputed bool) alert.MarketContext {
+	return buildLiquidationMarketContextInternal(event, cfg, rows, high, low, rangeReady, rangeComputed, true)
+}
+
+// buildLiveLiquidationMarketContext can overlay the current candle in place
+// because callers pass a fresh slice returned by the store or candle repair.
+// Unlike the replay builder, the live path owns this slice, so copying the full
+// history window on each radar tick only adds memory traffic and garbage.
+func buildLiveLiquidationMarketContext(event domain.LiquidationEvent, cfg alert.Config, rows []domain.Candle) alert.MarketContext {
+	return buildLiquidationMarketContextInternal(event, cfg, rows, 0, 0, false, false, false)
+}
+
+func buildLiquidationMarketContextInternal(event domain.LiquidationEvent, cfg alert.Config, rows []domain.Candle, high, low float64, rangeReady, rangeComputed, copyRows bool) alert.MarketContext {
 	period := cfg.VWAPPeriodMinutes
 	if period <= 0 {
 		period = 240
@@ -214,7 +225,11 @@ func buildLiquidationMarketContextWithDonchian(event domain.LiquidationEvent, cf
 	if end == 0 {
 		return alert.MarketContext{Price: price}
 	}
-	rows = append([]domain.Candle(nil), rows[:end]...)
+	if copyRows {
+		rows = append([]domain.Candle(nil), rows[:end]...)
+	} else {
+		rows = rows[:end]
+	}
 	if price <= 0 {
 		price = rows[len(rows)-1].Close
 	}
