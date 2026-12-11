@@ -140,7 +140,7 @@ func (s *Service) volumeProfileLoop(ctx context.Context) {
 		}
 	}
 
-	flush := time.NewTicker(500 * time.Millisecond)
+	flush := time.NewTicker(2 * time.Second)
 	defer flush.Stop()
 	snapshot := time.NewTicker(time.Minute)
 	defer snapshot.Stop()
