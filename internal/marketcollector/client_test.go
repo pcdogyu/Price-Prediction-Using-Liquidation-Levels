@@ -79,35 +79,46 @@ func TestClientReceivesEventsFromCollectorSocket(t *testing.T) {
 		if decoder.Decode(&req) != nil {
 			return
 		}
-		if req.Type != requestSubscribe || len(req.Subscription.AggregateSymbols) != 1 || req.Subscription.AggregateSymbols[0] != "ETHUSDT" {
+		if req.Type != requestSubscribe || !req.Subscription.Liquidations || len(req.Subscription.AggregateSymbols) != 1 || req.Subscription.AggregateSymbols[0] != "ETHUSDT" {
 			return
 		}
 		close(accepted)
-		event := Event{Type: eventAggregate, Symbol: "ETHUSDT", AggregateTrade: &domain.AggregateTrade{ID: 42, Symbol: "ETHUSDT", Price: 2000, Quantity: 1, Time: time.Now().UTC()}}
-		payload, _ := json.Marshal(event)
-		_, _ = conn.Write(append(payload, '\n'))
+		encoder := json.NewEncoder(conn)
+		if err := encoder.Encode(Event{Type: eventAggregate, Symbol: "ETHUSDT", AggregateTrade: &domain.AggregateTrade{ID: 42, Symbol: "ETHUSDT", Price: 2000, Quantity: 1, Time: time.Now().UTC()}}); err != nil {
+			return
+		}
+		_ = encoder.Encode(Event{Type: eventLiquidation, Symbol: "ETHUSDT", Liquidation: &domain.LiquidationEvent{ID: "liquidation-43", Symbol: "ETHUSDT"}})
+		// The last event must reach the handler even when EOF is already pending.
 	}()
 
-	trades := make(chan domain.AggregateTrade, 1)
+	events := make(chan string, 2)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client := NewClient(socket, exchange.NewHealthRegistry(), nil)
-	go client.Run(ctx, Subscription{AggregateSymbols: []string{"ETHUSDT"}}, Handler{AggregateTrade: func(_ context.Context, trade domain.AggregateTrade) error {
-		trades <- trade
-		return nil
-	}})
+	go client.Run(ctx, Subscription{Liquidations: true, AggregateSymbols: []string{"ETHUSDT"}}, Handler{
+		AggregateTrade: func(_ context.Context, trade domain.AggregateTrade) error {
+			events <- trade.Symbol + ":" + strconv.FormatInt(trade.ID, 10)
+			return nil
+		},
+		Liquidation: func(_ context.Context, event domain.LiquidationEvent) error {
+			events <- event.Symbol + ":" + event.ID
+			return nil
+		},
+	})
 
 	select {
 	case <-accepted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("collector client did not send subscription")
 	}
-	select {
-	case trade := <-trades:
-		if trade.ID != 42 || trade.Symbol != "ETHUSDT" {
-			t.Fatalf("trade=%+v", trade)
+	for _, want := range []string{"ETHUSDT:42", "ETHUSDT:liquidation-43"} {
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("event=%q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("collector client did not deliver %q", want)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("collector client did not deliver aggregate trade")
 	}
 }

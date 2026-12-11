@@ -112,38 +112,50 @@ func (c *Client) runConnection(ctx context.Context, handler Handler) error {
 	}
 	c.health.Set("market_collector", exchange.Health{Connected: true, Coverage: 1})
 
+	readCtx, stopReading := context.WithCancel(ctx)
+	defer stopReading()
 	events := make(chan Event, 16384)
-	readErr := make(chan error, 1)
+	var readErr error // Published by closing events after the last queued event.
 	go func() {
+		defer close(events)
 		decoder := json.NewDecoder(bufio.NewReader(conn))
 		for {
 			var event Event
 			if err := decoder.Decode(&event); err != nil {
-				readErr <- err
+				readErr = err
 				return
 			}
 			select {
 			case events <- event:
-			case <-ctx.Done():
+			case <-readCtx.Done():
+				readErr = readCtx.Err()
 				return
 			}
 		}
 	}()
 
+	updates := c.updates
+	var writeErr error
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case err := <-readErr:
-			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-				return err
-			}
-			return fmt.Errorf("read market collector stream: %w", err)
-		case sub := <-c.updates:
+		case sub := <-updates:
 			if err := c.writeSubscription(conn, sub); err != nil {
-				return err
+				writeErr = err
+				updates = nil
+				_ = conn.Close()
 			}
-		case event := <-events:
+		case event, ok := <-events:
+			if !ok {
+				if writeErr != nil {
+					return writeErr
+				}
+				if errors.Is(readErr, net.ErrClosed) || errors.Is(readErr, io.EOF) {
+					return readErr
+				}
+				return fmt.Errorf("read market collector stream: %w", readErr)
+			}
 			if err := c.handleEvent(ctx, handler, event); err != nil {
 				return err
 			}
