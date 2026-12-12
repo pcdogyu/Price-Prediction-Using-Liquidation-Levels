@@ -1244,13 +1244,15 @@ func (s *Store) Predictions(ctx context.Context, symbol string, from, before tim
 
 // ApplyAggregateTrades persists exact per-price totals and the aggregate-trade
 // cursor in one transaction. Replayed IDs at or below the cursor are ignored.
+// A full statement uses 896 bind variables, below SQLite's 999-variable limit.
+const volumeLevelBatchSize = 128
+
 func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, sessionStart time.Time, trades []domain.AggregateTrade, complete bool) error {
 	if len(trades) == 0 && !complete {
 		return nil
 	}
-	const levelBatchSize = 128
 	sort.Slice(trades, func(i, j int) bool { return trades[i].ID < trades[j].ID })
-	cursorSelect, levelUpsert, cursorUpsert, err := s.volumeProfileStatements(ctx, levelBatchSize)
+	cursorSelect, fullLevelUpsert, cursorUpsert, err := s.volumeProfileStatements(ctx)
 	if err != nil {
 		return err
 	}
@@ -1308,24 +1310,24 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 	for priceKey, aggregate := range byPrice {
 		levels = append(levels, priceLevel{key: priceKey, aggregate: aggregate})
 	}
-	// A 128-row statement uses 896 bind variables, below SQLite's traditional
-	// 999-parameter limit. Null-key padding lets full and tail batches reuse the
-	// same statement and avoids per-level executions.
-	for start := 0; start < len(levels); start += levelBatchSize {
-		end := start + levelBatchSize
-		if end > len(levels) {
-			end = len(levels)
-		}
+	var bindings [volumeLevelBatchSize * 7]any
+	for start := 0; start < len(levels); start += volumeLevelBatchSize {
+		end := min(start+volumeLevelBatchSize, len(levels))
 		batch := levels[start:end]
-		args := make([]any, 0, levelBatchSize*7)
+		args := bindings[:0]
 		for _, level := range batch {
 			aggregate := level.aggregate
 			args = append(args, symbol, key, level.key, aggregate.price, aggregate.volumeUSD, aggregate.tradeCount, aggregate.lastTradeMS)
 		}
-		for padding := len(batch); padding < levelBatchSize; padding++ {
-			args = append(args, symbol, key, nil, nil, nil, nil, nil)
+		var statement *sql.Stmt
+		if len(batch) == volumeLevelBatchSize {
+			statement = tx.StmtContext(ctx, fullLevelUpsert)
+		} else {
+			statement, err = tx.PrepareContext(ctx, volumeLevelUpsertSQL[len(batch)])
+			if err != nil {
+				return err
+			}
 		}
-		statement := tx.StmtContext(ctx, levelUpsert)
 		_, execErr := statement.ExecContext(ctx, args...)
 		closeErr := statement.Close()
 		if execErr != nil {
@@ -1348,7 +1350,7 @@ func (s *Store) ApplyAggregateTrades(ctx context.Context, symbol string, session
 	return tx.Commit()
 }
 
-func (s *Store) volumeProfileStatements(ctx context.Context, rows int) (*sql.Stmt, *sql.Stmt, *sql.Stmt, error) {
+func (s *Store) volumeProfileStatements(ctx context.Context) (*sql.Stmt, *sql.Stmt, *sql.Stmt, error) {
 	// Prepare before BeginTx: the volume database may allow only one connection,
 	// so preparing while a transaction holds it would wait on itself.
 	s.volumeStatementsMu.Lock()
@@ -1360,7 +1362,7 @@ func (s *Store) volumeProfileStatements(ctx context.Context, rows int) (*sql.Stm
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	levelStatement, err := s.volume().PrepareContext(ctx, aggregateTradeLevelsUpsertSQL(rows))
+	levelStatement, err := s.volume().PrepareContext(ctx, volumeLevelUpsertSQL[volumeLevelBatchSize])
 	if err != nil {
 		_ = selectStatement.Close()
 		return nil, nil, nil, err
@@ -1377,19 +1379,18 @@ func (s *Store) volumeProfileStatements(ctx context.Context, rows int) (*sql.Stm
 	return selectStatement, levelStatement, cursorStatement, nil
 }
 
-func aggregateTradeLevelsUpsertSQL(rows int) string {
-	var query strings.Builder
-	query.Grow(280 + rows*16)
-	query.WriteString(`INSERT INTO volume_profile_levels(symbol,session_ts,price_key,price,volume_usd,trade_count,last_trade_ts) SELECT column1,column2,column3,column4,column5,column6,column7 FROM (VALUES`)
-	for row := 0; row < rows; row++ {
-		if row > 0 {
-			query.WriteByte(',')
-		}
-		query.WriteString("(?,?,?,?,?,?,?)")
+// Build the SQL once for each batch size. Live writes often contain only a few
+// price levels, so each request compiles and binds only the rows it writes.
+var volumeLevelUpsertSQL = func() [volumeLevelBatchSize + 1]string {
+	const insert = `INSERT INTO volume_profile_levels(symbol,session_ts,price_key,price,volume_usd,trade_count,last_trade_ts) SELECT column1,column2,column3,column4,column5,column6,column7 FROM (VALUES`
+	const tuple = `(?,?,?,?,?,?,?)`
+	const conflict = `) WHERE column3 IS NOT NULL ON CONFLICT(symbol,session_ts,price_key) DO UPDATE SET volume_usd=volume_profile_levels.volume_usd+excluded.volume_usd,trade_count=volume_profile_levels.trade_count+excluded.trade_count,last_trade_ts=MAX(volume_profile_levels.last_trade_ts,excluded.last_trade_ts)`
+	var queries [volumeLevelBatchSize + 1]string
+	for count := 1; count <= volumeLevelBatchSize; count++ {
+		queries[count] = insert + strings.Repeat(tuple+",", count-1) + tuple + conflict
 	}
-	query.WriteString(`) WHERE column3 IS NOT NULL ON CONFLICT(symbol,session_ts,price_key) DO UPDATE SET volume_usd=volume_profile_levels.volume_usd+excluded.volume_usd,trade_count=volume_profile_levels.trade_count+excluded.trade_count,last_trade_ts=MAX(volume_profile_levels.last_trade_ts,excluded.last_trade_ts)`)
-	return query.String()
-}
+	return queries
+}()
 
 func (s *Store) VolumeProfileLevels(ctx context.Context, symbol string, sessionStart time.Time) ([]volumeprofile.Level, int64, time.Time, bool, error) {
 	key := sessionStart.UTC().UnixMilli()
