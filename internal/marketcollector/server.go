@@ -195,11 +195,6 @@ func (s *Server) unionSubscription() Subscription {
 }
 
 func (s *Server) broadcast(event Event) error {
-	payload, err := json.Marshal(event)
-	if err != nil {
-		return err
-	}
-	payload = append(payload, '\n')
 	symbol := event.Symbol
 	if symbol == "" {
 		switch event.Type {
@@ -218,20 +213,49 @@ func (s *Server) broadcast(event Event) error {
 		}
 	}
 
+	type recipient struct {
+		client  *serverClient
+		compact bool
+	}
+	compact, eligible := compactAggregate(event)
+	var commonRecipients [4]recipient
+	recipients := commonRecipients[:0]
+	var needsStandard, needsCompact bool
 	s.mu.Lock()
-	recipients := make([]*serverClient, 0, len(s.clients))
 	for client, sub := range s.clients {
 		if event.Type == eventLiquidation && sub.Liquidations ||
 			event.Type == eventAggregate && containsSymbol(symbol, sub.AggregateSymbols) ||
 			event.Type == eventBook && containsSymbol(symbol, sub.DepthSymbols) {
-			recipients = append(recipients, client)
+			useCompact := eligible && sub.CompactTrades
+			recipients = append(recipients, recipient{client: client, compact: useCompact})
+			needsCompact = needsCompact || useCompact
+			needsStandard = needsStandard || !useCompact
 		}
 	}
 	s.mu.Unlock()
-	for _, client := range recipients {
+	var standardPayload, compactPayload []byte
+	if needsStandard {
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		standardPayload = append(payload, '\n')
+	}
+	if needsCompact {
+		payload, err := json.Marshal(compact)
+		if err != nil {
+			return err
+		}
+		compactPayload = append(payload, '\n')
+	}
+	for _, receiver := range recipients {
+		payload := standardPayload
+		if receiver.compact {
+			payload = compactPayload
+		}
 		select {
-		case client.send <- payload:
-		case <-client.done:
+		case receiver.client.send <- payload:
+		case <-receiver.client.done:
 		}
 	}
 	return nil

@@ -119,11 +119,20 @@ func (c *Client) runConnection(ctx context.Context, handler Handler) error {
 	go func() {
 		defer close(events)
 		decoder := json.NewDecoder(bufio.NewReader(conn))
+		var message collectorMessage
+		compactObserved := false
 		for {
-			var event Event
-			if err := decoder.Decode(&event); err != nil {
+			message = collectorMessage{}
+			if err := decoder.Decode(&message); err != nil {
 				readErr = err
 				return
+			}
+			event := message.event()
+			if !compactObserved && message.Type == "" && event.Type == eventAggregate {
+				compactObserved = true
+				if c.log != nil {
+					c.log.Info("market collector compact trades active")
+				}
 			}
 			select {
 			case events <- event:
@@ -171,6 +180,7 @@ func (c *Client) runConnection(ctx context.Context, handler Handler) error {
 }
 
 func (c *Client) writeSubscription(conn net.Conn, sub Subscription) error {
+	sub.CompactTrades = true
 	payload, err := json.Marshal(request{Type: requestSubscribe, Subscription: sub.normalized()})
 	if err != nil {
 		return err

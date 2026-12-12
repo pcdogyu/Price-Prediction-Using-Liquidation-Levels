@@ -3,6 +3,7 @@ package marketcollector
 import (
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
@@ -20,6 +21,7 @@ type Subscription struct {
 	Liquidations     bool     `json:"liquidations"`
 	AggregateSymbols []string `json:"aggregate_symbols"`
 	DepthSymbols     []string `json:"depth_symbols"`
+	CompactTrades    bool     `json:"compact_aggregate_trades,omitempty"`
 }
 
 type request struct {
@@ -35,11 +37,50 @@ type Event struct {
 	Book           *domain.BookSnapshot     `json:"book,omitempty"`
 }
 
+// Compact trades are opt-in on the local socket. Millisecond timestamps match
+// the live Binance feed. Liquidations and depth retain the standard envelope.
+type compactTrade struct {
+	ID          int64   `json:"i"`
+	TradeSymbol string  `json:"s"`
+	TimeMS      int64   `json:"t"`
+	Price       float64 `json:"p"`
+	Quantity    float64 `json:"q"`
+	BuyerMaker  bool    `json:"m,omitempty"`
+}
+
+type collectorMessage struct {
+	Event
+	compactTrade
+}
+
+func compactAggregate(event Event) (compactTrade, bool) {
+	trade := event.AggregateTrade
+	if event.Type != eventAggregate || trade == nil || trade.ID <= 0 || trade.Symbol == "" || trade.Symbol != event.Symbol ||
+		trade.Time.Location() != time.UTC || trade.Time.UnixMilli() <= 0 || trade.Time.Nanosecond()%int(time.Millisecond) != 0 {
+		return compactTrade{}, false
+	}
+	return compactTrade{
+		ID: trade.ID, TradeSymbol: trade.Symbol, TimeMS: trade.Time.UnixMilli(),
+		Price: trade.Price, Quantity: trade.Quantity, BuyerMaker: trade.BuyerIsMaker,
+	}, true
+}
+
+func (m *collectorMessage) event() Event {
+	if m.Type != "" || m.ID <= 0 || m.TradeSymbol == "" || m.TimeMS <= 0 {
+		return m.Event
+	}
+	return Event{Type: eventAggregate, Symbol: m.TradeSymbol, AggregateTrade: &domain.AggregateTrade{
+		ID: m.ID, Symbol: m.TradeSymbol, Time: time.UnixMilli(m.TimeMS).UTC(),
+		Price: m.Price, Quantity: m.Quantity, BuyerIsMaker: m.BuyerMaker,
+	}}
+}
+
 func (s Subscription) normalized() Subscription {
 	return Subscription{
 		Liquidations:     s.Liquidations,
 		AggregateSymbols: normalizeSymbols(s.AggregateSymbols),
 		DepthSymbols:     normalizeSymbols(s.DepthSymbols),
+		CompactTrades:    s.CompactTrades,
 	}
 }
 

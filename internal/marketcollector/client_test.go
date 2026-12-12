@@ -2,11 +2,13 @@ package marketcollector
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"testing"
@@ -55,6 +57,49 @@ func TestCollectorBroadcastQueuesFramedTradesInOrder(t *testing.T) {
 	}
 }
 
+func TestCollectorNegotiatesCompactTradesWithoutChangingOtherEvents(t *testing.T) {
+	server := NewServer("", nil, nil)
+	legacy := &serverClient{send: make(chan []byte, 4), done: make(chan struct{})}
+	compact := &serverClient{send: make(chan []byte, 4), done: make(chan struct{})}
+	sub := Subscription{Liquidations: true, AggregateSymbols: []string{"BTCUSDT"}, DepthSymbols: []string{"BTCUSDT"}}
+	server.clients[legacy] = sub.normalized()
+	sub.CompactTrades = true
+	server.clients[compact] = sub.normalized()
+
+	at := time.UnixMilli(1797000000123).UTC()
+	events := []Event{
+		{Type: eventAggregate, Symbol: "BTCUSDT", AggregateTrade: &domain.AggregateTrade{ID: 42, Symbol: "BTCUSDT", Time: at, Price: 97876.52, Quantity: 0.041, BuyerIsMaker: true}},
+		{Type: eventAggregate, Symbol: "BTCUSDT", AggregateTrade: &domain.AggregateTrade{ID: 43, Symbol: "BTCUSDT", Time: at.Add(time.Nanosecond), Price: 97876.51, Quantity: 0.001}},
+		{Type: eventLiquidation, Symbol: "BTCUSDT", Liquidation: &domain.LiquidationEvent{ID: "liq-44", Exchange: "binance", Symbol: "BTCUSDT", EventTime: at, ReceivedAt: at, Price: 97876.50, Quantity: 1.24}},
+		{Type: eventBook, Symbol: "BTCUSDT", Book: &domain.BookSnapshot{Symbol: "BTCUSDT", Time: at, Sequence: 45, Bids: []domain.DepthLevel{{Price: 97876.49, Quantity: 1.5}}}},
+	}
+	for _, event := range events {
+		if err := server.broadcast(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range events {
+		var packets [2][]byte
+		for j, client := range []*serverClient{legacy, compact} {
+			select {
+			case packets[j] = <-client.send:
+			default:
+				t.Fatalf("missing event %d for client %d", i, j)
+			}
+			var decoded collectorMessage
+			if err := json.Unmarshal(packets[j], &decoded); err != nil || !reflect.DeepEqual(decoded.event(), want) {
+				t.Fatalf("event %d client %d: got %+v, want %+v, err=%v", i, j, decoded.event(), want, err)
+			}
+		}
+		if i == 0 && len(packets[1]) >= len(packets[0]) {
+			t.Fatal("the opted-in client did not receive a compact trade")
+		}
+		if i > 0 && !bytes.Equal(packets[0], packets[1]) {
+			t.Fatalf("event %d must keep its original wire format", i)
+		}
+	}
+}
+
 func TestClientReceivesEventsFromCollectorSocket(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix-domain socket integration test requires Linux socket path semantics")
@@ -79,7 +124,7 @@ func TestClientReceivesEventsFromCollectorSocket(t *testing.T) {
 		if decoder.Decode(&req) != nil {
 			return
 		}
-		if req.Type != requestSubscribe || !req.Subscription.Liquidations || len(req.Subscription.AggregateSymbols) != 1 || req.Subscription.AggregateSymbols[0] != "ETHUSDT" {
+		if req.Type != requestSubscribe || !req.Subscription.CompactTrades || !req.Subscription.Liquidations || len(req.Subscription.AggregateSymbols) != 1 || req.Subscription.AggregateSymbols[0] != "ETHUSDT" {
 			return
 		}
 		close(accepted)
@@ -87,11 +132,14 @@ func TestClientReceivesEventsFromCollectorSocket(t *testing.T) {
 		if err := encoder.Encode(Event{Type: eventAggregate, Symbol: "ETHUSDT", AggregateTrade: &domain.AggregateTrade{ID: 42, Symbol: "ETHUSDT", Price: 2000, Quantity: 1, Time: time.Now().UTC()}}); err != nil {
 			return
 		}
+		if err := encoder.Encode(compactTrade{ID: 43, TradeSymbol: "ETHUSDT", TimeMS: time.Now().UnixMilli(), Price: 2000, Quantity: 1}); err != nil {
+			return
+		}
 		_ = encoder.Encode(Event{Type: eventLiquidation, Symbol: "ETHUSDT", Liquidation: &domain.LiquidationEvent{ID: "liquidation-43", Symbol: "ETHUSDT"}})
 		// The last event must reach the handler even when EOF is already pending.
 	}()
 
-	events := make(chan string, 2)
+	events := make(chan string, 3)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client := NewClient(socket, exchange.NewHealthRegistry(), nil)
@@ -111,7 +159,7 @@ func TestClientReceivesEventsFromCollectorSocket(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("collector client did not send subscription")
 	}
-	for _, want := range []string{"ETHUSDT:42", "ETHUSDT:liquidation-43"} {
+	for _, want := range []string{"ETHUSDT:42", "ETHUSDT:43", "ETHUSDT:liquidation-43"} {
 		select {
 		case got := <-events:
 			if got != want {
