@@ -3,12 +3,45 @@ package store
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
+
+func TestSaveWallEventsCommitsUpdatesTogether(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "walls.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	first := domain.WallEvent{ID: "first", Symbol: "ETHUSDT", QualifiedAt: at, Price: 2000}
+	second := first
+	second.ID = "second"
+	second.Price = math.NaN()
+	if err := s.SaveWallEvents(ctx, []domain.WallEvent{first, second}); err == nil {
+		t.Fatal("invalid wall event was accepted")
+	}
+	var count int
+	if err := s.market().QueryRowContext(ctx, `SELECT COUNT(*) FROM wall_events`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial batch persisted: count=%d err=%v", count, err)
+	}
+	second.Price = first.Price + 1
+	ended := at.Add(time.Second)
+	endedFirst := first
+	endedFirst.EndedAt = &ended
+	if err := s.SaveWallEvents(ctx, []domain.WallEvent{first, second, endedFirst}); err != nil {
+		t.Fatal(err)
+	}
+	var endedMS int64
+	if err := s.market().QueryRowContext(ctx, `SELECT ended_ts FROM wall_events WHERE id=?`, first.ID).Scan(&endedMS); err != nil || endedMS != ended.UnixMilli() {
+		t.Fatalf("updates did not preserve event order: ended_ts=%d err=%v", endedMS, err)
+	}
+}
 
 func TestLiquidationSixPeriodBoundariesAndCursorIndependence(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "periods.db"))

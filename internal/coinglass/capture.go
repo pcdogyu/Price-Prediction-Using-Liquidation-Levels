@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +33,9 @@ type Capturer struct {
 	dir           string
 	client        *http.Client
 	mu            sync.Mutex
+	latestMu      sync.Mutex
+	latestInfo    os.FileInfo
+	latestResult  Result
 	historyMu     sync.Mutex
 	historyLoaded time.Time
 	historyMaps   map[string]ParsedResponse
@@ -186,23 +191,57 @@ func isCaptureName(name string) bool {
 }
 
 func (c *Capturer) Latest() (Result, error) {
-	data, err := os.ReadFile(filepath.Join(c.dir, "latest.json"))
+	result, err := c.latestCapture()
+	if err != nil {
+		return Result{}, err
+	}
+	result.Responses = slices.Clone(result.Responses)
+	for i := range result.Responses {
+		result.Responses[i].Body = slices.Clone(result.Responses[i].Body)
+	}
+	result.Parsed = slices.Clone(result.Parsed)
+	for i := range result.Parsed {
+		result.Parsed[i].Data = slices.Clone(result.Parsed[i].Data)
+	}
+	return result, nil
+}
+
+// The decoded capture is read-only. Opening before checking identity keeps the
+// metadata and data tied to the same version across an atomic replacement.
+func (c *Capturer) latestCapture() (Result, error) {
+	c.latestMu.Lock()
+	defer c.latestMu.Unlock()
+	file, err := os.Open(filepath.Join(c.dir, "latest.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Result{}, errors.New("no CoinGlass capture is available yet")
 		}
 		return Result{}, fmt.Errorf("read latest CoinGlass capture: %w", err)
 	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return Result{}, fmt.Errorf("stat latest CoinGlass capture: %w", err)
+	}
+	if c.latestInfo != nil && os.SameFile(c.latestInfo, info) &&
+		c.latestInfo.Size() == info.Size() && c.latestInfo.ModTime().Equal(info.ModTime()) {
+		return c.latestResult, nil
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return Result{}, fmt.Errorf("read latest CoinGlass capture: %w", err)
+	}
 	var result Result
 	if err = json.Unmarshal(data, &result); err != nil {
 		return Result{}, fmt.Errorf("decode latest CoinGlass capture: %w", err)
 	}
+	c.latestInfo, c.latestResult = info, result
 	return result, nil
 }
 
 func (c *Capturer) LiquidationMap(symbol string, maxAge time.Duration) (engine.MapResult, error) {
 	symbol = strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(symbol)), "USDT")
-	latest, latestErr := c.Latest()
+	latest, latestErr := c.latestCapture()
 	if latestErr == nil {
 		for _, item := range latest.Parsed {
 			if !strings.EqualFold(item.Symbol, symbol) || item.Scope != "binance" || !parsedMapSucceeded(item) {
@@ -319,7 +358,7 @@ func liquidationMapFromParsed(symbol string, selected ParsedResponse, maxAge tim
 }
 
 func parsedMapSucceeded(item ParsedResponse) bool {
-	if item.Code != "0" || !item.Success || !json.Valid(item.Data) {
+	if item.Code != "0" || !item.Success {
 		return false
 	}
 	var data struct {
@@ -377,10 +416,10 @@ func (c *Capturer) latestHistoricalMap(symbol string) (ParsedResponse, bool, err
 			}
 			for _, item := range capture.Parsed {
 				key := strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(item.Symbol)), "USDT")
-				if key == "" || item.Scope != "binance" || !parsedMapSucceeded(item) {
+				if key == "" || item.Scope != "binance" {
 					continue
 				}
-				if _, exists := maps[key]; exists {
+				if _, exists := maps[key]; exists || !parsedMapSucceeded(item) {
 					continue
 				}
 				if item.CapturedAt.IsZero() {
@@ -478,7 +517,7 @@ func mergeParsedResponses(previous, current []ParsedResponse, capturedAt time.Ti
 	for _, item := range current {
 		key := strings.ToUpper(item.Symbol) + "|" + strings.ToLower(item.Scope)
 		if index, ok := positions[key]; ok {
-			if parsedResponseSucceeded(merged[index]) && !parsedResponseSucceeded(item) {
+			if !parsedResponseSucceeded(item) && parsedResponseSucceeded(merged[index]) {
 				continue
 			}
 			merged[index] = item
@@ -491,13 +530,13 @@ func mergeParsedResponses(previous, current []ParsedResponse, capturedAt time.Ti
 }
 
 func parsedResponseSucceeded(item ParsedResponse) bool {
-	if item.Code != "0" || !item.Success || !json.Valid(item.Data) || string(item.Data) == "null" {
+	if item.Code != "0" || !item.Success {
 		return false
 	}
 	if item.Scope == "binance" {
 		return parsedMapSucceeded(item)
 	}
-	return true
+	return string(item.Data) != "null" && json.Valid(item.Data)
 }
 
 func decodeMapResponses(conn *websocket.Conn, id int, symbols []string) ([]ParsedResponse, error) {
@@ -615,7 +654,7 @@ func (c *Capturer) save(result Result) (string, error) {
 	if err := os.MkdirAll(c.dir, 0700); err != nil {
 		return "", fmt.Errorf("create capture directory: %w", err)
 	}
-	if previous, err := c.Latest(); err == nil {
+	if previous, err := c.latestCapture(); err == nil {
 		result.Parsed = mergeParsedResponses(previous.Parsed, result.Parsed, previous.CapturedAt)
 	}
 	name := capturePrefix + result.CapturedAt.Format("20060102T150405.000000000Z") + ".json"

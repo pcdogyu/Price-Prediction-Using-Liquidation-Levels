@@ -16,6 +16,39 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
 
+func TestLatestCacheFollowsReplacementAndIsolatesCallers(t *testing.T) {
+	c := New("", t.TempDir())
+	path := filepath.Join(c.dir, "latest.json")
+	fixture := `{"parsed":[{"data":{"value":1}}],"responses":[{"body":{"value":1}}]}`
+	if err := atomicWrite(path, []byte(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.Latest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Parsed[0].Data[0] = '['
+	first.Responses[0].Body[0] = '['
+	first.Parsed[0].Symbol = "changed"
+	unchanged, err := c.Latest()
+	if err != nil || string(unchanged.Parsed[0].Data) != `{"value":1}` || string(unchanged.Responses[0].Body) != `{"value":1}` || unchanged.Parsed[0].Symbol != "" {
+		t.Fatalf("caller modified the stored capture: %+v, %v", unchanged, err)
+	}
+	if err := atomicWrite(path, []byte(strings.ReplaceAll(fixture, ":1", ":2"))); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := c.Latest()
+	if err != nil || string(updated.Parsed[0].Data) != `{"value":2}` {
+		t.Fatalf("replacement was not read: %+v, %v", updated, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Latest(); err == nil {
+		t.Fatal("removed capture was still served")
+	}
+}
+
 func TestPruneCapturesKeepsLatestAndRecentFiles(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()

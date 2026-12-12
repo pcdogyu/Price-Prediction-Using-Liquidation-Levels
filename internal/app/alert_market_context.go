@@ -54,11 +54,23 @@ func (s *Service) repairConfiguredAlertCandles(ctx context.Context) {
 	historyMinutes := alertMarketHistoryMinutes(cfg)
 	from := now.Add(-time.Duration(historyMinutes) * time.Minute)
 	to := now.Add(time.Minute)
+	var checked, candidates, repairedCount int
 	for _, configured := range s.backgroundSymbols() {
+		if ctx.Err() != nil {
+			return
+		}
 		symbol := strings.ToUpper(strings.TrimSpace(configured))
 		if symbol == "" {
 			continue
 		}
+		total, usable, err := s.store.BinanceCandleCoverage(ctx, symbol, from, to, cfg.VWAPRangeMinutes)
+		checked++
+		if err != nil || (cfg.VWAPRangeMinutes > 0 && usable >= cfg.VWAPRangeMinutes) || total < alertCandleRepairMinimum(cfg) {
+			continue
+		}
+		// Confirm candidates through the original candle reader and range check
+		// before claiming a repair, including validation of old candle rows.
+		candidates++
 		rows, err := s.store.CandlesRange(ctx, symbol, from, to)
 		_, _, rangeReady := alert.DonchianRange(rows, cfg.VWAPRangeMinutes)
 		if err != nil || rangeReady {
@@ -73,7 +85,12 @@ func (s *Service) repairConfiguredAlertCandles(ctx context.Context) {
 		}
 		if err := s.store.UpsertCandles(ctx, repaired); err != nil {
 			s.log.Warn("store alert candle repair failed", "symbol", symbol, "error", err)
+		} else {
+			repairedCount++
 		}
+	}
+	if s.log != nil {
+		s.log.Info("alert candle repair scan complete", "symbols", checked, "candidates", candidates, "repaired", repairedCount, "elapsed", time.Since(now))
 	}
 }
 
@@ -132,14 +149,15 @@ func (s *Service) liquidationMarketContext(ctx context.Context, event domain.Liq
 }
 
 func (s *Service) alertCandleRepairCandidate(symbol string, rows []domain.Candle, cfg alert.Config) bool {
-	if !s.isConfiguredAlertSymbol(symbol) {
-		return false
-	}
+	return len(rows) >= alertCandleRepairMinimum(cfg) && s.isConfiguredAlertSymbol(symbol)
+}
+
+func alertCandleRepairMinimum(cfg alert.Config) int {
 	rangeMinutes := cfg.VWAPRangeMinutes
 	if rangeMinutes <= 0 {
 		rangeMinutes = 24 * 60
 	}
-	return len(rows) >= rangeMinutes-alertCandleRepairMinCoverage
+	return rangeMinutes - alertCandleRepairMinCoverage
 }
 
 func (s *Service) isConfiguredAlertSymbol(symbol string) bool {

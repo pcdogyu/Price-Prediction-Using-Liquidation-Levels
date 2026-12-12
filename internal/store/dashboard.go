@@ -167,17 +167,56 @@ func (s *Store) LiquidationHistory(ctx context.Context, f domain.LiquidationFilt
 	return out, nil
 }
 
-func (s *Store) SaveWallEvent(ctx context.Context, e domain.WallEvent) error {
+const upsertWallEvent = `INSERT INTO wall_events(id,symbol,ts,ended_ts,payload) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET ended_ts=excluded.ended_ts,payload=excluded.payload`
+
+func wallEventValues(e domain.WallEvent) ([5]any, error) {
 	b, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return [5]any{}, err
 	}
 	var ended any
 	if e.EndedAt != nil {
 		ended = e.EndedAt.UnixMilli()
 	}
-	_, err = s.market().ExecContext(ctx, `INSERT INTO wall_events(id,symbol,ts,ended_ts,payload) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET ended_ts=excluded.ended_ts,payload=excluded.payload`, e.ID, e.Symbol, e.QualifiedAt.UnixMilli(), ended, b)
+	return [5]any{e.ID, e.Symbol, e.QualifiedAt.UnixMilli(), ended, b}, nil
+}
+
+func (s *Store) SaveWallEvent(ctx context.Context, e domain.WallEvent) error {
+	values, err := wallEventValues(e)
+	if err != nil {
+		return err
+	}
+	_, err = s.market().ExecContext(ctx, upsertWallEvent, values[:]...)
 	return err
+}
+
+func (s *Store) SaveWallEvents(ctx context.Context, events []domain.WallEvent) error {
+	switch len(events) {
+	case 0:
+		return nil
+	case 1:
+		return s.SaveWallEvent(ctx, events[0])
+	}
+	tx, err := s.market().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, upsertWallEvent)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, event := range events {
+		values, err := wallEventValues(event)
+		if err != nil {
+			return err
+		}
+		if _, err = stmt.ExecContext(ctx, values[:]...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func (s *Store) InterruptWallEvents(ctx context.Context) error {
 	rows, err := s.market().QueryContext(ctx, `SELECT payload FROM wall_events WHERE ended_ts IS NULL`)

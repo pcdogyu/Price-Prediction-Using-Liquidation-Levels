@@ -165,10 +165,8 @@ func (s *Service) recordBook(ctx context.Context, book domain.BookSnapshot) erro
 		d.tracks[book.Symbol] = map[string]*wallTrack{}
 	}
 	changed, filtered := updateWalls(d.tracks[book.Symbol], book)
-	for _, e := range changed {
-		if err := s.store.SaveWallEvent(ctx, e); err != nil {
-			return err
-		}
+	if err := s.store.SaveWallEvents(ctx, changed); err != nil {
+		return err
 	}
 	d.books[book.Symbol] = book
 	samples := d.samples[book.Symbol]
@@ -186,13 +184,13 @@ func (s *Service) recordBook(ctx context.Context, book domain.BookSnapshot) erro
 	}
 	d.samples[book.Symbol] = samples
 	if sampled {
+		var events []domain.WallEvent
 		for _, tr := range d.tracks[book.Symbol] {
 			if tr.Emitted {
-				if err := s.store.SaveWallEvent(ctx, tr.Event); err != nil {
-					return err
-				}
+				events = append(events, tr.Event)
 			}
 		}
+		return s.store.SaveWallEvents(ctx, events)
 	}
 	return nil
 }

@@ -1054,6 +1054,19 @@ func (s *Store) CandlesRangeByExchange(ctx context.Context, exchange, symbol str
 	return out, rows.Err()
 }
 
+// BinanceCandleCoverage returns the total row count and the number of candles
+// usable for the trailing Donchian range. The trailing window is relative to
+// the latest stored candle, with the same inclusive start as DonchianRange.
+func (s *Store) BinanceCandleCoverage(ctx context.Context, symbol string, from, before time.Time, minutes int) (total, usable int, err error) {
+	err = s.market().QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE
+		WHEN high > 0 AND low > 0 AND high >= low AND ts >= (
+			SELECT ts FROM candles WHERE exchange='binance' AND symbol=?1 AND ts>=?2 AND ts<?3 ORDER BY ts DESC LIMIT 1
+		)-?4 THEN 1 END)
+		FROM candles WHERE exchange='binance' AND symbol=?1 AND ts>=?2 AND ts<?3`,
+		symbol, from.UnixMilli(), before.UnixMilli(), (time.Duration(minutes)*time.Minute).Milliseconds()).Scan(&total, &usable)
+	return total, usable, err
+}
+
 func (s *Store) CandleBounds(ctx context.Context, exchange, symbol string) (time.Time, time.Time, bool, error) {
 	return s.ExchangeSymbolBounds(ctx, exchange, symbol)
 }

@@ -123,3 +123,47 @@ func TestLiquidationMarketContextDoesNotRepairMostlyEmptyHistory(t *testing.T) {
 		t.Fatal("unconfigured symbols must not trigger the local candle repair")
 	}
 }
+
+func TestAlertCandleCoverageMatchesDonchianRange(t *testing.T) {
+	_, _, st := alertTestService(t, "alert-candle-coverage.db")
+	defer st.Close()
+	ctx := context.Background()
+	start := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+	end := start.Add(7 * time.Minute)
+	for _, tc := range []struct {
+		symbol string
+		gap    int
+		low    float64
+		ready  bool
+	}{
+		{symbol: "COMPLETE", gap: -1, low: 9, ready: true},
+		{symbol: "ONEGAP", gap: 3, low: 9, ready: true},
+		{symbol: "MISSING", gap: 3, low: 0},
+		{symbol: "BADRANGE", gap: -1, low: 12},
+	} {
+		t.Run(tc.symbol, func(t *testing.T) {
+			rows := []domain.Candle{{Exchange: "other", Symbol: tc.symbol, Time: start.Add(3 * time.Minute), High: 11, Low: 9}}
+			for minute := -1; minute <= 7; minute++ {
+				if minute != tc.gap || minute < 0 {
+					rows = append(rows, domain.Candle{Exchange: "binance", Symbol: tc.symbol, Time: start.Add(time.Duration(minute) * time.Minute), High: 11, Low: tc.low})
+				}
+			}
+			if err := st.UpsertCandles(ctx, rows); err != nil {
+				t.Fatal(err)
+			}
+			full, err := st.CandlesRange(ctx, tc.symbol, start, end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, ready := alert.DonchianRange(full, 5)
+			total, usable, err := st.BinanceCandleCoverage(ctx, tc.symbol, start, end, 5)
+			if err != nil || total != len(full) || (usable >= 5) != ready || ready != tc.ready {
+				t.Fatalf("coverage total=%d usable=%d full=%d ready=%v expected=%v err=%v", total, usable, len(full), ready, tc.ready, err)
+			}
+		})
+	}
+	total, usable, err := st.BinanceCandleCoverage(ctx, "EMPTY", start, end, 5)
+	if err != nil || total != 0 || usable != 0 {
+		t.Fatalf("empty coverage total=%d usable=%d err=%v", total, usable, err)
+	}
+}
