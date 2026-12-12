@@ -28,7 +28,7 @@ type Client struct {
 	health  *exchange.HealthRegistry
 	mu      sync.RWMutex
 	sub     Subscription
-	updates chan Subscription
+	updates chan struct{}
 }
 
 func NewClient(socket string, health *exchange.HealthRegistry, log *slog.Logger) *Client {
@@ -38,7 +38,7 @@ func NewClient(socket string, health *exchange.HealthRegistry, log *slog.Logger)
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Client{socket: socket, health: health, log: log, updates: make(chan Subscription, 1)}
+	return &Client{socket: socket, health: health, log: log, updates: make(chan struct{}, 1)}
 }
 
 func (c *Client) SetSubscription(sub Subscription) {
@@ -50,16 +50,8 @@ func (c *Client) SetSubscription(sub Subscription) {
 	c.sub = sub
 	c.mu.Unlock()
 	select {
-	case c.updates <- sub:
+	case c.updates <- struct{}{}:
 	default:
-		select {
-		case <-c.updates:
-		default:
-		}
-		select {
-		case c.updates <- sub:
-		default:
-		}
 	}
 }
 
@@ -107,7 +99,15 @@ func (c *Client) runConnection(ctx context.Context, handler Handler) error {
 		return err
 	}
 	defer conn.Close()
-	if err := c.writeSubscription(conn, c.subscription()); err != nil {
+	// The initial write already sends the current subscription. Discard a
+	// notification before reading the snapshot so concurrent changes still wake
+	// this connection or are included in the snapshot.
+	select {
+	case <-c.updates:
+	default:
+	}
+	current := c.subscription()
+	if err := c.writeSubscription(conn, current); err != nil {
 		return err
 	}
 	c.health.Set("market_collector", exchange.Health{Connected: true, Coverage: 1})
@@ -140,11 +140,17 @@ func (c *Client) runConnection(ctx context.Context, handler Handler) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case sub := <-updates:
+		case <-updates:
+			sub := c.subscription()
+			if sub.Liquidations == current.Liquidations && equalSymbols(sub.AggregateSymbols, current.AggregateSymbols) && equalSymbols(sub.DepthSymbols, current.DepthSymbols) {
+				continue
+			}
 			if err := c.writeSubscription(conn, sub); err != nil {
 				writeErr = err
 				updates = nil
 				_ = conn.Close()
+			} else {
+				current = sub
 			}
 		case event, ok := <-events:
 			if !ok {
