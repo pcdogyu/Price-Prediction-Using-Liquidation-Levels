@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -139,7 +140,7 @@ func TestLoadTradeAccountSnapshotCalculatesEquityForAllExchanges(t *testing.T) {
 	}
 }
 
-func TestActiveEntrySymbolsIncludesAcceptedSubmittedAndPartialOrders(t *testing.T) {
+func TestActiveEntrySymbolsIncludesRecentAcceptedSubmittedAndPartialOrders(t *testing.T) {
 	store, err := tvbotstorage.NewOrderStore("")
 	if err != nil {
 		t.Fatal(err)
@@ -173,12 +174,106 @@ func TestActiveEntrySymbolsIncludesAcceptedSubmittedAndPartialOrders(t *testing.
 			}
 		}
 	}
-	symbols, err := server.activeAcceptedEntrySymbols(tvbottrading.Signal{TargetExchange: tvbottrading.ExchangeBinance, TradeEnv: tvbottrading.TradeEnvDemo}, "account-a")
+	symbols, err := server.activeLocalEntrySymbols(tvbottrading.Signal{TargetExchange: tvbottrading.ExchangeBinance, TradeEnv: tvbottrading.TradeEnvDemo}, "account-a", now.Add(3*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(symbols) != 3 {
 		t.Fatalf("active entry symbols=%#v", symbols)
+	}
+}
+
+func TestPrepareBinanceEntryAdmissionUsesLivePendingOrders(t *testing.T) {
+	const oldSymbol = "BTCUSDT"
+	now := fixedAdmissionTestTime()
+	tests := []struct {
+		name        string
+		openOrders  string
+		symbol      string
+		wantIgnored string
+		wantError   bool
+	}{
+		{name: "historical submitted order", openOrders: `[]`, symbol: oldSymbol},
+		{name: "live opening order", openOrders: `[{"symbol":"BTCUSDT","orderId":123}]`, symbol: oldSymbol, wantIgnored: "pyramid_waiting_for_position"},
+		{name: "stale order does not occupy another slot", openOrders: `[]`, symbol: "ETHUSDT"},
+		{name: "live order occupies a slot", openOrders: `[{"symbol":"BTCUSDT","orderId":123}]`, symbol: "ETHUSDT", wantIgnored: "max_open_coinpairs"},
+		{name: "failed open order lookup", symbol: oldSymbol, wantError: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			exchange := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/fapi/v3/balance":
+					_, _ = w.Write([]byte(`[{"asset":"USDT","balance":"5000"}]`))
+				case "/fapi/v3/positionRisk":
+					_, _ = w.Write([]byte(`[]`))
+				case "/fapi/v1/openOrders":
+					if test.wantError {
+						http.Error(w, `{"code":-1000,"msg":"exchange unavailable"}`, http.StatusBadGateway)
+						return
+					}
+					_, _ = w.Write([]byte(test.openOrders))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer exchange.Close()
+
+			store, err := tvbotstorage.NewSQLiteOrderStore(filepath.Join(t.TempDir(), "orders.db"), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			credentials, err := tvbotbinance.NewCredentialStore("", tvbotbinance.Credentials{APIKey: "test-key", SecretKey: "test-secret"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{Orders: store, BinanceCredentials: credentials, BinanceHTTPClient: exchange.Client(), Now: func() time.Time { return now }}
+
+			oldSignal := tvbottrading.Signal{
+				TargetExchange: tvbottrading.ExchangeBinance,
+				TradeEnv:       tvbottrading.TradeEnvDemo,
+				APIID:          tvbotbinance.DefaultCredentialID,
+				Coinpair:       oldSymbol,
+				Action:         tvbottrading.ActionLong,
+				PositionEffect: tvbottrading.PositionEffectOpen,
+				PositionSide:   tvbottrading.PositionSideLong,
+			}
+			submittedAt := now.Add(-24 * time.Hour)
+			rec, _, err := store.RecordAccepted(oldSignal, "old-entry", submittedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.MarkSubmitted(rec.SignalID, tvbottrading.OrderResult{OrdID: "123", OrdType: "LIMIT"}, submittedAt); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg := tvbotconfig.Default()
+			cfg.Trading.Env = tvbotconfig.EnvDemo
+			cfg.Trading.BinanceDemoBaseURL = exchange.URL
+			cfg.Trading.MaxOpenCoinpairs = 1
+			cfg.Trading.PyramidOrder.Enabled = true
+			signal := oldSignal
+			signal.APIID = ""
+			signal.Coinpair = test.symbol
+			admission, err := s.prepareEntryAdmission(t.Context(), signal, cfg)
+			if test.wantError {
+				if err == nil {
+					t.Fatal("expected error when the exchange open orders could not be checked")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if admission.IgnoredCode != test.wantIgnored {
+				t.Fatalf("ignored code=%q, want %q", admission.IgnoredCode, test.wantIgnored)
+			}
+			if test.wantIgnored == "" && (!admission.Signal.PyramidEnabled || admission.Signal.PyramidLevel != 0) {
+				t.Fatalf("expected first pyramid entry, got enabled=%t level=%d", admission.Signal.PyramidEnabled, admission.Signal.PyramidLevel)
+			}
+		})
 	}
 }
 

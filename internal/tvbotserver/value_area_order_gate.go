@@ -233,16 +233,7 @@ func oppositeValueAreaSide(side tvbottrading.Side) tvbottrading.Side {
 }
 
 func valueAreaLocalOpeningRecordFresh(record tvbotstorage.OrderRecord, now time.Time) bool {
-	updatedAt := record.UpdatedAt
-	if updatedAt.IsZero() || (!record.AcceptedAt.IsZero() && record.AcceptedAt.After(updatedAt)) {
-		updatedAt = record.AcceptedAt
-	}
-	if updatedAt.IsZero() {
-		// Legacy records without timestamps are unknown, so keep the guard
-		// fail-closed instead of silently allowing a duplicate entry.
-		return true
-	}
-	return !updatedAt.Before(now.Add(-valueAreaLocalConflictFreshness))
+	return localOpeningOrderRecordedSince(record, now.Add(-valueAreaLocalConflictFreshness))
 }
 
 type valueAreaExchangeState struct {

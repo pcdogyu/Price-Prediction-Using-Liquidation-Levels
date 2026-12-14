@@ -18,6 +18,8 @@ import (
 	tvbottrading "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbottrading"
 )
 
+const binanceLocalOpeningOrderWindow = 2 * asyncOrderExecutionTimeout
+
 type admissionPosition struct {
 	Symbol   string
 	Side     tvbottrading.Side
@@ -68,6 +70,7 @@ func (s *Server) prepareEntryAdmission(ctx context.Context, signal tvbottrading.
 
 	needBalance := settings.AmountMode == tvbottrading.OrderAmountModeEquityPct || settings.Pyramid.Enabled
 	needPositions := settings.MaxOpenCoinpairs > 0 || settings.Pyramid.Enabled
+	snapshotStartedAt := s.now()
 	snapshot, err := s.loadTradeAccountSnapshot(ctx, cfg, signal, needBalance, needPositions, needPositions)
 	if err != nil {
 		return entryAdmission{}, err
@@ -84,11 +87,11 @@ func (s *Server) prepareEntryAdmission(ctx context.Context, signal tvbottrading.
 		}
 	}
 
-	acceptedSymbols, err := s.activeAcceptedEntrySymbols(result.Signal, snapshot.APIID)
+	localSymbols, err := s.activeLocalEntrySymbols(result.Signal, snapshot.APIID, snapshotStartedAt)
 	if err != nil {
 		return entryAdmission{}, err
 	}
-	for symbol := range acceptedSymbols {
+	for symbol := range localSymbols {
 		snapshot.PendingSymbols[symbol] = struct{}{}
 	}
 
@@ -219,7 +222,7 @@ func (s *Server) resetPyramidStateAfterClose(ctx context.Context, signal tvbottr
 	}
 }
 
-func (s *Server) activeAcceptedEntrySymbols(signal tvbottrading.Signal, apiID string) (map[string]struct{}, error) {
+func (s *Server) activeLocalEntrySymbols(signal tvbottrading.Signal, apiID string, snapshotStartedAt time.Time) (map[string]struct{}, error) {
 	result := make(map[string]struct{})
 	if s.Orders == nil {
 		return result, nil
@@ -232,12 +235,26 @@ func (s *Server) activeAcceptedEntrySymbols(signal tvbottrading.Signal, apiID st
 	if err != nil {
 		return nil, err
 	}
+	cutoff := snapshotStartedAt.Add(-binanceLocalOpeningOrderWindow)
 	for _, record := range records {
+		// Binance openOrders covers the account's current open orders. Local
+		// records bridge asynchronous submission and exchange visibility delays.
+		if signal.TargetExchange == tvbottrading.ExchangeBinance && !localOpeningOrderRecordedSince(record, cutoff) {
+			continue
+		}
 		if symbol := admissionSymbolKey(signal.TargetExchange, record.Coinpair, record.Ticker); symbol != "" {
 			result[symbol] = struct{}{}
 		}
 	}
 	return result, nil
+}
+
+func localOpeningOrderRecordedSince(record tvbotstorage.OrderRecord, cutoff time.Time) bool {
+	if record.AcceptedAt.IsZero() && record.UpdatedAt.IsZero() {
+		// Keep the entry protected when a legacy record has no usable time.
+		return true
+	}
+	return !record.AcceptedAt.Before(cutoff) || !record.UpdatedAt.Before(cutoff)
 }
 
 func (s *Server) recordPyramidEntry(signal tvbottrading.Signal, result tvbottrading.OrderResult, nowTime func() time.Time) {
