@@ -722,7 +722,7 @@ func TestTVBotUIOrderHistorySearchControls(t *testing.T) {
 		[]byte(`function orderCanRetry(order)`),
 		[]byte(`function isManualValueAreaAdd(order)`),
 		[]byte(`function unsupportedOKXInstrumentMessage(order)`),
-		[]byte(`order.status === "failed" || order.status === "ignored"`),
+		[]byte(`order.can_retry`),
 		[]byte(`OKX " + tradeEnv + "不支持 " + instID + "，无法重试`),
 		[]byte(`手动加仓已提交`),
 		[]byte(`aria-busy="true"`),

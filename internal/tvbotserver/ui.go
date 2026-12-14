@@ -9768,7 +9768,7 @@ const tvbotHTML = `<!doctype html>
     }
 
     function orderCanRetry(order) {
-      return !!(order && order.signal_id && (order.status === "failed" || order.status === "ignored") && !unsupportedOKXInstrumentMessage(order));
+      return !!(order && order.signal_id && order.can_retry && !unsupportedOKXInstrumentMessage(order));
     }
 
     function isManualValueAreaAdd(order) {

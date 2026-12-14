@@ -398,7 +398,7 @@ func (s *Server) handleTVOrder(w http.ResponseWriter, r *http.Request) {
 			signal.APIID,
 		}, "|")
 		releaseAdmissionLock = acquireOrderAdmissionLock(admissionKey)
-		admission, admissionErr := s.prepareEntryAdmission(r.Context(), signal, cfg)
+		admission, admissionErr := s.prepareEntryAdmission(r.Context(), signal, cfg, false)
 		if admissionErr != nil {
 			releaseAdmissionLock()
 			releaseAdmissionLock = nil
@@ -2418,13 +2418,17 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orders := s.Orders.ListFilteredPageWithSignalFilters(exchange, status, sourceExchange, signalFilter, coinpair, query, limit, offset)
+	rows := make([]orderHistoryRecord, 0, len(orders))
+	for _, order := range orders {
+		rows = append(rows, orderHistoryRecord{OrderRecord: order, CanRetry: orderCanRetry(order)})
+	}
 	total := s.Orders.CountFilteredWithSignalFilters(exchange, status, sourceExchange, signalFilter, coinpair, query)
 	totalPages := 0
 	if limit > 0 && total > 0 {
 		totalPages = (total + limit - 1) / limit
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"orders":      orders,
+		"orders":      rows,
 		"total":       total,
 		"limit":       limit,
 		"offset":      offset,
@@ -2432,6 +2436,16 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 		"page_size":   limit,
 		"total_pages": totalPages,
 	})
+}
+
+type orderHistoryRecord struct {
+	storage.OrderRecord
+	CanRetry bool `json:"can_retry"`
+}
+
+func orderCanRetry(rec storage.OrderRecord) bool {
+	return unsupportedOKXInstrumentMessage(rec) == "" &&
+		(rec.Status == storage.StatusFailed || (rec.Status == storage.StatusIgnored && ignoredOrderCanRetry(rec)))
 }
 
 func (s *Server) handleOrderFilters(w http.ResponseWriter, r *http.Request) {
@@ -2479,6 +2493,15 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only POST is allowed")
 		return
 	}
+	dryRun := false
+	if raw := r.URL.Query().Get("dry_run"); raw != "" {
+		var err error
+		dryRun, err = strconv.ParseBool(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_dry_run", "dry_run must be a boolean")
+			return
+		}
+	}
 	if s.Orders == nil {
 		writeError(w, http.StatusServiceUnavailable, "not_configured", "order store is not configured")
 		return
@@ -2519,6 +2542,10 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 		return
 	} else if blocked {
 		signal := ignoredRetrySignalFromRecord(source, now)
+		if dryRun {
+			writeOrderRetryPreview(w, source, signal, "ignored", "coinpair_cooldown")
+			return
+		}
 		record, err := s.recordCooldownIgnoredSignal(signal, block, now)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "store_error", err.Error())
@@ -2531,6 +2558,10 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 	}
 	if filter, ignored := ignoredEntrySignal(cfg, probe); ignored {
 		signal := ignoredRetrySignalFromRecord(source, now)
+		if dryRun {
+			writeOrderRetryPreview(w, source, signal, "ignored", "coinpair_filtered")
+			return
+		}
 		record, err := s.Orders.RecordIgnored(signal, filter, now)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "store_error", err.Error())
@@ -2546,6 +2577,10 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 	}
 	if filter, matched := coinpairWhitelistMatch(cfg, probe); !matched {
 		signal := ignoredRetrySignalFromRecord(source, now)
+		if dryRun {
+			writeOrderRetryPreview(w, source, signal, "ignored", "coinpair_whitelist")
+			return
+		}
 		record, err := s.Orders.RecordIgnoredReason(signal, "coinpair_whitelist", fmt.Sprintf("coinpair did not match coinpair whitelist %q", filter), now)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "store_error", err.Error())
@@ -2565,8 +2600,10 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 	if err != nil {
 		if trading.NormalizeExchange(source.TargetExchange) == trading.ExchangeOKX && isOKXInstrumentNotFoundError(err) {
 			message := formatUnsupportedOKXInstrumentMessage(source)
-			if markErr := s.Orders.MarkFailedCode(source.SignalID, "okx_instrument_unsupported", errors.New(message), now); markErr != nil && s.Logger != nil {
-				s.Logger.Error("failed to mark unsupported OKX instrument", "signal_id", source.SignalID, "error", markErr)
+			if !dryRun {
+				if markErr := s.Orders.MarkFailedCode(source.SignalID, "okx_instrument_unsupported", errors.New(message), now); markErr != nil && s.Logger != nil {
+					s.Logger.Error("failed to mark unsupported OKX instrument", "signal_id", source.SignalID, "error", markErr)
+				}
 			}
 			writeError(w, http.StatusConflict, "not_retriable", message)
 			return
@@ -2590,6 +2627,37 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 		signal.OrderIntent = "manual_position_add"
 	}
 	executeCfg := retryExecutionConfig(cfg, source)
+	if signal.PositionEffect != trading.PositionEffectClose && !manualAdd {
+		admissionKey := strings.Join([]string{s.TenantID, signal.TargetExchange, signal.TradeEnv, signal.APIID}, "|")
+		release := acquireOrderAdmissionLock(admissionKey)
+		defer release()
+		admission, err := s.prepareEntryAdmission(ctx, signal, executeCfg, dryRun)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "entry_admission_failed", err.Error())
+			return
+		}
+		signal = admission.Signal
+		if admission.IgnoredCode != "" {
+			if dryRun {
+				writeOrderRetryPreview(w, source, signal, "ignored", admission.IgnoredCode)
+				return
+			}
+			record, err := s.Orders.RecordIgnoredReason(signal, admission.IgnoredCode, admission.IgnoredMessage, now)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"status": "ignored", "reason": admission.IgnoredCode,
+				"signal_id": record.SignalID, "retry_of": source.SignalID,
+			})
+			return
+		}
+	}
+	if dryRun {
+		writeOrderRetryPreview(w, source, signal, "ready", "")
+		return
+	}
 	record, duplicate, err := s.Orders.RecordAccepted(signal, storage.RetryKey(source.SignalID, signal, now), now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
@@ -2614,8 +2682,20 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 	})
 }
 
+// A preview follows retry validation without recording or executing an order.
+func writeOrderRetryPreview(w http.ResponseWriter, source storage.OrderRecord, signal trading.Signal, status, reason string) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"dry_run": true, "status": status, "reason": reason, "retry_of": source.SignalID,
+		"price": trading.NormalizeFloat(signal.Price.Value), "amount": trading.NormalizeFloat(signal.Amount.Value),
+		"api_id": signal.APIID, "trade_env": signal.TradeEnv,
+	})
+}
+
 func ignoredOrderCanRetry(rec storage.OrderRecord) bool {
 	code := strings.ToLower(strings.TrimSpace(rec.ErrorCode))
+	if rec.PositionEffect == trading.PositionEffectOpen && (code == "pyramid_waiting_for_position" || code == "pyramid_order_pending") {
+		return true
+	}
 	return strings.HasPrefix(code, "outside_market_") || code == "coinpair_filtered" || code == "coinpair_cooldown" || code == "coinpair_whitelist" || isManualValueAreaAddRetry(rec)
 }
 

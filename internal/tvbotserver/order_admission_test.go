@@ -257,7 +257,7 @@ func TestPrepareBinanceEntryAdmissionUsesLivePendingOrders(t *testing.T) {
 			signal := oldSignal
 			signal.APIID = ""
 			signal.Coinpair = test.symbol
-			admission, err := s.prepareEntryAdmission(t.Context(), signal, cfg)
+			admission, err := s.prepareEntryAdmission(t.Context(), signal, cfg, false)
 			if test.wantError {
 				if err == nil {
 					t.Fatal("expected error when the exchange open orders could not be checked")

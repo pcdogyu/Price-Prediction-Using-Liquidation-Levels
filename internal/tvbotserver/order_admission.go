@@ -57,7 +57,7 @@ func acquireOrderAdmissionLock(key string) func() {
 	return lock.Unlock
 }
 
-func (s *Server) prepareEntryAdmission(ctx context.Context, signal tvbottrading.Signal, cfg tvbotconfig.Config) (entryAdmission, error) {
+func (s *Server) prepareEntryAdmission(ctx context.Context, signal tvbottrading.Signal, cfg tvbotconfig.Config, dryRun bool) (entryAdmission, error) {
 	settings := cfg.OrderSettings().Normalize()
 	result := entryAdmission{Signal: signal}
 	result.Signal.PyramidEnabled = settings.Pyramid.Enabled
@@ -133,8 +133,10 @@ func (s *Server) prepareEntryAdmission(ctx context.Context, signal tvbottrading.
 		_, hasPending := snapshot.PendingSymbols[symbol]
 		if !hasPosition {
 			if stateFound && !hasPending {
-				if err := s.Orders.DeletePyramidState(key); err != nil {
-					return entryAdmission{}, err
+				if !dryRun {
+					if err := s.Orders.DeletePyramidState(key); err != nil {
+						return entryAdmission{}, err
+					}
 				}
 				stateFound = false
 			}

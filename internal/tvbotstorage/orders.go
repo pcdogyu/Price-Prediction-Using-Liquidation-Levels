@@ -759,16 +759,21 @@ func (s *OrderStore) GetPyramidState(key PyramidStateKey) (PyramidState, bool, e
 	defer s.mu.Unlock()
 	if s.db != nil {
 		var state PyramidState
+		var updatedAt string
 		err := s.db.QueryRow(`SELECT target_exchange, trade_env, api_id, coinpair, position_side, level, last_entry_price, updated_at
 			FROM pyramid_states WHERE target_exchange=? AND trade_env=? AND api_id=? AND coinpair=? AND position_side=?`,
 			key.TargetExchange, key.TradeEnv, key.APIID, key.Coinpair, key.PositionSide).Scan(
 			&state.TargetExchange, &state.TradeEnv, &state.APIID, &state.Coinpair, &state.PositionSide,
-			&state.Level, &state.LastEntryPrice, &state.UpdatedAt)
+			&state.Level, &state.LastEntryPrice, &updatedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return PyramidState{}, false, nil
 		}
 		if err != nil {
 			return PyramidState{}, false, err
+		}
+		state.UpdatedAt, err = time.Parse(time.RFC3339Nano, updatedAt)
+		if err != nil {
+			return PyramidState{}, false, fmt.Errorf("parse pyramid updated_at: %w", err)
 		}
 		return state, true, nil
 	}

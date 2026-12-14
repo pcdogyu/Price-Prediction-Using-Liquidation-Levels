@@ -44,7 +44,7 @@ func TestPyramidStatePersistsAndIsIsolated(t *testing.T) {
 }
 
 func TestPyramidStatePersistsInSQLite(t *testing.T) {
-	store, err := NewOrderStore(filepath.Join(t.TempDir(), "orders.db"))
+	store, err := NewSQLiteOrderStore(filepath.Join(t.TempDir(), "orders.db"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestPyramidStatePersistsInSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, found, err := store.GetPyramidState(PyramidStateKey{TargetExchange: "okx", TradeEnv: "demo", APIID: "account-a", Coinpair: "BTCUSDT", PositionSide: "short"})
-	if err != nil || !found || got.Level != 3 || got.LastEntryPrice != 95 {
+	if err != nil || !found || got.Level != 3 || got.LastEntryPrice != 95 || !got.UpdatedAt.Equal(state.UpdatedAt) {
 		t.Fatalf("sqlite pyramid state=%#v found=%v err=%v", got, found, err)
 	}
 }
