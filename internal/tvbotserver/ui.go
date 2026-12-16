@@ -2901,7 +2901,7 @@ const tvbotHTML = `<!doctype html>
           <div class="gamma-policy-options" role="radiogroup" aria-label="ETH Gamma 负值开仓策略">
             <label class="gamma-policy-option"><input type="radio" name="gamma-negative-policy" value="ignore"><span><strong>选项 1：忽略</strong>负 Gamma 时禁止自动开仓，并自动平掉已有持仓。</span></label>
             <label class="gamma-policy-option"><input type="radio" name="gamma-negative-policy" value="passthrough"><span><strong>选项 2：不动</strong>负 Gamma 时保持现有下单逻辑。</span></label>
-            <label class="gamma-policy-option"><input type="radio" name="gamma-negative-policy" value="adaptive"><span><strong>选项 3：自适应 Gamma</strong>仅 VAL/VAH 刷单按 Gamma 选择均值回归或突破顺势，普通信号保持原方向。</span></label>
+            <label class="gamma-policy-option"><input type="radio" name="gamma-negative-policy" value="adaptive"><span><strong>选项 3：自适应 Gamma（影子验证）</strong>负 Gamma 首次越过 VAL/VAH 后观察逐笔成交，记录延续或收回。刷单仅记历史。普通信号保持原方向，同账户同币对有冲突时跳过且不反手。</span></label>
           </div>
           <div class="muted">使用共享的最新 ETHUSDT Deribit Gamma；Gamma 不可用或过期时普通信号放行，VAL/VAH 自适应按正 Gamma 回归规则执行。</div>
           <div class="grid three" style="margin-top:10px">

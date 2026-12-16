@@ -205,7 +205,7 @@ func TestValueAreaBacktestUsesGammaAndRearmsAfterCloseOnlyCrossing(t *testing.T)
 	}
 }
 
-func TestValueAreaBacktestAdaptiveModeMatchesGammaDirection(t *testing.T) {
+func TestValueAreaBacktestAdaptiveModeRequiresTradesForNegativeGamma(t *testing.T) {
 	base := time.Date(2026, 10, 26, 4, 0, 0, 0, time.UTC)
 	val, vah := 100.0, 110.0
 	snapshots := []domain.VolumeProfileSnapshot{{
@@ -233,7 +233,7 @@ func TestValueAreaBacktestAdaptiveModeMatchesGammaDirection(t *testing.T) {
 		[]domain.OptionGammaPoint{{Symbol: "BTCUSDT", Time: base.Add(-time.Minute), Gamma: &negative, State: "ok"}},
 		base, base.Add(time.Minute), nil, valuearea.StrategyModeAdaptive,
 	)
-	if len(negativeSignals) != 1 || negativeSignals[0].Side != "long" || negativeSignals[0].Boundary != "vah" || negativeSignals[0].PositionEffect != "open" {
-		t.Fatalf("negative adaptive backtest signals = %+v", negativeSignals)
+	if len(negativeSignals) != 0 {
+		t.Fatalf("candle closes cannot confirm a negative Gamma crossing: %+v", negativeSignals)
 	}
 }

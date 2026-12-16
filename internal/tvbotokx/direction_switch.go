@@ -25,7 +25,7 @@ type directionSwitchState struct {
 	pendingOrders []PendingOrder
 }
 
-func (t Trader) prepareDirectionSwitch(ctx context.Context, client Client, cfg trading.RuntimeConfig, action trading.Side, instID string, minHoldingMinutes int) (directionSwitchState, error) {
+func (t Trader) prepareDirectionSwitch(ctx context.Context, client Client, cfg trading.RuntimeConfig, action trading.Side, instID string, minHoldingMinutes int, noDirectionSwitch bool) (directionSwitchState, error) {
 	var state directionSwitchState
 	opposite, ok := oppositeAction(action)
 	if !ok {
@@ -46,6 +46,9 @@ func (t Trader) prepareDirectionSwitch(ctx context.Context, client Client, cfg t
 	oppositePositions := okxPositionsForDirection(positions, instID, opposite)
 	if len(oppositeOrders) == 0 && len(oppositePositions) == 0 {
 		return state, nil
+	}
+	if noDirectionSwitch {
+		return state, trading.ErrDirectionSwitchBlocked
 	}
 	for _, position := range oppositePositions {
 		if err := ensureOKXReversePositionHolding(position, minHoldingMinutes, time.Now().UTC()); err != nil {

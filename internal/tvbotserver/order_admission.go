@@ -60,6 +60,17 @@ func acquireOrderAdmissionLock(key string) func() {
 func (s *Server) prepareEntryAdmission(ctx context.Context, signal tvbottrading.Signal, cfg tvbotconfig.Config, dryRun bool) (entryAdmission, error) {
 	settings := cfg.OrderSettings().Normalize()
 	result := entryAdmission{Signal: signal}
+	if signal.NoDirectionSwitch {
+		conflict, err := s.valueAreaOpenConflict(ctx, signal, cfg)
+		if err != nil {
+			return entryAdmission{}, fmt.Errorf("check account and symbol conflict: %w", err)
+		}
+		if conflict {
+			result.IgnoredCode = valueAreaConflictingStrategyCode
+			result.IgnoredMessage = tvbottrading.ErrDirectionSwitchBlocked.Error()
+			return result, nil
+		}
+	}
 	result.Signal.PyramidEnabled = settings.Pyramid.Enabled
 	needsAccount := settings.AmountMode == tvbottrading.OrderAmountModeEquityPct ||
 		settings.MaxOpenCoinpairs > 0 || settings.Pyramid.Enabled

@@ -55,10 +55,12 @@ type AggregateTrade struct {
 }
 
 type PriceTick struct {
-	TradeID int64     `json:"trade_id"`
-	Symbol  string    `json:"symbol"`
-	Time    time.Time `json:"time"`
-	Price   float64   `json:"price"`
+	TradeID      int64     `json:"trade_id"`
+	Symbol       string    `json:"symbol"`
+	Time         time.Time `json:"time"`
+	Price        float64   `json:"price"`
+	Quantity     float64   `json:"-"`
+	BuyerIsMaker bool      `json:"-"`
 }
 
 type VolumeProfileBin struct {

@@ -237,6 +237,12 @@ func (s *Server) handleTVOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	classErr := applyTVOrderPositionSemantics(&signal)
 	if classErr == nil {
+		ignored, protectEntry := adaptiveOrderPolicy(signal, cfg)
+		if ignored != "" {
+			s.replyAdaptiveIgnored(w, signal, ignored, now)
+			return
+		}
+		signal.NoDirectionSwitch = protectEntry
 		adxDecision, adxErr := applyTVOrderADXRouting(&signal)
 		if adxErr != nil {
 			s.recordTVOrderRejected(r, signal, "invalid_adx_metadata", adxErr, now)
@@ -476,6 +482,19 @@ func (s *Server) handleTVOrder(w http.ResponseWriter, r *http.Request) {
 		"status":    "accepted",
 		"signal_id": record.SignalID,
 	})
+}
+
+func (s *Server) replyAdaptiveIgnored(w http.ResponseWriter, signal trading.Signal, reason string, now time.Time) {
+	message := map[string]string{
+		adaptiveShadowCode:   "adaptive value-area signals are recorded without order execution",
+		adaptivePrecloseCode: "adaptive policy prevents closing a position for an automatic reversal",
+	}[reason]
+	record, err := s.Orders.RecordIgnoredReason(signal, reason, message, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "ignored", "signal_id": record.SignalID, "reason": reason})
 }
 
 func (s *Server) recordTVOrderRejected(r *http.Request, signal trading.Signal, code string, err error, now time.Time) {
@@ -744,9 +763,26 @@ func (s *Server) execute(signalID string, signal trading.Signal, cfg config.Conf
 	applyStopLossMinimumHolding(&signal, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), asyncOrderExecutionTimeout)
 	defer cancel()
+	if signal.NoDirectionSwitch {
+		release := valueAreaOrderLocks.lock(valueAreaOrderLockKey(signal))
+		defer release()
+		conflict, err := s.valueAreaOpenConflict(ctx, signal, cfg)
+		if err != nil {
+			_ = s.Orders.MarkFailedCode(signalID, "value_area_conflict_check_failed", err, s.now())
+			return
+		}
+		if conflict {
+			_ = s.Orders.MarkIgnoredReason(signalID, valueAreaConflictingStrategyCode, trading.ErrDirectionSwitchBlocked, s.now())
+			return
+		}
+	}
 	result, err := s.Executor.ExecuteSignal(ctx, signal, cfg)
 	result.SignalID = signalID
 	if err != nil {
+		if errors.Is(err, trading.ErrDirectionSwitchBlocked) {
+			_ = s.Orders.MarkIgnoredReason(signalID, valueAreaConflictingStrategyCode, err, s.now())
+			return
+		}
 		if result.Partial && result.HasSubmittedOrders() {
 			_ = s.Orders.MarkPartiallySubmitted(signalID, result, err, s.now())
 			s.reconcileGatePositionRiskForSignal(signalID)
@@ -2623,6 +2659,16 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 		writeError(w, http.StatusBadRequest, "invalid_retry_signal", err.Error())
 		return
 	}
+	ignored, protectEntry := adaptiveOrderPolicy(signal, cfg)
+	if ignored != "" {
+		if dryRun {
+			writeOrderRetryPreview(w, source, signal, "ignored", ignored)
+		} else {
+			s.replyAdaptiveIgnored(w, signal, ignored, now)
+		}
+		return
+	}
+	signal.NoDirectionSwitch = protectEntry
 	manualAdd := isManualValueAreaAddRetry(source)
 	if manualAdd {
 		// A manual retry is an explicit operator action. Preserve the original

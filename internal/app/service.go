@@ -90,6 +90,8 @@ type Service struct {
 	subs                   map[chan domain.Prediction]struct{}
 	liquidationSubs        map[chan domain.LiquidationEvent]struct{}
 	priceSubs              map[chan domain.PriceTick]struct{}
+	valueAreaTradeSubs     map[chan map[string][]domain.AggregateTrade]struct{}
+	pendingValueAreaTrades map[string][]domain.AggregateTrade
 	latestPrices           map[string]domain.PriceTick
 	lastPriceBroadcast     map[string]int64
 	backfillDone           bool
@@ -865,6 +867,13 @@ func (s *Service) RecordAggregateTrade(trade domain.AggregateTrade) {
 	current, exists := s.latestPrices[trade.Symbol]
 	if !exists || tick.TradeID > current.TradeID {
 		s.latestPrices[trade.Symbol] = tick
+		if len(s.valueAreaTradeSubs) > 0 {
+			trades := s.pendingValueAreaTrades[trade.Symbol]
+			if len(trades) >= 4096 {
+				trades = nil
+			}
+			s.pendingValueAreaTrades[trade.Symbol] = append(trades, trade)
+		}
 	}
 	s.priceMu.Unlock()
 }
@@ -885,6 +894,15 @@ func (s *Service) priceBroadcastLoop(ctx context.Context) {
 func (s *Service) broadcastLatestPrices() {
 	s.priceMu.Lock()
 	defer s.priceMu.Unlock()
+	if len(s.pendingValueAreaTrades) > 0 {
+		for ch := range s.valueAreaTradeSubs {
+			select {
+			case ch <- s.pendingValueAreaTrades:
+			default:
+			}
+		}
+		s.pendingValueAreaTrades = make(map[string][]domain.AggregateTrade)
+	}
 	for symbol, tick := range s.latestPrices {
 		if tick.TradeID <= s.lastPriceBroadcast[symbol] {
 			continue
@@ -896,6 +914,23 @@ func (s *Service) broadcastLatestPrices() {
 			}
 		}
 		s.lastPriceBroadcast[symbol] = tick.TradeID
+	}
+}
+
+func (s *Service) subscribeValueAreaTrades() (<-chan map[string][]domain.AggregateTrade, func()) {
+	ch := make(chan map[string][]domain.AggregateTrade, 2)
+	s.priceMu.Lock()
+	if len(s.valueAreaTradeSubs) == 0 {
+		s.valueAreaTradeSubs = make(map[chan map[string][]domain.AggregateTrade]struct{})
+		s.pendingValueAreaTrades = make(map[string][]domain.AggregateTrade)
+	}
+	s.valueAreaTradeSubs[ch] = struct{}{}
+	s.priceMu.Unlock()
+	return ch, func() {
+		s.priceMu.Lock()
+		delete(s.valueAreaTradeSubs, ch)
+		close(ch)
+		s.priceMu.Unlock()
 	}
 }
 

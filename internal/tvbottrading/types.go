@@ -16,6 +16,8 @@ import (
 
 type Side string
 
+var ErrDirectionSwitchBlocked = errors.New("same account and symbol has a conflicting position or pending entry")
+
 const (
 	ActionLong  Side = "long"
 	ActionShort Side = "short"
@@ -160,6 +162,7 @@ type Signal struct {
 	Token             string                    `json:"token"`
 	ADX               *float64                  `json:"-"`
 	MarketStrategy    string                    `json:"-"`
+	NoDirectionSwitch bool                      `json:"-"`
 	RawJSON           string                    `json:"-"`
 	PyramidLevel      int                       `json:"-"`
 	PyramidEnabled    bool                      `json:"-"`

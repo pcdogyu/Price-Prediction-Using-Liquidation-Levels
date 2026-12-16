@@ -378,6 +378,57 @@ func valueAreaWebhookSignal(t *testing.T, srv *Server, local time.Time, conditio
 	return signal
 }
 
+func TestAdaptiveGammaShadowAndSameAccountConflictsStayOutOfExecutor(t *testing.T) {
+	for _, tc := range []struct {
+		name, condition, wantReason string
+		exchange                    valueAreaExchangeState
+	}{
+		{name: "value area shadow", condition: "value_area_signal", wantReason: adaptiveShadowCode},
+		{name: "no preclose", condition: "aggressive_liquidation_preclose", wantReason: adaptivePrecloseCode},
+		{name: "ordinary signal opposite position", condition: "aggressive_liquidation_signal", wantReason: valueAreaConflictingStrategyCode,
+			exchange: valueAreaExchangeState{OpenPosition: true, OpenPositionSides: []tvbottrading.Side{tvbottrading.ActionShort}}},
+		{name: "ordinary signal pending entry", condition: "steady_liquidation_confirmation", wantReason: valueAreaConflictingStrategyCode,
+			exchange: valueAreaExchangeState{OpenEntryOrder: true}},
+		{name: "ordinary signal keeps direction", condition: "liquidation_alert"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTestServer(t)
+			cfg := srv.ConfigStore.Get()
+			cfg.Trading.GammaNegativePolicy = tvbotconfig.GammaNegativePolicyAdaptive
+			srv.ConfigStore = tvbotconfig.NewStore("", cfg)
+			srv.valueAreaOpenConflictChecker = func(_ context.Context, signal tvbottrading.Signal, _ tvbotconfig.Config) (bool, error) {
+				return valueAreaLocalOpeningConflictForSignal(nil, tc.exchange, srv.now(), signal), nil
+			}
+			signal := valueAreaWebhookSignal(t, srv, srv.now(), tc.condition)
+			response := postValueAreaTVOrder(t, srv, signal)
+			result := decodeTVOrderSignalResponse(t, response.Body.Bytes())
+			if response.Code != http.StatusAccepted || result.Reason != tc.wantReason {
+				t.Fatalf("unexpected response: %d %s", response.Code, response.Body.String())
+			}
+			if tc.wantReason == "" {
+				select {
+				case executed := <-srv.Executor.(fakeExecutor).calls:
+					if executed.Action != signal.Action || !executed.NoDirectionSwitch {
+						t.Fatalf("ordinary action or conflict guard changed: %+v", executed)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("ordinary signal never reached executor")
+				}
+				return
+			}
+			record, found := srv.Orders.Get(result.SignalID)
+			if !found || record.Status != tvbotstorage.StatusIgnored || record.ErrorCode != tc.wantReason {
+				t.Fatalf("missing ignored record: %+v", record)
+			}
+			select {
+			case <-srv.Executor.(fakeExecutor).calls:
+				t.Fatal("ignored signal reached executor")
+			case <-time.After(50 * time.Millisecond):
+			}
+		})
+	}
+}
+
 func postValueAreaTVOrder(t *testing.T, srv *Server, signal tvbottrading.Signal) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(signal)

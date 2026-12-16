@@ -44,6 +44,55 @@ func alertTestService(t *testing.T, name string) (*Service, config.Config, *stor
 	return svc, cfg, st
 }
 
+func TestAdaptiveValueAreaPersistsShadowReplayWithoutOrders(t *testing.T) {
+	ctx := t.Context()
+	svc, _, st := alertTestService(t, "value-area-shadow.db")
+	svc.SetGammaPolicyResolver(func(string) string { return "adaptive" })
+	window := svc.alerts.valueAreaWindowSnapshot()
+	window.StartMinute, window.EndMinute = 0, 24*60
+	svc.alerts.setValueAreaWindow(window)
+	now := time.Now().UTC().Add(-time.Minute)
+	gamma, val, vah := -0.5, 100.0, 110.0
+	if err := st.SaveOptionGamma(ctx, domain.OptionGammaPoint{
+		Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", Time: now, Gamma: &gamma, State: "ok", Contracts: 80,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.volumeProfileCache = map[string]valueAreaProfileCache{
+		"BTCUSDT": {
+			profile: domain.VolumeProfile{Symbol: "BTCUSDT", State: "ok", VAL: &val, VAH: &vah, SessionStart: now.Add(-time.Hour)},
+			next:    time.Now().Add(time.Minute),
+		},
+	}
+	batches, cancel := svc.subscribeValueAreaTrades()
+	defer cancel()
+	for i, price := range []float64{105, 99, 100, 101, 102} {
+		svc.RecordAggregateTrade(domain.AggregateTrade{
+			ID: int64(i + 1), Symbol: "BTCUSDT", Price: price, Quantity: 1, Time: now.Add(time.Duration(i) * time.Second),
+		})
+	}
+	svc.broadcastLatestPrices()
+	select {
+	case batch := <-batches:
+		svc.alerts.processValueAreaTrades(ctx, "BTCUSDT", batch["BTCUSDT"], svc.alerts.valueAreaStrategyMode())
+	default:
+		t.Fatal("no aggregate-trade batch was delivered")
+	}
+
+	page, err := st.TradeSignals(ctx, "BTCUSDT", domain.SignalValueArea, 10, "")
+	if err != nil || len(page.Rows) != 2 {
+		t.Fatalf("wanted observation and confirmation in history: %+v, %v", page.Rows, err)
+	}
+	outcome, watch := page.Rows[0], page.Rows[1]
+	if outcome.ValueAreaShadow != "reentry" || outcome.NotifyStatus != "shadow" ||
+		watch.ValueAreaShadow != "watch" || outcome.ValueAreaObservationID != watch.ID {
+		t.Fatalf("unexpected shadow records: %+v", page.Rows)
+	}
+	if _, err = svc.TriggerAlert(ctx, domain.SignalValueArea, outcome.ID); err == nil || !strings.Contains(err.Error(), "影子信号") {
+		t.Fatalf("shadow confirmation must fail before webhook submission: %v", err)
+	}
+}
+
 func TestAlertOpenBlockNameUsesBeijingBoundariesAndIndependentSwitches(t *testing.T) {
 	settings := domain.AlertStrategySettings{
 		BlockOpen0800To0900: true,

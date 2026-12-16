@@ -23,7 +23,24 @@ import (
 const (
 	valueAreaOrderTimezone           = "Asia/Shanghai"
 	valueAreaConflictingStrategyCode = "value_area_conflicting_strategy"
+	adaptiveShadowCode               = "value_area_shadow"
+	adaptivePrecloseCode             = "adaptive_preclose_disabled"
 )
+
+func adaptiveOrderPolicy(signal tvbottrading.Signal, cfg tvbotconfig.Config) (ignored string, protectEntry bool) {
+	if cfg.Trading.GammaNegativePolicy != tvbotconfig.GammaNegativePolicyAdaptive {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(signal.Condition)) {
+	case "value_area_signal", "value_area_close", "value_area_preclose":
+		return adaptiveShadowCode, false
+	case "liquidation_preclose", "liquidation_alert_preclose", "aggressive_liquidation_preclose", "steady_liquidation_preclose":
+		return adaptivePrecloseCode, false
+	case "liquidation_alert", "aggressive_liquidation_signal", "steady_liquidation_confirmation":
+		return "", signal.PositionEffect == tvbottrading.PositionEffectOpen
+	}
+	return "", false
+}
 
 // A local accepted/submitted record protects the short interval in which an
 // exchange order may not be visible yet. Once that interval has elapsed, the
@@ -166,6 +183,19 @@ func valueAreaLocalOpeningConflict(records []tvbotstorage.OrderRecord, state val
 }
 
 func valueAreaLocalOpeningConflictForSignal(records []tvbotstorage.OrderRecord, state valueAreaExchangeState, now time.Time, signal tvbottrading.Signal) bool {
+	if signal.NoDirectionSwitch {
+		if state.OpenEntryOrder || (state.OpenPosition &&
+			(len(state.OpenPositionSides) != 1 || state.OpenPositionSides[0] != signal.Action)) {
+			return true
+		}
+		for _, record := range records {
+			if record.Action != signal.Action && valueAreaLocalOpeningRecordFresh(record, now) &&
+				now.Sub(record.UpdatedAt) <= binanceLocalOpeningOrderWindow {
+				return true
+			}
+		}
+		return false
+	}
 	freshRecord := false
 	for _, record := range records {
 		if !valueAreaLocalOpeningRecordFresh(record, now) {

@@ -208,6 +208,9 @@ type TradeSignal struct {
 	VAH                          float64   `json:"vah,omitempty"`
 	GammaValue                   *float64  `json:"gamma_value,omitempty"`
 	GammaState                   string    `json:"gamma_state,omitempty"`
+	// ValueAreaObservationID links a negative Gamma decision to its crossing.
+	ValueAreaShadow        string `json:"value_area_shadow,omitempty"`
+	ValueAreaObservationID string `json:"value_area_observation_id,omitempty"`
 	// WebhookValueArea* are transient dispatch metadata. They are populated on
 	// the queued copy only, so persisted alert history keeps its existing shape.
 	WebhookValueAreaStartMinute *int `json:"-"`

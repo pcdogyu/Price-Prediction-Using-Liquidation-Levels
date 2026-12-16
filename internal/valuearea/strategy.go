@@ -1,4 +1,4 @@
-// Package valuearea contains the price-only value-area crossing strategy.
+// Package valuearea contains the value-area crossing strategy.
 // It deliberately has no persistence or exchange dependencies so the crossing
 // and re-arm rules can be tested independently of the alert runtime.
 package valuearea
@@ -23,6 +23,24 @@ type state struct {
 	negativeGamma bool
 	longArmed     bool
 	shortArmed    bool
+	lastTradeID   int64
+	lastTradeAt   time.Time
+	observation   boundaryObservation
+}
+
+const (
+	observationWindow  = 30 * time.Second
+	confirmationTime   = 2 * time.Second
+	confirmationTrades = 3
+)
+
+type boundaryObservation struct {
+	id                 string
+	started, reentered time.Time
+	above              bool
+	extreme            float64
+	withBreak, against float64
+	directionalTrades  int
 }
 
 // StrategyMode controls how a value-area boundary is interpreted. Legacy
@@ -42,6 +60,8 @@ type Engine struct {
 }
 
 func New() *Engine { return &Engine{states: make(map[string]state)} }
+
+func (e *Engine) Reset(symbol string) { delete(e.states, normalizeSymbol(symbol)) }
 
 // Process consumes one live price and the latest profile/Gamma snapshots. It
 // returns at most one signal. A profile/session/boundary change establishes a
@@ -72,20 +92,20 @@ func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 	symbol := normalizeSymbol(tick.Symbol)
 	current := e.states[symbol]
 	negativeGamma := mode == StrategyModeAdaptive && adaptiveNegativeGamma(tick.Time, gamma)
-	if !current.havePrice || !sameProfile(current, profile) || current.mode != mode || (mode == StrategyModeAdaptive && current.negativeGamma != negativeGamma) {
+	// An observation keeps its original boundaries until confirmation or expiry.
+	// A new session or Gamma regime always discards the observation.
+	pinned := current.observation.id != "" && current.sessionStart.Equal(profile.SessionStart) &&
+		tick.Time.Sub(current.observation.started) <= observationWindow
+	if !current.havePrice || (!pinned && !sameProfile(current, profile)) || current.mode != mode || current.negativeGamma != negativeGamma {
 		current = state{
 			sessionStart: profile.SessionStart.UTC(), val: *profile.VAL, vah: *profile.VAH,
 			previous: tick.Price, havePrice: true,
 			mode: mode, negativeGamma: negativeGamma,
+			lastTradeID: tick.TradeID, lastTradeAt: tick.Time,
 		}
 		if mode == StrategyModeAdaptive {
-			if negativeGamma {
-				current.longArmed = tick.Price <= *profile.VAH
-				current.shortArmed = tick.Price >= *profile.VAL
-			} else {
-				current.longArmed = tick.Price < *profile.VAL
-				current.shortArmed = tick.Price > *profile.VAH
-			}
+			current.longArmed = tick.Price < *profile.VAL
+			current.shortArmed = tick.Price > *profile.VAH
 		} else {
 			current.longArmed = tick.Price >= *profile.VAL
 			current.shortArmed = tick.Price <= *profile.VAH
@@ -93,42 +113,30 @@ func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 		e.states[symbol] = current
 		return domain.TradeSignal{}, false
 	}
+	if negativeGamma {
+		signal, ok := current.observeBreakout(symbol, tick, gamma)
+		e.states[symbol] = current
+		return signal, ok
+	}
 
 	previous := current.previous
 	wasInside := previous >= current.val && previous <= current.vah
 	longCross, shortCross := false, false
 	if mode == StrategyModeAdaptive {
-		negativeGamma := adaptiveNegativeGamma(tick.Time, gamma)
-		if negativeGamma {
-			// Negative Gamma follows the move out of the value area.
-			longCross = current.longArmed && wasInside && tick.Price > current.vah
-			shortCross = current.shortArmed && wasInside && tick.Price < current.val
-		} else {
-			// Positive or unusable Gamma fades a completed excursion only after
-			// price re-enters the value area.
-			longCross = current.longArmed && previous < current.val && tick.Price >= current.val && tick.Price <= current.vah
-			shortCross = current.shortArmed && previous > current.vah && tick.Price <= current.vah && tick.Price >= current.val
-		}
+		// Positive or unusable Gamma waits for price to re-enter the value area.
+		longCross = current.longArmed && previous < current.val && tick.Price >= current.val && tick.Price <= current.vah
+		shortCross = current.shortArmed && previous > current.vah && tick.Price <= current.vah && tick.Price >= current.val
 	} else {
 		longCross = current.longArmed && wasInside && tick.Price < current.val
 		shortCross = current.shortArmed && wasInside && tick.Price > current.vah
 	}
 	current.previous = tick.Price
 	if mode == StrategyModeAdaptive {
-		if adaptiveNegativeGamma(tick.Time, gamma) {
-			if tick.Price <= current.vah {
-				current.longArmed = true
-			}
-			if tick.Price >= current.val {
-				current.shortArmed = true
-			}
-		} else {
-			if tick.Price < current.val {
-				current.longArmed = true
-			}
-			if tick.Price > current.vah {
-				current.shortArmed = true
-			}
+		if tick.Price < current.val {
+			current.longArmed = true
+		}
+		if tick.Price > current.vah {
+			current.shortArmed = true
 		}
 	} else {
 		if tick.Price >= current.val {
@@ -150,11 +158,7 @@ func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 	}
 
 	boundary, boundaryPrice, side := "val", current.val, "long"
-	if mode == StrategyModeAdaptive && negativeGamma && longCross {
-		boundary, boundaryPrice = "vah", current.vah
-	} else if mode == StrategyModeAdaptive && negativeGamma && shortCross {
-		boundary, boundaryPrice, side = "val", current.val, "short"
-	} else if shortCross {
+	if shortCross {
 		boundary, boundaryPrice, side = "vah", current.vah, "short"
 	}
 	effect := "close"
@@ -174,6 +178,102 @@ func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 		PositionEffect: effect, Boundary: boundary, BoundaryPrice: boundaryPrice,
 		VAL: current.val, VAH: current.vah, GammaValue: gammaValue, GammaState: gamma.State,
 	}, true
+}
+
+func (s *state) observeBreakout(symbol string, tick domain.PriceTick, gamma domain.AlertGamma) (domain.TradeSignal, bool) {
+	empty := domain.TradeSignal{}
+	if tick.TradeID <= s.lastTradeID || tick.Time.Before(s.lastTradeAt) {
+		return empty, false
+	}
+	wasInside := s.previous >= s.val && s.previous <= s.vah
+	contiguous := s.lastTradeID+1 == tick.TradeID
+	s.previous, s.lastTradeID, s.lastTradeAt = tick.Price, tick.TradeID, tick.Time
+	notional := tick.Price * tick.Quantity
+	if !contiguous || notional <= 0 || math.IsNaN(notional) || math.IsInf(notional, 0) {
+		s.observation = boundaryObservation{}
+		return empty, false
+	}
+	inside := tick.Price >= s.val && tick.Price <= s.vah
+	obs := &s.observation
+	if obs.id != "" && (tick.Time.Sub(obs.started) > observationWindow ||
+		(!inside && ((tick.Price > s.vah) != obs.above || !obs.reentered.IsZero()))) {
+		*obs = boundaryObservation{}
+	}
+	if obs.id == "" {
+		if inside || !wasInside {
+			return empty, false
+		}
+		above := tick.Price > s.vah
+		boundary := "val"
+		if above {
+			boundary = "vah"
+		}
+		*obs = boundaryObservation{
+			id: signalID(symbol, s.sessionStart, boundary, tick), started: tick.Time,
+			above: above, extreme: tick.Price,
+		}
+		return s.shadowSignal(symbol, tick, gamma, "watch"), true
+	}
+
+	if inside && obs.reentered.IsZero() {
+		obs.reentered = tick.Time
+		obs.directionalTrades, obs.withBreak, obs.against = 0, 0, 0
+	}
+	buys := !tick.BuyerIsMaker
+	if buys == obs.above {
+		obs.withBreak += notional
+	} else {
+		obs.against += notional
+	}
+
+	outcome := ""
+	if inside {
+		if buys != obs.above {
+			obs.directionalTrades++
+		}
+		if tick.Time.Sub(obs.reentered) >= confirmationTime &&
+			obs.directionalTrades >= confirmationTrades && obs.against > obs.withBreak {
+			outcome = "reentry"
+		}
+	} else {
+		extends := (obs.above && tick.Price > obs.extreme) || (!obs.above && tick.Price < obs.extreme)
+		if extends {
+			obs.extreme = tick.Price
+		}
+		if buys == obs.above {
+			obs.directionalTrades++
+		}
+		if extends && buys == obs.above && tick.Time.Sub(obs.started) >= confirmationTime &&
+			obs.directionalTrades >= confirmationTrades && obs.withBreak > obs.against {
+			outcome = "continuation"
+		}
+	}
+	if outcome == "" {
+		return empty, false
+	}
+	signal := s.shadowSignal(symbol, tick, gamma, outcome)
+	*obs = boundaryObservation{}
+	return signal, true
+}
+
+func (s *state) shadowSignal(symbol string, tick domain.PriceTick, gamma domain.AlertGamma, outcome string) domain.TradeSignal {
+	obs := s.observation
+	boundary, boundaryPrice := "val", s.val
+	if obs.above {
+		boundary, boundaryPrice = "vah", s.vah
+	}
+	side := "short"
+	if obs.above != (outcome == "reentry") {
+		side = "long"
+	}
+	return domain.TradeSignal{
+		ID: signalID(symbol, s.sessionStart, boundary, tick), AlertID: "value-area:" + obs.id,
+		Symbol: symbol, Kind: domain.SignalValueArea, Side: side,
+		CreatedAt: tick.Time.UTC(), ReferencePrice: tick.Price, Boundary: boundary,
+		BoundaryPrice: boundaryPrice, VAL: s.val, VAH: s.vah,
+		GammaValue: gamma.Gamma, GammaState: gamma.State,
+		ValueAreaShadow: outcome, ValueAreaObservationID: obs.id,
+	}
 }
 
 func adaptiveNegativeGamma(at time.Time, gamma domain.AlertGamma) bool {

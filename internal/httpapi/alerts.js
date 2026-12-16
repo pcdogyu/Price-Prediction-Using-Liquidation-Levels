@@ -465,19 +465,22 @@
 
   function signalCells(signal) {
     const valueArea = signal.kind === 'value_area';
+    const shadow = valueArea && signal.value_area_shadow;
+    const shadowLabel = { watch: '越界观察', continuation: '确认延续', reentry: '确认收回', mean_reversion: '回归价值区' }[shadow];
     const detail = valueArea
-      ? String(signal.boundary || '').toUpperCase() + ' 穿越 ' + price(signal.boundary_price) + ' · ' + (signal.position_effect === 'close' ? '只平反向仓' : '平反向仓后开仓') + ' · VAL ' + price(signal.val) + ' / VAH ' + price(signal.vah)
+      ? escape(String(signal.boundary || '').toUpperCase()) + ' ' + price(signal.boundary_price) + ' · ' + (shadow ? escape(shadowLabel || '影子验证') : signal.position_effect === 'close' ? '只平反向仓' : '平反向仓后开仓') + ' · VAL ' + price(signal.val) + ' / VAH ' + price(signal.vah)
       : signal.kind === 'steady'
         ? '反向爆仓 ' + money(signal.opposite_usd) + ' · ' + (signal.opposite_count || 0) + ' 笔 · ' + span(signal.opposite_elapsed_seconds)
         : '安静 ' + span(signal.quiet_elapsed_seconds) + ' · 顺延 ' + (signal.follow_ups || 0) + ' 次';
     const label = valueArea ? '交易所刷单' : signal.kind === 'steady' ? '稳健' : '激进';
-    const valueDirection = signal.side === 'long' ? 'VAL 买入' + (signal.position_effect === 'close' ? ' / 平空' : '') : 'VAH 卖出' + (signal.position_effect === 'close' ? ' / 平多' : '');
+    const valueDirection = shadow ? shadow === 'watch' ? '待确认' : signal.side === 'long' ? '看多' : '看空'
+      : signal.side === 'long' ? 'VAL 买入' + (signal.position_effect === 'close' ? ' / 平空' : '') : 'VAH 卖出' + (signal.position_effect === 'close' ? ' / 平多' : '');
     return '<td>' + when(signal.created_at) + '</td><td>' + bubbleLink(signal.symbol) + '</td>' +
       '<td class="' + (valueArea ? (signal.side === 'short' ? 'sell' : 'buy') : signal.kind === 'steady' ? 'buy' : 'warning') + '">' + recordTypeLabel(signal, label) + '</td>' +
       '<td' + directionClass(signal.side, historicalGammaIgnored(signal)) + '>' + escape(valueArea ? valueDirection : directionLabel(signal.side, historicalGammaIgnored(signal))) + (valueArea ? '' : '<span class="muted"> · ' + escape(liqLabel(signal.liquidation_side)) + '</span>') + '</td>' +
       '<td>' + money(signal.alert_notional_usd) + '<span class="muted"> / ' + money(signal.threshold_usd) + '</span></td>' +
-      '<td>' + detail + (valueArea ? '<span class="muted"> · VAL/VAH 来回刷</span>' : '') + radarFilterStatus(signal) + '</td><td>' + price(signal.reference_price) + '</td><td>' + triggerLink(signal.kind, signal.id, signal.symbol, signal.side, signal.reference_price, valueArea && signal.position_effect !== 'close') + '</td><td>' + notifyLink(signal.kind, signal.id) + '</td>' +
-      '<td>' + escape(notifyLabels[signal.notify_status] || signal.notify_status || '未记录') + (signal.notify_error ? '<span class="muted" title="' + escape(signal.notify_error) + '"> ⓘ</span>' : '') + '</td>';
+      '<td>' + detail + radarFilterStatus(signal) + '</td><td>' + price(signal.reference_price) + '</td><td>' + (shadow ? '—' : triggerLink(signal.kind, signal.id, signal.symbol, signal.side, signal.reference_price, valueArea && signal.position_effect !== 'close')) + '</td><td>' + (shadow ? '—' : notifyLink(signal.kind, signal.id)) + '</td>' +
+      '<td>' + escape(shadow ? '影子记录' : notifyLabels[signal.notify_status] || signal.notify_status || '未记录') + (signal.notify_error ? '<span class="muted" title="' + escape(signal.notify_error) + '"> ⓘ</span>' : '') + '</td>';
   }
 
   function alertCells(row) {

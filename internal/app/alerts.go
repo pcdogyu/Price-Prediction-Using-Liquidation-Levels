@@ -373,38 +373,63 @@ type valueAreaProfileCache struct {
 	next    time.Time
 }
 
-// valueAreaLoop evaluates the independent VAL/VAH strategy from the same live
-// price stream and volume-profile sessions used by the bubble page.
+// valueAreaLoop evaluates the same volume-profile sessions used by the bubble
+// page. Adaptive confirmation uses every aggregate trade in each live batch.
 func (rtm *alertRuntime) valueAreaLoop(ctx context.Context) {
 	if rtm.service == nil {
 		return
 	}
-	ticks, cancel := rtm.service.SubscribePrices()
+	batches, cancel := rtm.service.subscribeValueAreaTrades()
 	defer cancel()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case tick, ok := <-ticks:
-			if !ok || !rtm.shouldMonitorValueAreaSymbol(tick.Symbol) {
-				continue
-			}
-			symbol := strings.ToUpper(strings.TrimSpace(tick.Symbol))
-			fetchCtx, cancelFetch := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			profile, err := rtm.service.currentVolumeProfile(fetchCtx, symbol)
-			cancelFetch()
-			if err != nil {
-				rtm.log.Warn("value-area volume profile read failed", "symbol", symbol, "error", err)
-				profile = domain.VolumeProfile{Symbol: symbol, State: "unavailable"}
-			}
-			gamma := rtm.service.alertGammaForSymbol(context.WithoutCancel(ctx), symbol)
-			signal, ok := rtm.valueArea.ProcessWithMode(tick, profile, gamma, rtm.valueAreaStrategyMode())
+		case batch, ok := <-batches:
 			if !ok {
-				continue
+				return
 			}
-			signal = rtm.applyValueAreaGammaPolicy(signal)
-			rtm.persistValueAreaSignal(context.WithoutCancel(ctx), signal, true)
+			mode := rtm.valueAreaStrategyMode()
+			for symbol, trades := range batch {
+				if len(trades) > 0 && rtm.shouldMonitorValueAreaSymbol(symbol) {
+					rtm.processValueAreaTrades(ctx, symbol, trades, mode)
+				}
+			}
 		}
+	}
+}
+
+func (rtm *alertRuntime) processValueAreaTrades(ctx context.Context, symbol string, trades []domain.AggregateTrade, mode valuearea.StrategyMode) {
+	fetchCtx, cancelFetch := context.WithTimeout(ctx, 5*time.Second)
+	profile, err := rtm.service.currentVolumeProfile(fetchCtx, symbol)
+	cancelFetch()
+	if err != nil {
+		rtm.log.Warn("value-area volume profile read failed", "symbol", symbol, "error", err)
+		profile = domain.VolumeProfile{Symbol: symbol, State: "unavailable"}
+	}
+	gamma := rtm.service.alertGammaForSymbol(ctx, symbol)
+	if mode != valuearea.StrategyModeAdaptive {
+		trades = trades[len(trades)-1:]
+	}
+	window := rtm.valueAreaWindowSnapshot()
+	for _, trade := range trades {
+		tick := domain.PriceTick{
+			TradeID: trade.ID, Symbol: trade.Symbol, Time: trade.Time.UTC(), Price: trade.Price,
+			Quantity: trade.Quantity, BuyerIsMaker: trade.BuyerIsMaker,
+		}
+		if mode == valuearea.StrategyModeAdaptive && !window.Contains(tick.Time) {
+			rtm.valueArea.Reset(symbol)
+			continue
+		}
+		signal, ok := rtm.valueArea.ProcessWithMode(tick, profile, gamma, mode)
+		if !ok {
+			continue
+		}
+		if mode == valuearea.StrategyModeAdaptive && signal.ValueAreaShadow == "" {
+			signal.ValueAreaShadow = "mean_reversion"
+			signal.OpenAllowed, signal.CloseAllowed = false, false
+		}
+		rtm.persistValueAreaSignal(ctx, rtm.applyValueAreaGammaPolicy(signal), true)
 	}
 }
 
@@ -446,12 +471,15 @@ func (rtm *alertRuntime) persistValueAreaSignal(ctx context.Context, signal doma
 	if rtm.tenantID != "" {
 		signal.TenantID = rtm.tenantID
 	}
+	if signal.ValueAreaShadow != "" {
+		signal.NotifyStatus = "shadow"
+	}
 	created, err := rtm.store.SaveTradeSignal(ctx, signal)
 	if err != nil {
 		rtm.log.Error("store value-area signal failed", "symbol", signal.Symbol, "error", err)
 		return
 	}
-	if !created {
+	if !created || signal.ValueAreaShadow != "" {
 		return
 	}
 	status, message := rtm.submitSignal(signal, allowNotify)
@@ -615,6 +643,9 @@ func (rtm *alertRuntime) submitSignalWebhook(signal domain.TradeSignal, allowNot
 	if signal.Kind == domain.SignalValueArea && !rtm.valueAreaWindowSnapshot().Contains(signal.CreatedAt) {
 		return
 	}
+	if signal.Kind == domain.SignalValueArea && (signal.ValueAreaShadow != "" || rtm.valueAreaStrategyMode() == valuearea.StrategyModeAdaptive) {
+		return
+	}
 	if signal.Kind == domain.SignalValueArea && signal.PositionEffect == "close" {
 		if !rtm.orderCloseEnabled(signal.Kind) {
 			return
@@ -708,6 +739,9 @@ func (rtm *alertRuntime) submitAlertWebhook(alertRow domain.LiquidationAlert, al
 // direction switch. Filtered close-only decisions return before this helper is
 // called by the automatic webhook paths.
 func (rtm *alertRuntime) submitPrecloseWebhook(signal domain.TradeSignal) bool {
+	if rtm.valueAreaStrategyMode() == valuearea.StrategyModeAdaptive {
+		return true
+	}
 	if !rtm.orderCloseEnabled(signal.Kind) {
 		return true
 	}
@@ -784,9 +818,6 @@ type manualNotifyResult struct {
 }
 
 func (rtm *alertRuntime) triggerWebhook(ctx context.Context, recordType, recordID string) (manualTriggerResult, error) {
-	if _, _, ok := rtm.webhookSettings(); !ok {
-		return manualTriggerResult{}, errors.New("steady webhook is not configured")
-	}
 	var signal domain.TradeSignal
 	switch recordType {
 	case "alert":
@@ -806,10 +837,16 @@ func (rtm *alertRuntime) triggerWebhook(ctx context.Context, recordType, recordI
 		if err != nil {
 			return manualTriggerResult{}, err
 		}
+		if row.ValueAreaShadow != "" {
+			return manualTriggerResult{}, errors.New("影子信号只记录，不能触发下单")
+		}
 		signal = row
 		signal.CreatedAt = time.Now().UTC()
 	default:
 		return manualTriggerResult{}, errors.New("record type must be alert, aggressive, steady or value_area")
+	}
+	if _, _, ok := rtm.webhookSettings(); !ok {
+		return manualTriggerResult{}, errors.New("steady webhook is not configured")
 	}
 	// Legacy signal rows imported before tenant isolation do not contain a
 	// tenant_id. The manual request must still carry the current authenticated
@@ -902,6 +939,9 @@ func (rtm *alertRuntime) notifyTelegramUsing(ctx context.Context, recordType, re
 		row, err := rtm.store.TradeSignalByID(ctx, recordID)
 		if err != nil {
 			return manualNotifyResult{}, err
+		}
+		if row.ValueAreaShadow != "" {
+			return manualNotifyResult{}, errors.New("影子信号只记录")
 		}
 		symbol, side, text = row.Symbol, row.Side, signalMessage(row)
 		markerAt, referencePrice = row.CreatedAt, row.ReferencePrice

@@ -130,30 +130,78 @@ func TestAdaptivePositiveGammaTradesReentryAndRearmsAfterExcursion(t *testing.T)
 	}
 }
 
-func TestAdaptiveNegativeGammaTradesBreakoutsInTrendDirection(t *testing.T) {
+func TestAdaptiveNegativeGammaShadowReplay(t *testing.T) {
 	at := time.Date(2026, 10, 26, 1, 0, 0, 0, time.UTC)
-	profile := testProfile(at, 100, 110)
-	engine := New()
-	engine.ProcessWithMode(tick(at, 105, 50), profile, testGamma(at, -1), StrategyModeAdaptive)
+	for _, tc := range []struct {
+		name, boundary, outcome, side string
+		prices                        []float64
+		buyerIsMaker                  bool
+	}{
+		{"VAH continues", "vah", "continuation", "long", []float64{105, 111, 112, 113, 114, 115}, false},
+		{"VAL continues", "val", "continuation", "short", []float64{105, 99, 98, 97, 96, 95}, true},
+		{"VAH fails", "vah", "reentry", "short", []float64{105, 111, 110, 109, 108, 107}, true},
+		{"VAL fails", "val", "reentry", "long", []float64{105, 99, 100, 101, 102, 103}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := New()
+			var signals []domain.TradeSignal
+			for n, price := range tc.prices {
+				profile := testProfile(at, 100, 110)
+				if n == 3 {
+					// The crossing keeps its original bounds while the session is unchanged.
+					profile = testProfile(at, 98, 113)
+				}
+				trade := tick(at.Add(time.Duration(n)*time.Second), price, int64(50+n))
+				trade.Quantity, trade.BuyerIsMaker = 2, tc.buyerIsMaker
+				if signal, ok := engine.ProcessWithMode(trade, profile, testGamma(at, -1), StrategyModeAdaptive); ok {
+					if signal.OpenAllowed || signal.CloseAllowed || signal.PositionEffect != "" {
+						t.Fatalf("shadow record allows trading: %+v", signal)
+					}
+					signals = append(signals, signal)
+				}
+			}
+			if len(signals) != 2 || signals[0].ValueAreaShadow != "watch" ||
+				!signals[0].CreatedAt.Equal(at.Add(time.Second)) {
+				t.Fatalf("wanted one observation followed by one decision: %+v", signals)
+			}
+			result := signals[1]
+			if result.ValueAreaShadow != tc.outcome || result.Side != tc.side ||
+				result.Boundary != tc.boundary || result.ValueAreaObservationID != signals[0].ID {
+				t.Fatalf("unexpected confirmation: %+v", result)
+			}
+		})
+	}
+}
 
-	signal, ok := engine.ProcessWithMode(tick(at.Add(time.Second), 111, 51), profile, testGamma(at, -1), StrategyModeAdaptive)
-	if !ok || signal.Side != "long" || signal.Boundary != "vah" || signal.PositionEffect != "open" {
-		t.Fatalf("negative Gamma VAH breakout = %#v, %v", signal, ok)
-	}
-	if _, ok = engine.ProcessWithMode(tick(at.Add(2*time.Second), 112, 52), profile, testGamma(at, -1), StrategyModeAdaptive); ok {
-		t.Fatal("continuous price above VAH must not repeat")
-	}
-	if _, ok = engine.ProcessWithMode(tick(at.Add(3*time.Second), 109, 53), profile, testGamma(at, -1), StrategyModeAdaptive); ok {
-		t.Fatal("returning inside only rearms the next breakout")
-	}
-	if signal, ok = engine.ProcessWithMode(tick(at.Add(4*time.Second), 111, 54), profile, testGamma(at, -1), StrategyModeAdaptive); !ok || signal.Side != "long" {
-		t.Fatalf("negative Gamma VAH breakout after rearm = %#v, %v", signal, ok)
-	}
-
-	engine = New()
-	engine.ProcessWithMode(tick(at, 105, 55), profile, testGamma(at, -1), StrategyModeAdaptive)
-	if signal, ok = engine.ProcessWithMode(tick(at.Add(time.Second), 99, 56), profile, testGamma(at, -1), StrategyModeAdaptive); !ok || signal.Side != "short" || signal.Boundary != "val" {
-		t.Fatalf("negative Gamma VAL breakout = %#v, %v", signal, ok)
+func TestAdaptiveNegativeGammaDoesNotConfirmFromMissingOrInconclusiveTrades(t *testing.T) {
+	at := time.Date(2026, 10, 26, 1, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		gap   int64
+		sell  bool
+		delay time.Duration
+	}{
+		{name: "opposing flow dominates", sell: true},
+		{name: "trade sequence gap", gap: 1},
+		{name: "observation expired", delay: observationWindow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := New()
+			profile := testProfile(at, 100, 110)
+			gamma := testGamma(at, -1)
+			for n, price := range []float64{105, 111, 112, 113, 114, 115} {
+				trade := tick(at.Add(time.Duration(n)*time.Second), price, int64(60+n))
+				trade.Quantity, trade.BuyerIsMaker = 1, tc.sell
+				if n >= 2 {
+					trade.TradeID += tc.gap
+					trade.Time = trade.Time.Add(tc.delay)
+				}
+				signal, ok := engine.ProcessWithMode(trade, profile, gamma, StrategyModeAdaptive)
+				if ok != (n == 1) || (ok && signal.ValueAreaShadow != "watch") {
+					t.Fatalf("trade %d: %+v", n, signal)
+				}
+			}
+		})
 	}
 }
 

@@ -396,14 +396,22 @@ func (s *OrderStore) MarkFailedWithResult(signalID string, result trading.OrderR
 }
 
 func (s *OrderStore) MarkFailedCodeWithResult(signalID, code string, result trading.OrderResult, err error, now time.Time) error {
+	return s.markOrderOutcome(signalID, StatusFailed, code, result, err, now)
+}
+
+func (s *OrderStore) MarkIgnoredReason(signalID, code string, err error, now time.Time) error {
+	return s.markOrderOutcome(signalID, StatusIgnored, code, trading.OrderResult{}, err, now)
+}
+
+func (s *OrderStore) markOrderOutcome(signalID string, status OrderStatus, code string, result trading.OrderResult, err error, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {
-		return s.markFailedSQLiteLocked(signalID, code, result, err, now)
+		return s.markOrderOutcomeSQLiteLocked(signalID, status, code, result, err, now)
 	}
 	for i := range s.state.Orders {
 		if s.state.Orders[i].SignalID == signalID {
-			s.state.Orders[i].Status = StatusFailed
+			s.state.Orders[i].Status = status
 			s.state.Orders[i].UpdatedAt = now.UTC()
 			s.state.Orders[i].ErrorCode = strings.TrimSpace(code)
 			if orderResultPresent(result) {
@@ -1758,7 +1766,7 @@ func (s *OrderStore) markPartiallySubmittedSQLiteLocked(signalID string, result 
 	return nil
 }
 
-func (s *OrderStore) markFailedSQLiteLocked(signalID, code string, result trading.OrderResult, failErr error, now time.Time) error {
+func (s *OrderStore) markOrderOutcomeSQLiteLocked(signalID string, status OrderStatus, code string, result trading.OrderResult, failErr error, now time.Time) error {
 	message := ""
 	if failErr != nil {
 		message = failErr.Error()
@@ -1773,7 +1781,7 @@ func (s *OrderStore) markFailedSQLiteLocked(signalID, code string, result tradin
 			return marshalErr
 		}
 		res, err = s.db.Exec(`UPDATE orders SET status = ?, updated_at = ?, result_json = ?, error_code = ?, error = ? WHERE signal_id = ?`,
-			string(StatusFailed),
+			string(status),
 			now.UTC().Format(time.RFC3339Nano),
 			string(resultJSON),
 			strings.TrimSpace(code),
@@ -1782,7 +1790,7 @@ func (s *OrderStore) markFailedSQLiteLocked(signalID, code string, result tradin
 		)
 	} else {
 		res, err = s.db.Exec(`UPDATE orders SET status = ?, updated_at = ?, error_code = ?, error = ? WHERE signal_id = ?`,
-			string(StatusFailed),
+			string(status),
 			now.UTC().Format(time.RFC3339Nano),
 			strings.TrimSpace(code),
 			message,
