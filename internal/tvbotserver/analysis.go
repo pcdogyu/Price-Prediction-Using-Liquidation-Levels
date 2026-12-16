@@ -218,26 +218,28 @@ type analysisTradeProjectionCache struct {
 }
 
 type analysisTradesPageResponse struct {
-	OK            bool                    `json:"ok"`
-	APIID         string                  `json:"api_id"`
-	BinanceAPIID  string                  `json:"binance_api_id,omitempty"`
-	GateAPIID     string                  `json:"gate_api_id,omitempty"`
-	Env           string                  `json:"env"`
-	PriceDays     int                     `json:"price_days"`
-	PNLDays       int                     `json:"pnl_days"`
-	PNLMinutes    int                     `json:"pnl_minutes"`
-	RefreshedAt   time.Time               `json:"refreshed_at"`
-	Cache         analysisCacheStatus     `json:"cache"`
-	Source        analysisSourceStatus    `json:"source"`
-	Exchange      string                  `json:"exchange,omitempty"`
-	Page          int                     `json:"page"`
-	PageSize      int                     `json:"page_size"`
-	Total         int                     `json:"total"`
-	TotalPages    int                     `json:"total_pages"`
-	Trades        []analysisPositionTrade `json:"trades"`
-	SyncState     string                  `json:"sync_state,omitempty"`
-	SyncUpdatedAt *time.Time              `json:"sync_updated_at,omitempty"`
-	SyncError     string                  `json:"sync_error,omitempty"`
+	OK                bool                    `json:"ok"`
+	APIID             string                  `json:"api_id"`
+	BinanceAPIID      string                  `json:"binance_api_id,omitempty"`
+	GateAPIID         string                  `json:"gate_api_id,omitempty"`
+	Env               string                  `json:"env"`
+	PriceDays         int                     `json:"price_days"`
+	PNLDays           int                     `json:"pnl_days"`
+	PNLMinutes        int                     `json:"pnl_minutes"`
+	RefreshedAt       time.Time               `json:"refreshed_at"`
+	Cache             analysisCacheStatus     `json:"cache"`
+	Source            analysisSourceStatus    `json:"source"`
+	Exchange          string                  `json:"exchange,omitempty"`
+	Page              int                     `json:"page"`
+	PageSize          int                     `json:"page_size"`
+	Total             int                     `json:"total"`
+	TotalPages        int                     `json:"total_pages"`
+	Trades            []analysisPositionTrade `json:"trades"`
+	ExchangeSummaries []analysisSymbolStats   `json:"exchange_summaries"`
+	Symbols           []analysisSymbolStats   `json:"symbols"`
+	SyncState         string                  `json:"sync_state,omitempty"`
+	SyncUpdatedAt     *time.Time              `json:"sync_updated_at,omitempty"`
+	SyncError         string                  `json:"sync_error,omitempty"`
 }
 
 type analysisIncomePageResponse struct {
@@ -516,6 +518,8 @@ type analysisSymbolStats struct {
 	Fees                float64 `json:"fees"`
 	Turnover            float64 `json:"turnover"`
 	NetPnL              float64 `json:"net_pnl"`
+	ClosedFees          float64 `json:"closed_fees"`
+	ClosedTurnover      float64 `json:"closed_turnover"`
 	WinRate             float64 `json:"win_rate"`
 	ProfitFactor        float64 `json:"profit_factor"`
 	ProfitFactorText    string  `json:"profit_factor_text,omitempty"`
@@ -1048,26 +1052,8 @@ func (s *Server) handleAnalysisTrades(w http.ResponseWriter, r *http.Request) {
 	cacheStatus = resp.Cache
 	page, pageSize := analysisPageQuery(r)
 	rows := filterAnalysisPositionTrades(resp.PositionTrades, r)
-	if normalizeAnalysisExchange(r.URL.Query().Get("exchange")) == trading.ExchangeBinance && s.Orders != nil && s.ConfigStore != nil && strings.TrimSpace(resp.BinanceAPIID) != "" {
-		cfg := s.ConfigStore.Get()
-		_, resolvedAPIID, configured := s.analysisBinanceCredentials(cfg, resp.BinanceAPIID)
-		if configured {
-			now := s.now().UTC().Truncate(time.Minute)
-			since := analysisPositionSince(now, resp.PNLMinutes)
-			env := analysisEnvName(cfg)
-			incomes, listErr := s.Orders.ListBinanceIncome(resolvedAPIID, env, since, now)
-			if listErr != nil {
-				writeError(metricWriter, http.StatusInternalServerError, "binance_income_storage_failed", listErr.Error())
-				return
-			}
-			funding := make([]binance.Income, 0, len(incomes))
-			for _, row := range incomes {
-				tranID, _ := strconv.ParseInt(row.TranID, 10, 64)
-				funding = append(funding, binance.Income{Symbol: row.Symbol, IncomeType: row.IncomeType, Income: row.Income, Asset: row.Asset, Info: row.Info, TranID: tranID, TradeID: row.TradeID, Time: row.Time})
-			}
-			_ = allocateBinanceFunding(rows, funding, resolvedAPIID, analysisPNLSince(now, resp.PNLMinutes))
-		}
-	}
+	// Compute the displayed totals from the same filtered rows before pagination.
+	_, exchangeSummaries, symbols := computeStats(config.Config{}, rows, nil, time.Time{})
 	syncStatus := binanceAnalysisFillSyncStatus{State: "idle"}
 	if normalizeAnalysisExchange(r.URL.Query().Get("exchange")) == trading.ExchangeBinance && strings.TrimSpace(resp.BinanceAPIID) != "" {
 		if request, requestErr := s.analysisProjectionRequest(r); requestErr == nil {
@@ -1099,26 +1085,28 @@ func (s *Server) handleAnalysisTrades(w http.ResponseWriter, r *http.Request) {
 	}
 	trades := append([]analysisPositionTrade(nil), rows[start:end]...)
 	writeJSON(metricWriter, http.StatusOK, analysisTradesPageResponse{
-		OK:            resp.OK,
-		APIID:         resp.APIID,
-		BinanceAPIID:  resp.BinanceAPIID,
-		GateAPIID:     resp.GateAPIID,
-		Env:           resp.Env,
-		PriceDays:     resp.PriceDays,
-		PNLDays:       resp.PNLDays,
-		PNLMinutes:    resp.PNLMinutes,
-		RefreshedAt:   resp.RefreshedAt,
-		Cache:         resp.Cache,
-		Source:        resp.Source,
-		Exchange:      normalizeAnalysisExchange(r.URL.Query().Get("exchange")),
-		Page:          page,
-		PageSize:      pageSize,
-		Total:         total,
-		TotalPages:    totalPages,
-		Trades:        trades,
-		SyncState:     syncStatus.State,
-		SyncUpdatedAt: syncUpdatedAt,
-		SyncError:     syncStatus.Error,
+		OK:                resp.OK,
+		APIID:             resp.APIID,
+		BinanceAPIID:      resp.BinanceAPIID,
+		GateAPIID:         resp.GateAPIID,
+		Env:               resp.Env,
+		PriceDays:         resp.PriceDays,
+		PNLDays:           resp.PNLDays,
+		PNLMinutes:        resp.PNLMinutes,
+		RefreshedAt:       resp.RefreshedAt,
+		Cache:             resp.Cache,
+		Source:            resp.Source,
+		Exchange:          normalizeAnalysisExchange(r.URL.Query().Get("exchange")),
+		Page:              page,
+		PageSize:          pageSize,
+		Total:             total,
+		TotalPages:        totalPages,
+		Trades:            trades,
+		ExchangeSummaries: exchangeSummaries,
+		Symbols:           symbols,
+		SyncState:         syncStatus.State,
+		SyncUpdatedAt:     syncUpdatedAt,
+		SyncError:         syncStatus.Error,
 	})
 }
 
@@ -1605,7 +1593,10 @@ func (s *Server) analysisProjectionRequest(r *http.Request) (analysisProjectionR
 	if s.Orders == nil || s.ConfigStore == nil {
 		return analysisProjectionRequest{}, errors.New("order database is not configured")
 	}
-	cfg := s.ConfigStore.Get()
+	cfg, err := configForRequestedTradeEnv(s.ConfigStore.Get(), r.URL.Query().Get("env"))
+	if err != nil {
+		return analysisProjectionRequest{}, err
+	}
 	priceDays := positiveIntQuery(r, "price_days", defaultPriceDays)
 	pnlDays := positiveIntQuery(r, "pnl_days", defaultPNLDays)
 	pnlMinutes := analysisPNLMinutesFromQuery(r, pnlDays)
@@ -1802,28 +1793,20 @@ func analysisSummaryResponseFrom(resp analysisResponse) analysisSummaryResponse 
 }
 
 func (s *Server) loadAnalysisSnapshot(ctx context.Context, r *http.Request) (analysisResponse, error) {
-	if s.Orders == nil || s.ConfigStore == nil {
-		return analysisResponse{}, errors.New("order database is not configured")
-	}
-	cfg := s.ConfigStore.Get()
-	now := s.now().UTC()
-	priceDays := positiveIntQuery(r, "price_days", defaultPriceDays)
-	pnlDays := positiveIntQuery(r, "pnl_days", defaultPNLDays)
-	pnlMinutes := analysisPNLMinutesFromQuery(r, pnlDays)
-	requestedAPIID := strings.TrimSpace(r.URL.Query().Get("api_id"))
-	requestedBinanceAPIID := strings.TrimSpace(r.URL.Query().Get("binance_api_id"))
-	requestedGateAPIID := strings.TrimSpace(r.URL.Query().Get("gate_api_id"))
-	cacheKey, err := s.analysisCacheKeyForRequest(cfg, requestedAPIID, requestedBinanceAPIID, requestedGateAPIID, priceDays, pnlMinutes)
+	request, err := s.analysisProjectionRequest(r)
 	if err != nil {
 		return analysisResponse{}, err
 	}
-	refresh := strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	cfg, cacheKey := request.cfg, request.cacheKey
+	priceDays, pnlMinutes := request.priceDays, request.pnlMinutes
+	requestedAPIID, requestedBinanceAPIID, requestedGateAPIID := request.requestedAPIID, request.requestedBinanceAPIID, request.requestedGateAPIID
+	now := s.now().UTC()
 	if cached, ok, cacheErr := s.Orders.CachedPayload(cacheKey); cacheErr != nil {
 		return analysisResponse{}, cacheErr
 	} else if ok {
 		if resp, valid := analysisResponseFromCachedPayload(cached, cacheKey, false); valid {
 			fresh := s.now().Sub(cached.RefreshedAt) < analysisCacheTTL
-			if fresh && !refresh {
+			if fresh && !request.refresh {
 				return resp, nil
 			}
 			stale, staleValid := analysisResponseFromCachedPayload(cached, cacheKey, true)
@@ -1856,13 +1839,16 @@ func (s *Server) localBinanceAnalysisSnapshot(cfg config.Config, requestedAPIID 
 		return analysisResponse{}, errors.New("Binance API is not configured for local analysis")
 	}
 	env := analysisEnvName(cfg)
-	since := analysisPNLSince(now, pnlMinutes)
+	since := analysisPositionSince(now, pnlMinutes)
 	fills, err := s.Orders.ListBinanceFills(apiID, since)
 	if err != nil {
 		return analysisResponse{}, err
 	}
 	trades := make([]analysisTrade, 0, len(fills))
 	for _, fill := range fills {
+		if fill.FillTime > now.UnixMilli() {
+			continue
+		}
 		if trade, ok := analysisTradeFromBinanceFill(fill); ok {
 			trades = append(trades, trade)
 		}
@@ -1876,9 +1862,11 @@ func (s *Server) localBinanceAnalysisSnapshot(cfg config.Config, requestedAPIID 
 			tranID, _ := strconv.ParseInt(row.TranID, 10, 64)
 			funding = append(funding, binance.Income{Symbol: row.Symbol, IncomeType: row.IncomeType, Income: row.Income, Asset: row.Asset, Info: row.Info, TranID: tranID, TradeID: row.TradeID, Time: row.Time})
 		}
-		statsPositions := append([]analysisPositionTrade(nil), resp.PositionTrades...)
-		_ = allocateBinanceFunding(statsPositions, funding, apiID, analysisPNLSince(now, pnlMinutes))
-		resp.Summary, resp.ExchangeSummaries, resp.Symbols = computeStats(cfg, statsPositions, resp.Trades, analysisPNLSince(now, pnlMinutes))
+		if len(funding) > 0 {
+			pnlSince := analysisPNLSince(now, pnlMinutes)
+			allocateBinanceFunding(resp.PositionTrades, funding, apiID, pnlSince)
+			resp.Summary, resp.ExchangeSummaries, resp.Symbols = computeStats(cfg, resp.PositionTrades, resp.Trades, pnlSince)
+		}
 	}
 	if balance, ok := analysisBalanceFromLatestPoint(balancePoints); ok {
 		resp.Balance = balance
@@ -1995,6 +1983,11 @@ func normalizeAnalysisExchange(value string) string {
 func filterAnalysisPositionTrades(rows []analysisPositionTrade, r *http.Request) []analysisPositionTrade {
 	exchange := normalizeAnalysisExchange(r.URL.Query().Get("exchange"))
 	apiID := strings.TrimSpace(r.URL.Query().Get("api_id"))
+	if exchange == trading.ExchangeBinance {
+		apiID = firstNonEmpty(strings.TrimSpace(r.URL.Query().Get("binance_api_id")), apiID)
+	} else if exchange == trading.ExchangeGate {
+		apiID = firstNonEmpty(strings.TrimSpace(r.URL.Query().Get("gate_api_id")), apiID)
+	}
 	instID := strings.TrimSpace(r.URL.Query().Get("inst_id"))
 	result := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("result")))
 	filtered := make([]analysisPositionTrade, 0, len(rows))
@@ -2163,6 +2156,7 @@ func (s *Server) buildAnalysis(ctx context.Context, cfg config.Config, requested
 	}
 
 	binanceTrades := []analysisTrade{}
+	var binanceFunding []binance.Income
 	binanceDataReady := false
 	if binanceConfigured {
 		binanceClient := s.analysisBinanceClient(cfg, binanceCreds)
@@ -2176,16 +2170,19 @@ func (s *Server) buildAnalysis(ctx context.Context, cfg config.Config, requested
 				s.Logger.Warn("failed to fetch Binance analysis trades", "api_id", binanceAPIID, "env", envName, "error", binanceErr)
 			}
 		}
-		if _, fundingErr := s.fetchBinanceAnalysisFunding(ctx, binanceClient, pnlMinutes, now); fundingErr != nil {
+		if funding, fundingErr := s.fetchBinanceAnalysisFunding(ctx, binanceClient, pnlMinutes, now); fundingErr != nil {
 			if source.Funding == "" {
 				source.Funding = "binance_error"
 			} else {
 				source.Funding += "+binance_error"
 			}
-		} else if source.Funding == "" {
-			source.Funding = "binance"
 		} else {
-			source.Funding += "+binance"
+			binanceFunding = funding
+			if source.Funding == "" {
+				source.Funding = "binance"
+			} else {
+				source.Funding += "+binance"
+			}
 		}
 		if !balanceReady {
 			if balanceValue, balanceErr := s.fetchBinanceAnalysisBalance(ctx, binanceClient, binanceAPIID, envName, now); balanceErr == nil {
@@ -2289,6 +2286,11 @@ func (s *Server) buildAnalysis(ctx context.Context, cfg config.Config, requested
 			return analysisResponse{}, buildErr
 		}
 		return analysisResponse{}, errors.New("no exchange analysis data is available")
+	}
+	if len(binanceFunding) > 0 {
+		pnlSince := analysisPNLSince(now, pnlMinutes)
+		allocateBinanceFunding(resp.PositionTrades, binanceFunding, binanceAPIID, pnlSince)
+		resp.Summary, resp.ExchangeSummaries, resp.Symbols = computeStats(analysisCfg, resp.PositionTrades, resp.Trades, pnlSince)
 	}
 	applyAnalysisPositionDisplayData(&resp, analysisCfg, okxAnalysisPrecisions, binanceAnalysisPrecisions, gateAnalysisContracts)
 	resp.Balance = balance
@@ -2477,7 +2479,7 @@ func analysisCacheKey(apiID, binanceAPIID, envName string, priceDays, pnlMinutes
 	if len(gateAPIIDs) > 0 {
 		gateAPIID = strings.TrimSpace(gateAPIIDs[0])
 	}
-	return "analysis|v6|" + apiID + "|binance:" + binanceAPIID + "|gate:" + gateAPIID + "|" + envName + "|" + strconv.Itoa(priceDays) + "|pnlm:" + strconv.Itoa(normalizeAnalysisPNLMinutes(pnlMinutes))
+	return "analysis|v7|" + apiID + "|binance:" + binanceAPIID + "|gate:" + gateAPIID + "|" + envName + "|" + strconv.Itoa(priceDays) + "|pnlm:" + strconv.Itoa(normalizeAnalysisPNLMinutes(pnlMinutes))
 }
 
 func (s *Server) refreshAnalysisData(ctx context.Context, client okx.Client, apiID string, priceDays, pnlMinutes int, now time.Time) error {
@@ -5740,6 +5742,8 @@ func applyPositionStats(stats *analysisSymbolStats, position analysisPositionTra
 	net := parseFloat(position.NetPnL)
 	stats.TradeCount++
 	stats.NetPnL += net
+	stats.ClosedFees += parseFloat(position.Fee)
+	stats.ClosedTurnover += parseFloat(position.Turnover)
 	switch {
 	case net > 0:
 		stats.Wins++

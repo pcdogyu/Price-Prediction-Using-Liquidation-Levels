@@ -302,6 +302,8 @@ func TestAnalysisSplitEndpointsUseCachedSnapshotAndPaginate(t *testing.T) {
 			ExitTime:  exit,
 			ExitTS:    exit.UnixMilli(),
 			NetPnL:    strconv.Itoa(i + 1),
+			Fee:       "-0.25",
+			Turnover:  "10",
 		}
 	}
 	full := analysisResponse{
@@ -354,6 +356,10 @@ func TestAnalysisSplitEndpointsUseCachedSnapshotAndPaginate(t *testing.T) {
 	}
 	if page.Page != 2 || page.PageSize != 20 || page.Total != 45 || page.TotalPages != 3 || len(page.Trades) != 20 {
 		t.Fatalf("unexpected page metadata: %#v", page)
+	}
+	if len(page.Symbols) != 1 || page.Symbols[0].TradeCount != 45 || page.Symbols[0].NetPnL != 1035 ||
+		page.Symbols[0].ClosedFees != -11.25 || page.Symbols[0].ClosedTurnover != 450 {
+		t.Fatalf("expected closed-position totals across all pages: %+v", page.Symbols)
 	}
 	if page.Trades[0].ExitTS != positions[20].ExitTS {
 		t.Fatalf("page ordering mismatch: got=%d want=%d", page.Trades[0].ExitTS, positions[20].ExitTS)
@@ -408,10 +414,6 @@ func TestAnalysisTradesPageIncludesAllocatedAndUnallocatedBinanceFunding(t *test
 	}); err != nil {
 		t.Fatal(err)
 	}
-	positions := []analysisPositionTrade{
-		{Exchange: trading.ExchangeBinance, APIID: "binance-main", InstID: "BTCUSDT", EntryTime: now.Add(-48 * time.Hour), EntryTS: now.Add(-48 * time.Hour).UnixMilli(), ExitTime: now.Add(-10 * time.Minute), ExitTS: now.Add(-10 * time.Minute).UnixMilli(), EntryPx: "100", Qty: "1", NetPnL: "1"},
-		{Exchange: trading.ExchangeBinance, APIID: "binance-main", InstID: "BTCUSDT", EntryTime: now.Add(-24 * time.Hour), EntryTS: now.Add(-24 * time.Hour).UnixMilli(), ExitTime: now.Add(-5 * time.Minute), ExitTS: now.Add(-5 * time.Minute).UnixMilli(), EntryPx: "100", Qty: "3", NetPnL: "2"},
-	}
 	localFills := []storage.BinanceFill{
 		{APIID: "binance-main", Symbol: "BTCUSDT", TradeID: "entry-1", Side: "BUY", PositionSide: "BOTH", Price: "100", Qty: "1", FillTime: now.Add(-48 * time.Hour).UnixMilli()},
 		{APIID: "binance-main", Symbol: "BTCUSDT", TradeID: "exit-1", Side: "SELL", PositionSide: "BOTH", Price: "101", Qty: "1", RealizedPnl: "1", FillTime: now.Add(-10 * time.Minute).UnixMilli()},
@@ -421,15 +423,8 @@ func TestAnalysisTradesPageIncludesAllocatedAndUnallocatedBinanceFunding(t *test
 	if _, err := srv.Orders.UpsertBinanceFills(localFills, now); err != nil {
 		t.Fatal(err)
 	}
-	full := analysisResponse{OK: true, BinanceAPIID: "binance-main", Env: analysisEnvName(cfg), PriceDays: 3, PNLMinutes: 3 * 24 * 60, RefreshedAt: now, PositionTrades: positions}
-	cacheKey, err := srv.analysisCacheKeyForRequest(cfg, "", "binance-main", "", 3, full.PNLMinutes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.Orders.CachePayload(cacheKey, full, now); err != nil {
-		t.Fatal(err)
-	}
-	since := analysisPositionSince(now, full.PNLMinutes)
+	pnlMinutes := 24 * 60
+	since := analysisPositionSince(now, pnlMinutes)
 	fundingRows := []storage.BinanceIncomeRecord{
 		{IncomeKey: "FUNDING_FEE|91", Symbol: "BTCUSDT", IncomeType: "FUNDING_FEE", Income: "8", Asset: "USDT", TranID: "91", Time: now.Add(-30 * time.Minute).UnixMilli()},
 		{IncomeKey: "FUNDING_FEE|92", Symbol: "ETHUSDT", IncomeType: "FUNDING_FEE", Income: "-0.25", Asset: "USDT", TranID: "92", Time: now.Add(-20 * time.Minute).UnixMilli()},
@@ -439,7 +434,7 @@ func TestAnalysisTradesPageIncludesAllocatedAndUnallocatedBinanceFunding(t *test
 	}
 	requestPage := func(page int) analysisTradesPageResponse {
 		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/tvbot/analysis/trades?price_days=3&pnl_minutes=%d&binance_api_id=binance-main&exchange=binance&page=%d&page_size=1", full.PNLMinutes, page), nil)
+		request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/tvbot/analysis/trades?price_days=3&pnl_minutes=%d&binance_api_id=binance-main&exchange=binance&page=%d&page_size=1", pnlMinutes, page), nil)
 		srv.handleAnalysisTrades(recorder, request)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("analysis trades page %d status=%d body=%s", page, recorder.Code, recorder.Body.String())
@@ -453,6 +448,10 @@ func TestAnalysisTradesPageIncludesAllocatedAndUnallocatedBinanceFunding(t *test
 	first := requestPage(1)
 	if len(first.Trades) != 1 || math.Abs(parseFloat(first.Trades[0].NetPnL)-8) > 1e-4 {
 		t.Fatalf("unexpected first Binance analysis page: %#v", first)
+	}
+	if first.Total != 2 || len(first.Symbols) != 1 || first.Symbols[0].TradeCount != 2 || math.Abs(first.Symbols[0].NetPnL-11) > 1e-6 ||
+		len(first.ExchangeSummaries) != 1 || math.Abs(first.ExchangeSummaries[0].NetPnL-11) > 1e-6 {
+		t.Fatalf("summary must include both funded positions regardless of page size: %+v", first)
 	}
 	second := requestPage(2)
 	if len(second.Trades) != 1 || math.Abs(parseFloat(second.Trades[0].NetPnL)-3) > 1e-4 {
@@ -485,27 +484,13 @@ func TestAnalysisTradesUsesCachedFundingWithoutBlockingOnBinanceREST(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	position := analysisPositionTrade{
-		Exchange: trading.ExchangeBinance, APIID: "binance-main", InstID: "BTCUSDT",
-		EntryTime: now.Add(-time.Hour), EntryTS: now.Add(-time.Hour).UnixMilli(),
-		ExitTime: now.Add(-time.Minute), ExitTS: now.Add(-time.Minute).UnixMilli(),
-		EntryPx: "100", Qty: "1", NetPnL: "1",
-	}
 	if _, err := srv.Orders.UpsertBinanceFills([]storage.BinanceFill{
 		{APIID: "binance-main", Symbol: "BTCUSDT", TradeID: "entry-cached", Side: "BUY", PositionSide: "BOTH", Price: "100", Qty: "1", FillTime: now.Add(-time.Hour).UnixMilli()},
 		{APIID: "binance-main", Symbol: "BTCUSDT", TradeID: "exit-cached", Side: "SELL", PositionSide: "BOTH", Price: "101", Qty: "1", RealizedPnl: "1", FillTime: now.Add(-time.Minute).UnixMilli()},
 	}, now); err != nil {
 		t.Fatal(err)
 	}
-	full := analysisResponse{OK: true, BinanceAPIID: "binance-main", Env: analysisEnvName(cfg), PriceDays: 3, PNLMinutes: 3 * 24 * 60, RefreshedAt: now, PositionTrades: []analysisPositionTrade{position}}
-	cacheKey, err := srv.analysisCacheKeyForRequest(cfg, "", "binance-main", "", 3, full.PNLMinutes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.Orders.CachePayload(cacheKey, full, now); err != nil {
-		t.Fatal(err)
-	}
-	since := analysisPositionSince(now, full.PNLMinutes)
+	since := analysisPositionSince(now, 3*24*60)
 	income := storage.BinanceIncomeRecord{IncomeKey: "FUNDING_FEE|91", Symbol: "BTCUSDT", IncomeType: "FUNDING_FEE", Income: "-0.25", Asset: "USDT", TranID: "91", Time: now.Add(-30 * time.Minute).UnixMilli()}
 	if err := srv.Orders.SaveBinanceIncomeSync("binance-main", analysisEnvName(cfg), []storage.BinanceIncomeRecord{income}, storage.BinanceIncomeSyncState{CoveredSinceMS: since.UnixMilli(), LastSyncedMS: now.Add(-6 * time.Minute).UnixMilli(), UpdatedAt: now.Add(-6 * time.Minute)}, now.Add(-6*time.Minute)); err != nil {
 		t.Fatal(err)
@@ -1633,8 +1618,8 @@ func TestBuildAnalysisPositionTradesCountsClosedPositionsOnly(t *testing.T) {
 
 func TestAnalysisCacheKeyUsesUpdatedSummarySchema(t *testing.T) {
 	key := analysisCacheKey("default", "binance", "demo", 3, 1440, "gate")
-	if !strings.HasPrefix(key, "analysis|v6|") {
-		t.Fatalf("analysis cache key=%q, want v6 schema key", key)
+	if !strings.HasPrefix(key, "analysis|v7|") {
+		t.Fatalf("analysis cache key=%q, want v7 schema key", key)
 	}
 }
 

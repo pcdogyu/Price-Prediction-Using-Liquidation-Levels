@@ -2578,8 +2578,8 @@ const tvbotHTML = `<!doctype html>
               <div class="analysis-card"><div class="label">盈利因子</div><div class="value" id="analysis-okx-profit-factor">-</div></div>
               <div class="analysis-card"><div class="label">盈亏比</div><div class="value" id="analysis-okx-payoff-ratio">-</div></div>
               <div class="analysis-card"><div class="label">仓位数</div><div class="value" id="analysis-okx-trades">-</div></div>
-              <div class="analysis-card"><div class="label">周期成交额</div><div class="value" id="analysis-okx-turnover">-</div></div>
-              <div class="analysis-card"><div class="label">周期手续费</div><div class="value" id="analysis-okx-fees">-</div></div>
+              <div class="analysis-card"><div class="label">已平仓成交额</div><div class="value" id="analysis-okx-turnover">-</div></div>
+              <div class="analysis-card"><div class="label">已平仓手续费</div><div class="value" id="analysis-okx-fees">-</div></div>
               <div class="analysis-card"><div class="label">当前持仓</div><div class="value" id="analysis-okx-position-count">-</div></div>
               <div class="analysis-card"><div class="label">持仓浮盈</div><div class="value" id="analysis-okx-position-upl">-</div></div>
             </div>
@@ -2635,8 +2635,8 @@ const tvbotHTML = `<!doctype html>
               <div class="analysis-card"><div class="label">盈利因子</div><div class="value" id="analysis-binance-profit-factor">-</div></div>
               <div class="analysis-card"><div class="label">盈亏比</div><div class="value" id="analysis-binance-payoff-ratio">-</div></div>
               <div class="analysis-card"><div class="label">仓位数</div><div class="value" id="analysis-binance-trades">-</div></div>
-              <div class="analysis-card"><div class="label">周期成交额</div><div class="value" id="analysis-binance-turnover">-</div></div>
-              <div class="analysis-card"><div class="label">周期手续费</div><div class="value" id="analysis-binance-fees">-</div></div>
+              <div class="analysis-card"><div class="label">已平仓成交额</div><div class="value" id="analysis-binance-turnover">-</div></div>
+              <div class="analysis-card"><div class="label">已平仓手续费</div><div class="value" id="analysis-binance-fees">-</div></div>
               <div class="analysis-card"><div class="label">当前持仓</div><div class="value" id="analysis-binance-position-count">-</div></div>
               <div class="analysis-card"><div class="label">持仓浮盈</div><div class="value" id="analysis-binance-position-upl">-</div></div>
             </div>
@@ -2647,6 +2647,7 @@ const tvbotHTML = `<!doctype html>
               <label class="position-environment-control">API账户<select id="analysis-binance-account" aria-label="Binance 权益账户"></select></label>
             </div>
             <svg id="analysis-binance-usdt-chart" class="mini-usdt-chart" role="img" aria-label="Binance USDT equity chart"></svg>
+            <p class="muted" id="analysis-binance-equity-reconciliation" hidden></p>
           </div>
         </div>
         <div class="balance-chart-card exchange-balance-card" data-exchange-view="gate">
@@ -2671,8 +2672,8 @@ const tvbotHTML = `<!doctype html>
               <div class="analysis-card"><div class="label">盈利因子</div><div class="value" id="analysis-gate-profit-factor">-</div></div>
               <div class="analysis-card"><div class="label">盈亏比</div><div class="value" id="analysis-gate-payoff-ratio">-</div></div>
               <div class="analysis-card"><div class="label">仓位数</div><div class="value" id="analysis-gate-trades">-</div></div>
-              <div class="analysis-card"><div class="label">周期成交额</div><div class="value" id="analysis-gate-turnover">-</div></div>
-              <div class="analysis-card"><div class="label">周期手续费</div><div class="value" id="analysis-gate-fees">-</div></div>
+              <div class="analysis-card"><div class="label">已平仓成交额</div><div class="value" id="analysis-gate-turnover">-</div></div>
+              <div class="analysis-card"><div class="label">已平仓手续费</div><div class="value" id="analysis-gate-fees">-</div></div>
               <div class="analysis-card"><div class="label">当前持仓</div><div class="value" id="analysis-gate-position-count">-</div></div>
               <div class="analysis-card"><div class="label">持仓浮盈</div><div class="value" id="analysis-gate-position-upl">-</div></div>
             </div>
@@ -2694,7 +2695,7 @@ const tvbotHTML = `<!doctype html>
         <div class="symbol-table-wrap">
           <table class="symbol-table analysis-symbol-stats-table">
             <thead>
-              <tr><th>币对</th><th>仓位数</th><th>方向</th><th>策略</th><th>平均持仓时间</th><th>平均杠杆</th><th>胜 / 负</th><th>胜率</th><th>毛利</th><th>毛损</th><th>手续费</th><th>净盈亏</th><th>成交额</th></tr>
+              <tr><th>币对</th><th>仓位数</th><th>方向</th><th>策略</th><th>平均持仓时间</th><th>平均杠杆</th><th>胜 / 负</th><th>胜率</th><th>盈利合计</th><th>亏损合计</th><th>手续费</th><th>净盈亏</th><th>成交额</th></tr>
             </thead>
             <tbody id="analysis-symbol-stats-rows"></tbody>
           </table>
@@ -3223,7 +3224,6 @@ const tvbotHTML = `<!doctype html>
       positionClosingAll: false,
       pendingOrderActions: {},
       analysis: null,
-      analysisTrades: null,
       analysisFills: [],
       analysisError: "",
       selectedExchange: "okx",
@@ -3250,6 +3250,7 @@ const tvbotHTML = `<!doctype html>
       dashboardAnalysisError: "",
       balanceWindowMinutes: 1440,
       analysisPositions: null,
+      analysisAccountPositions: null,
       analysisPositionsError: "",
       positions: null,
       positionsError: "",
@@ -3295,6 +3296,7 @@ const tvbotHTML = `<!doctype html>
     let coinpairBlockCountdownTimer = null;
     let positionSymbolDetailsSequence = 0;
     let analysisLoadPromise = null;
+    let analysisLoadKey = "";
     let analysisLoadSequence = 0;
     let analysisTradeLoadSequence = 0;
     let analysisTradeSyncTimer = null;
@@ -3971,7 +3973,7 @@ const tvbotHTML = `<!doctype html>
       positionRemoteLoadForce = false;
       positionSnapshotRevalidationStarted = false;
       state.analysisTradePage = 1;
-      state.analysisTrades = null;
+      state.analysis = null;
       state.analysisFills = [];
       analysisTradeLoadSequence++;
       state.orders = [];
@@ -4322,16 +4324,21 @@ const tvbotHTML = `<!doctype html>
       return "/tvbot/balances/overview?" + qs.toString();
     }
 
+    const analysisAccountParams = { okx: "api_id", binance: "binance_api_id", gate: "gate_api_id" };
+
+    function analysisAccountID(exchange, env) {
+      const accounts = state.analysisBalanceAPIIDs[env] || {};
+      return String(accounts[exchange] || activeAPIID(exchange, env) || "").trim();
+    }
+
     function analysisBalanceOverviewPath(forceRefresh, minutes) {
       const selectedMinutes = minutes === undefined ? state.balanceWindowMinutes : minutes;
       const qs = new URLSearchParams({ minutes: String(Math.max(0, Number(selectedMinutes || 0))) });
       const env = positionEnvironment();
       qs.set("env", env);
-      const selectedAccounts = state.analysisBalanceAPIIDs && state.analysisBalanceAPIIDs[env] ? state.analysisBalanceAPIIDs[env] : {};
-      const params = { okx: "api_id", binance: "binance_api_id", gate: "gate_api_id" };
-      Object.keys(params).forEach((exchange) => {
-        const apiID = String(selectedAccounts[exchange] || activeAPIID(exchange, env) || "").trim();
-        if (apiID) qs.set(params[exchange], apiID);
+      Object.entries(analysisAccountParams).forEach(([exchange, param]) => {
+        const apiID = analysisAccountID(exchange, env);
+        if (apiID) qs.set(param, apiID);
       });
       if (forceRefresh) qs.set("refresh", "true");
       return "/tvbot/balances/overview?" + qs.toString();
@@ -4913,8 +4920,7 @@ const tvbotHTML = `<!doctype html>
       if (analysisBalanceRefreshBusy || !analysisBalanceAutoRefreshAllowed()) return;
       analysisBalanceRefreshBusy = true;
       try {
-        await Promise.all([loadAnalysisBalanceOverview(true, state.balanceWindowMinutes), loadAnalysisPositions(true)]);
-        renderAnalysis();
+        await loadAnalysis(true, state.analysisTradePage);
       } finally {
         analysisBalanceRefreshBusy = false;
       }
@@ -5181,11 +5187,14 @@ const tvbotHTML = `<!doctype html>
       return state.balanceOverview;
     }
 
-    async function loadAnalysisBalanceOverview(forceRefresh, minutes) {
+    async function loadAnalysisBalanceOverview(path, sequence) {
       try {
-        state.analysisBalanceOverview = await api(analysisBalanceOverviewPath(!!forceRefresh, minutes));
+        const result = await api(path);
+        if (sequence !== analysisLoadSequence) return;
+        state.analysisBalanceOverview = result;
         state.analysisBalanceOverviewError = "";
       } catch (err) {
+        if (sequence !== analysisLoadSequence) return;
         state.analysisBalanceOverview = null;
         state.analysisBalanceOverviewError = err.message;
       }
@@ -5314,41 +5323,38 @@ const tvbotHTML = `<!doctype html>
       renderDashboard();
     }
 
-    async function loadAnalysis(refresh) {
-      if (analysisLoadPromise && !refresh) return analysisLoadPromise;
+    async function loadAnalysis(refresh, page = 1) {
+      const exchange = activeExchange();
+      const balancePath = analysisBalanceOverviewPath(false, state.balanceWindowMinutes);
+      const scopeKey = exchange + "|" + balancePath;
+      if (analysisLoadPromise && !refresh && analysisLoadKey === scopeKey) return analysisLoadPromise;
       const sequence = ++analysisLoadSequence;
-      const task = (async () => {
-        const qs = new URLSearchParams({ price_days: "3", pnl_minutes: String(analysisPNLWindowMinutes()) });
-        if (refresh) qs.set("refresh", "true");
-        const summaryPromise = api("/tvbot/analysis/summary?" + qs.toString());
-        state.analysisTrades = null;
+      if (analysisLoadKey !== scopeKey) {
+        state.analysis = null;
         state.analysisTradePage = 1;
-        const tradesPromise = loadAnalysisTradesPage(1, sequence).catch((err) => {
-          if (sequence !== analysisLoadSequence) return null;
-          state.analysisError = err.message;
-          renderAnalysisTradeHistory(err.message);
-          return null;
-        });
-        try {
-          const [summary] = await Promise.all([
-            summaryPromise,
-            loadAnalysisBalanceOverview(!!refresh, state.balanceWindowMinutes),
-            loadAnalysisPositions(!!refresh),
-            tradesPromise
-          ]);
-          if (sequence !== analysisLoadSequence) return;
-          state.analysis = summary;
-          state.analysisError = "";
-          state.analysisFills = [];
-          renderAnalysis();
-        } catch (err) {
+        state.analysisBalanceOverview = null;
+        state.analysisBalanceOverviewError = "";
+        state.analysisAccountPositions = null;
+        state.analysisError = "";
+        renderAnalysis();
+      }
+      analysisLoadKey = scopeKey;
+      const env = positionEnvironment();
+      const apiID = analysisAccountID(exchange, env);
+      const task = Promise.all([
+        loadAnalysisTradesPage(page, sequence).catch((err) => {
           if (sequence !== analysisLoadSequence) return;
           state.analysis = null;
           state.analysisError = err.message;
-          state.analysisTradePage = 1;
           renderAnalysis();
-        }
-      })();
+        }),
+        loadAnalysisBalanceOverview(analysisBalanceOverviewPath(!!refresh, state.balanceWindowMinutes), sequence),
+        loadPositionExchange(exchange, !!refresh, undefined, apiID, env).then((result) => {
+          if (sequence !== analysisLoadSequence) return;
+          state.analysisAccountPositions = positionSnapshot([result]);
+          renderAnalysisExchangeStats(exchange, state.analysisError);
+        })
+      ]);
       analysisLoadPromise = task;
       try {
         return await task;
@@ -5365,33 +5371,36 @@ const tvbotHTML = `<!doctype html>
       const requestedPage = Math.max(1, Number(page || 1));
       const requestSequence = ++analysisTradeLoadSequence;
       const exchange = activeExchange();
+      const env = positionEnvironment();
       const qs = new URLSearchParams({
         price_days: "3",
         pnl_minutes: String(analysisPNLWindowMinutes()),
         page: String(requestedPage),
-        page_size: String(analysisTradePageSize)
+        page_size: String(analysisTradePageSize),
+        env
       });
-      let endpoint = "/tvbot/analysis/trades";
-      if (exchange === "binance") {
-        qs.set("exchange", exchange);
-        if (state.analysis && state.analysis.binance_api_id) qs.set("binance_api_id", state.analysis.binance_api_id);
-      } else {
-        qs.set("exchange", exchange);
-      }
-      const result = await api(endpoint + "?" + qs.toString());
-      if ((sequence && sequence !== analysisLoadSequence) || requestSequence !== analysisTradeLoadSequence) return;
-      state.analysisTrades = result;
-      state.analysisTradePage = Number(result.page || requestedPage);
-      renderAnalysisTradeHistory("");
-      if (result.sync_state === "syncing") {
-        analysisTradeSyncTimer = window.setTimeout(() => {
-          analysisTradeSyncTimer = null;
-          loadAnalysisTradesPage(requestedPage, sequence).catch((err) => {
-            if (sequence !== analysisLoadSequence) return;
-            state.analysisError = err.message;
-            renderAnalysisTradeHistory(err.message);
-          });
-        }, 5000);
+      qs.set("exchange", exchange);
+      const apiID = analysisAccountID(exchange, env);
+      if (apiID) qs.set(analysisAccountParams[exchange], apiID);
+      try {
+        const result = await api("/tvbot/analysis/trades?" + qs.toString());
+        if (sequence !== analysisLoadSequence || requestSequence !== analysisTradeLoadSequence) return;
+        state.analysis = result;
+        state.analysisError = "";
+        state.analysisFills = [];
+        state.analysisTradePage = Number(result.page || requestedPage);
+        renderAnalysis();
+        if (result.sync_state === "syncing") {
+          analysisTradeSyncTimer = window.setTimeout(() => {
+            analysisTradeSyncTimer = null;
+            loadAnalysisTradesPage(requestedPage, sequence).catch((err) => {
+              state.analysisError = err.message;
+              renderAnalysisTradeHistory(err.message);
+            });
+          }, 5000);
+        }
+      } catch (err) {
+        if (sequence === analysisLoadSequence && requestSequence === analysisTradeLoadSequence) throw err;
       }
     }
 
@@ -5843,10 +5852,10 @@ const tvbotHTML = `<!doctype html>
       return state.pendingOrders;
     }
 
-    async function loadPositionExchange(exchange, forceRefresh, signal) {
+    async function loadPositionExchange(exchange, forceRefresh, signal, accountID, env) {
       const qs = new URLSearchParams({ inst_type: "SWAP", exchange });
-      const requestedEnv = requestedPositionEnvironment();
-      const apiID = activeAPIID(exchange, positionEnvironment());
+      const requestedEnv = env || requestedPositionEnvironment();
+      const apiID = accountID === undefined ? activeAPIID(exchange, positionEnvironment()) : accountID;
       if (apiID) qs.set("api_id", apiID);
       if (requestedEnv) qs.set("env", requestedEnv);
       if (forceRefresh) qs.set("refresh", "true");
@@ -8052,9 +8061,9 @@ const tvbotHTML = `<!doctype html>
           "<td>" + escapeHTML(formatPct(row && row.win_rate)) + "</td>" +
           "<td>" + escapeHTML(formatUSDTAmount(row && row.gross_profit)) + "</td>" +
           "<td>" + escapeHTML(formatUSDTAmount(row && row.gross_loss)) + "</td>" +
-          "<td>" + escapeHTML(formatUSDTAmount(row && row.fees)) + "</td>" +
+          "<td>" + escapeHTML(formatUSDTAmount(row && row.closed_fees)) + "</td>" +
           "<td" + (tone ? ' class="' + tone + '"' : "") + ">" + escapeHTML(formatUSDTAmount(row && row.net_pnl)) + "</td>" +
-          "<td>" + escapeHTML(formatUSDTAmount(row && row.turnover)) + "</td>" +
+          "<td>" + escapeHTML(formatUSDTAmount(row && row.closed_turnover)) + "</td>" +
           "</tr>";
       }).join("") || '<tr><td colspan="' + colspan + '" class="muted">所选周期内暂无已平仓币对盈亏</td></tr>';
     }
@@ -8062,8 +8071,8 @@ const tvbotHTML = `<!doctype html>
     function renderAnalysisExchangeStats(exchange, errorText) {
       const normalized = normalizeExchange(exchange);
       const prefix = normalized === "binance" ? "analysis-binance" : (normalized === "gate" ? "analysis-gate" : "analysis-okx");
-      const positionSummary = analysisPositionSummary(normalized);
-      if (errorText) {
+      const positionSummary = analysisPositionSummary(normalized, state.analysisAccountPositions);
+      if (errorText || !state.analysis) {
         $(prefix + "-net-pnl").textContent = "-";
         $(prefix + "-win-rate").textContent = "-";
         $(prefix + "-profit-factor").textContent = "-";
@@ -8082,8 +8091,8 @@ const tvbotHTML = `<!doctype html>
       $(prefix + "-profit-factor").textContent = formatFactor(summary);
       $(prefix + "-payoff-ratio").textContent = formatNumber(summary.payoff_ratio);
       $(prefix + "-trades").textContent = asText(summary.trade_count || 0);
-      $(prefix + "-turnover").textContent = formatUSDTAmount(summary.turnover);
-      $(prefix + "-fees").textContent = formatUSDTAmount(summary.fees);
+      $(prefix + "-turnover").textContent = formatUSDTAmount(summary.closed_turnover ?? 0);
+      $(prefix + "-fees").textContent = formatUSDTAmount(summary.closed_fees ?? 0);
       $(prefix + "-position-count").textContent = positionSummary.ready ? asText(positionSummary.count) : "-";
       $(prefix + "-position-upl").textContent = positionSummary.ready ? formatUSDTAmount(positionSummary.upl) : "-";
       $(prefix + "-position-upl").className = ["value", positionSummary.ready ? signedToneClass(positionSummary.upl) : ""].filter(Boolean).join(" ");
@@ -8095,19 +8104,18 @@ const tvbotHTML = `<!doctype html>
       return found || { exchange: normalizeExchange(exchange), trade_count: 0, wins: 0, losses: 0, net_pnl: 0, fees: 0, turnover: 0, win_rate: 0, profit_factor: 0, payoff_ratio: 0 };
     }
 
-    function analysisPositionRows(exchange) {
-      const rows = state.analysisPositions && Array.isArray(state.analysisPositions.positions) ? state.analysisPositions.positions : [];
+    function analysisPositionRows(exchange, snapshot) {
+      const rows = snapshot && Array.isArray(snapshot.positions) ? snapshot.positions : [];
       return rows.filter((row) => normalizeExchange(row._exchange || "okx") === normalizeExchange(exchange));
     }
 
-    function analysisPositionSummary(exchange) {
+    function analysisPositionSummary(exchange, response = state.analysisPositions) {
       const normalized = normalizeExchange(exchange);
-      const response = state.analysisPositions;
       const exchangeResult = response && Array.isArray(response.exchanges)
         ? response.exchanges.find((result) => normalizeExchange(result && result.exchange) === normalized)
         : null;
       const ready = !!(exchangeResult && exchangeResult.ok);
-      const rows = ready ? analysisPositionRows(normalized) : [];
+      const rows = ready ? analysisPositionRows(normalized, response) : [];
       return {
         ready: ready,
         count: rows.length,
@@ -8117,7 +8125,7 @@ const tvbotHTML = `<!doctype html>
 
     function analysisTradesForActiveExchange() {
       const exchange = activeExchange();
-      const closedRows = state.analysisTrades && Array.isArray(state.analysisTrades.trades) ? state.analysisTrades.trades : [];
+      const closedRows = state.analysis && Array.isArray(state.analysis.trades) ? state.analysis.trades : [];
       return closedRows
         .filter((row) => normalizeExchange(row.exchange) === exchange)
         .filter((row) => !zeroTime(row && row.exit_time))
@@ -8629,6 +8637,14 @@ const tvbotHTML = `<!doctype html>
         api_id: String(row && row._api_id || ""),
         page_size: "1000"
       });
+      const exchange = qs.get("exchange");
+      const env = positionEnvironment();
+      qs.set("env", env);
+      const apiID = qs.get("api_id");
+      if (apiID && exchange !== "okx") {
+        qs.set(analysisAccountParams[exchange], apiID);
+        qs.delete("api_id");
+      }
       const result = await api("/tvbot/analysis/fills?" + qs.toString());
       state.analysisFills = Array.isArray(result.trades) ? result.trades : [];
     }
@@ -8785,7 +8801,7 @@ const tvbotHTML = `<!doctype html>
       const columns = currentAnalysisTradeColumns();
       const columnCount = analysisTradeColumnCount();
       if (!rowsEl) return;
-      if (errorText || !state.analysisTrades) {
+      if (errorText || !state.analysis) {
         const message = errorText || "正在加载逐笔持仓记录…";
         rowsEl.innerHTML = '<tr><td colspan="' + columnCount + '" class="muted">' + escapeHTML(message) + '</td></tr>';
         if (status) status.textContent = message;
@@ -8794,7 +8810,7 @@ const tvbotHTML = `<!doctype html>
         if (next) next.disabled = true;
         return;
       }
-      const packet = state.analysisTrades;
+      const packet = state.analysis;
       const rawTrades = analysisTradesForActiveExchange();
       const trades = state.analysisTradeAggregate ? aggregateAnalysisTrades(rawTrades) : rawTrades;
       rowsEl.innerHTML = trades.map((row) => "<tr>" + columns.map((col) => analysisTradeCellHTML(col, row)).join("") + "</tr>").join("") || '<tr><td colspan="' + columnCount + '" class="muted">暂无逐笔持仓记录</td></tr>';
@@ -8803,14 +8819,17 @@ const tvbotHTML = `<!doctype html>
       state.analysisTradePage = Math.min(Math.max(1, Number(packet.page || 1)), pages);
       const syncNote = packet.sync_state === "syncing" ? " · 正在同步" : packet.sync_state === "failed" ? " · 同步失败，显示本地记录" : "";
       const rowNote = state.analysisTradeAggregate ? "（当前页 " + trades.length + " 组）" : "";
-      if (status) { status.textContent = "共 " + total + " 笔已平仓持仓" + rowNote + " · 开仓时间、单笔持仓时长及平仓来源" + syncNote; status.title = packet.sync_error || ""; }
+      if (status) {
+        status.textContent = balanceWindowLabel(packet.pnl_minutes) + " · 共 " + total + " 笔已平仓持仓" + rowNote + syncNote;
+        status.title = packet.sync_error || "";
+      }
       if (pageInfo) pageInfo.textContent = total ? "第 " + state.analysisTradePage + " / " + pages + " 页" : "-";
       if (prev) prev.disabled = state.analysisTradePage <= 1;
       if (next) next.disabled = state.analysisTradePage >= pages;
     }
 
     function changeAnalysisTradePage(delta) {
-      const totalPages = Math.max(1, Number(state.analysisTrades && state.analysisTrades.total_pages || 1));
+      const totalPages = Math.max(1, Number(state.analysis && state.analysis.total_pages || 1));
       const nextPage = Math.min(Math.max(1, Number(state.analysisTradePage || 1) + delta), totalPages);
       if (nextPage === Number(state.analysisTradePage || 1)) return;
       state.analysisTradePage = nextPage;
@@ -9016,10 +9035,41 @@ const tvbotHTML = `<!doctype html>
       const status = exchangeBalanceStatusText(item, balance, "Binance");
       $("analysis-binance-balance-status").textContent = [status, sourceNotice, balanceWindowNotice(item)].filter(Boolean).join(" · ");
       $("analysis-binance-usdt-title").textContent = (currency === "USD" ? "USD 账户权益图" : "USDT 权益图") + "（含资金流） " + balanceWindowLabel(state.balanceWindowMinutes);
-      const liveUpdatedAt = item && item.status === "ok" ? (item.refreshed_at || (balance && balance.updated_at)) : "";
-      const points = usdtBalancePoints(item ? (item.balance_points || []) : [], balance, liveUpdatedAt);
+      const points = usdtBalancePoints(item ? (item.balance_points || []) : [], balance);
       drawUSDTChart(points, "analysis-binance-usdt-chart", item && item.configured ? "暂无 Binance " + currency + " 权益数据" : "Binance 未配置", "#138a55");
+      renderBinanceEquityReconciliation(item, currency);
       renderAnalysisPeakSnapshots("binance", item);
+    }
+
+    function renderBinanceEquityReconciliation(item, currency) {
+      const element = $("analysis-binance-equity-reconciliation");
+      const analysis = state.analysis;
+      const windowStats = item && item.window;
+      const snapshots = item && item.balance_points || [];
+      element.hidden = !(analysis && analysis.exchange === "binance" && item && item.api_id &&
+        item.api_id === analysis.binance_api_id && item.env === analysis.env &&
+        state.balanceWindowMinutes > 0 && analysis.pnl_minutes === state.balanceWindowMinutes &&
+        windowStats && snapshots.length >= 2);
+      if (element.hidden) return;
+      const first = snapshots[0];
+      const last = snapshots[snapshots.length - 1];
+      if (currency !== "USDT" || first.currency !== currency || last.currency !== currency) {
+        element.textContent = "权益以 " + currency + " 估值，已平仓净盈亏以 USDT 统计。";
+        return;
+      }
+      const equityChange = Number(windowStats.change);
+      const netPnL = Number(analysisExchangeSummary("binance").net_pnl);
+      const hasWalletBalances = [first, last].every((point) => point.eq_source === "binance_account_v3" &&
+        point.cash_bal != null && String(point.cash_bal).trim() && Number.isFinite(Number(point.cash_bal)));
+      const unrealizedChange = hasWalletBalances ? equityChange - (Number(last.cash_bal) - Number(first.cash_bal)) : 0;
+      const parts = ["权益变动 " + formatUSDTAmount(equityChange) + " USDT", "已平仓净盈亏 " + formatUSDTAmount(netPnL)];
+      if (hasWalletBalances) parts.push("浮盈变动 " + formatUSDTAmount(unrealizedChange));
+      parts.push("其余差额 " + formatUSDTAmount(equityChange - netPnL - unrealizedChange));
+      element.textContent = parts.join(" · ") + "。差额可含划转、跨周期成交、其他资金流水和采样时间差。";
+      const pnlStart = new Date(Date.parse(analysis.refreshed_at) - analysis.pnl_minutes * 60000);
+      element.title = "权益采样 " + shanghaiTime(first.observed_at || first.time) + " 至 " +
+        shanghaiTime(last.observed_at || last.time) + "，平仓区间 " + shanghaiTime(pnlStart) + " 至 " +
+        shanghaiTime(analysis.refreshed_at);
     }
 
     function renderAnalysisGateBalance(item) {
@@ -10999,7 +11049,7 @@ const tvbotHTML = `<!doctype html>
         const env = positionEnvironment();
         if (!state.analysisBalanceAPIIDs[env]) state.analysisBalanceAPIIDs[env] = { okx: "", binance: "", gate: "" };
         state.analysisBalanceAPIIDs[env][exchange] = select.value;
-        loadAnalysisBalanceOverview(false, state.balanceWindowMinutes).catch((err) => toast(err.message));
+        loadAnalysis(false).catch((err) => toast(err.message));
       });
     });
     $("refresh-positions").addEventListener("click", () => refreshPositionView().catch((err) => toast(err.message)));

@@ -558,7 +558,7 @@ func TestRenderTVBotAnalysisAddsTradeTimeColumns(t *testing.T) {
 func TestRenderTVBotAnalysisShowsIndividualPositionTrades(t *testing.T) {
 	page := renderTVBotHTML(BuildInfo{CommitHash: "test"}, httptest.NewRequest("GET", "/tvbot", nil))
 	for _, want := range []string{
-		`let endpoint = "/tvbot/analysis/trades"`,
+		`api("/tvbot/analysis/trades?" + qs.toString())`,
 		`id="analysis-trade-aggregate-toggle" hidden`,
 		`逐笔持仓盈亏`,
 		`{ id: "entry_time", title: "开仓时间"`,
@@ -581,7 +581,7 @@ func TestRenderTVBotAnalysisAddsPerSymbolPnLTable(t *testing.T) {
 	for _, want := range []string{
 		`id="analysis-symbol-stats-section"`,
 		`class="symbol-table analysis-symbol-stats-table"`,
-		`<th>币对</th><th>仓位数</th><th>方向</th><th>策略</th><th>平均持仓时间</th><th>平均杠杆</th><th>胜 / 负</th><th>胜率</th><th>毛利</th><th>毛损</th><th>手续费</th><th>净盈亏</th><th>成交额</th>`,
+		`<th>币对</th><th>仓位数</th><th>方向</th><th>策略</th><th>平均持仓时间</th><th>平均杠杆</th><th>胜 / 负</th><th>胜率</th><th>盈利合计</th><th>亏损合计</th><th>手续费</th><th>净盈亏</th><th>成交额</th>`,
 		`id="analysis-symbol-stats-rows"`,
 		`function renderAnalysisSymbolStats(errorText)`,
 		`Array.isArray(state.analysis.symbols) ? state.analysis.symbols : []`,
