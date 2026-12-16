@@ -125,18 +125,15 @@ GET /metrics
 
 ## Linux 部署
 
-构建：
+在本机工作区发布已推送的提交。
 
-```bash
-BUILD_TIME="$(TZ=Asia/Shanghai date --iso-8601=seconds)"
-BUILD_REVISION="$(git rev-parse --short HEAD)"
-BUILD_BRANCH="$(git branch --show-current)"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w -X github.com/pcdogyu/price-prediction-liquidation-levels/internal/httpapi.BuildTime=${BUILD_TIME} -X github.com/pcdogyu/price-prediction-liquidation-levels/internal/httpapi.BuildRevision=${BUILD_REVISION} -X github.com/pcdogyu/price-prediction-liquidation-levels/internal/httpapi.BuildBranch=${BUILD_BRANCH}" -o liquidation-predictor-linux ./cmd/server
+```powershell
+.\deploy\publish-linux.ps1 -Branch binance
 ```
 
 代码和二进制部署到 `/opt/Price-Prediction-Using-Liquidation-Levels`，数据和模型目录配置到 `/var/lib/liquidation-predictor`，然后参考 [systemd 单元](deploy/liquidation-predictor.service) 和 [nginx 子路径配置](deploy/nginx-liquidation-location.conf)。生产部署目标仅为 `tvbot.lmitis.com`，服务只监听 `127.0.0.1:9090`，通过 `/liquidation/` 反向代理对外访问；`mm.lmitis.com` 不部署本项目，也不应安装本项目的 systemd、CoinGlass 浏览器或 Nginx 路由。
 
-生产发布使用 `deploy/publish-linux.ps1`：发布机先执行本地 `go test` 和 `go vet` 作为门禁，再使用 `pem/server.pem` 通过 SSH 让目标服务器同步目标提交，并在服务器本机按实际架构执行 `go test`、`go vet` 和 `CGO_ENABLED=0 GOOS=linux GOARCH=... go build`。服务器会生成两个 Linux 原生二进制和不含数据库的 release tar 包，校验构建产物哈希后原子替换并重启；不再本地交叉编译或上传二进制，也不在部署前备份或复制 SQLite 数据库。构建包保存在 `/var/lib/liquidation-predictor/builds`，已存在的一次性迁移快照只保留并使用，不由发布流程重新生成。当前服务器未安装 Docker/Podman，因此该流程生成的是原生 Linux 包，不是容器镜像。
+发布脚本在本机运行 `go test ./...` 和 `go vet ./...`，按目标服务器架构交叉编译 `liquidation-predictor` 与 `market-collector`，并打包二进制和版本清单。服务器通过项目 SSH 凭据接收 tar 包，校验提交、架构、发布包及二进制的 SHA-256，然后原子替换并重启两个服务。发布包保存在 `/var/lib/liquidation-predictor/builds`，部署前不备份或复制 SQLite 数据库。网页升级入口会提示在发布机运行脚本。
 
 TVBot 可以在维护窗口从统一数据库拆分到 `APP_TVBOT_DATABASE` 指定的独立 SQLite 文件。普通启动和发布不会自动复制数据库；目标文件不存在时会继续使用 `APP_DATABASE`，避免新版本启动后读取空的 TVBot 库。确认两个路径与 systemd 环境一致后停止服务，并只传递这两个非敏感路径执行一次：
 

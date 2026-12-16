@@ -1353,8 +1353,15 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, s.Upgrade.Status())
+		writeJSON(w, http.StatusOK, struct {
+			upgrade.Result
+			CanStart bool `json:"can_start"`
+		}{s.Upgrade.Status(), s.Upgrade.CanStart()})
 	case http.MethodPost:
+		if !s.Upgrade.CanStart() {
+			writeError(w, http.StatusConflict, "local_release_required", "run deploy/publish-linux.ps1 on the publishing machine")
+			return
+		}
 		result, started, err := s.Upgrade.Start(context.Background())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "upgrade_error", err.Error())

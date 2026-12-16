@@ -43,10 +43,18 @@ function Get-CheckedOutput {
 $git = (Get-Command git -ErrorAction Stop).Source
 $go = (Get-Command go -ErrorAction Stop).Source
 $ssh = (Get-Command ssh -ErrorAction Stop).Source
+$scp = (Get-Command scp -ErrorAction Stop).Source
+$tar = (Get-Command tar.exe -ErrorAction Stop).Source
 $sourceScript = Join-Path $repoRoot "deploy\unified-upgrade.sh"
 
 if ($RemoteAppRoot -notmatch '^/[A-Za-z0-9._/-]+$') {
     throw "RemoteAppRoot must be a simple absolute Linux path"
+}
+
+if ($Branch -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$' -or
+    $HostName -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$' -or
+    $RemoteUser -notmatch '^[A-Za-z0-9_][A-Za-z0-9_-]*$') {
+    throw "Invalid branch, SSH host, or SSH username"
 }
 
 $currentBranch = Get-CheckedOutput $git @("-C", $repoRoot, "branch", "--show-current")
@@ -83,21 +91,97 @@ $sshCommon = @(
 )
 $remote = "{0}@{1}" -f $RemoteUser, $HostName
 $remoteArch = Get-CheckedOutput $ssh ($sshCommon + @($remote, "uname -m"))
-if ($remoteArch -notin @("x86_64", "aarch64", "arm64")) {
-    throw "unsupported remote architecture '$remoteArch'"
+$goArch = switch ($remoteArch) {
+    "x86_64" { "amd64" }
+    { $_ -in @("aarch64", "arm64") } { "arm64" }
+    default { throw "unsupported remote architecture '$remoteArch'" }
 }
 
-Write-Host "Running local Go tests and vet before remote build..."
-Invoke-Checked $go @("test", "./...")
-Invoke-Checked $go @("vet", "./...")
+$stage = Join-Path ([IO.Path]::GetTempPath()) ("liquidation-release-" + [Guid]::NewGuid().ToString("N"))
+$serverBinary = Join-Path $stage "liquidation-predictor"
+$collectorBinary = Join-Path $stage "market-collector"
+$manifest = Join-Path $stage "manifest.txt"
+$packageName = "liquidation-predictor-$Revision-linux.tar.gz"
+$package = Join-Path $stage $packageName
+$remoteStage = $null
 
-Write-Host "Synchronizing source and building Linux binaries on $remote ($remoteArch)..."
-# The repository is commonly checked out with CRLF on Windows. Strip CR
-# remotely before bash parses the streamed deployment script.
-$remoteCommand = "tr -d '\r' | bash -s -- $Revision $Branch $RemoteAppRoot"
-Get-Content -Raw -LiteralPath $sourceScript | & $ssh ($sshCommon + @($remote, $remoteCommand))
-if ($LASTEXITCODE -ne 0) {
-    throw "remote build and replacement failed with exit code $LASTEXITCODE"
+Push-Location -LiteralPath $repoRoot
+try {
+    Write-Host "Running local Go tests and vet..."
+    Invoke-Checked $go @("test", "./...")
+    Invoke-Checked $go @("vet", "./...")
+    $null = New-Item -ItemType Directory -Path $stage
+
+    $buildTime = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [Globalization.CultureInfo]::InvariantCulture)
+    $versionPackage = "github.com/pcdogyu/price-prediction-liquidation-levels/internal/httpapi"
+    $ldflags = "-s -w -X $versionPackage.BuildTime=$buildTime -X $versionPackage.BuildRevision=$Revision -X $versionPackage.BuildBranch=$Branch"
+    $goVersion = Get-CheckedOutput $go @("version")
+    $previousGOOS = $env:GOOS
+    $previousGOARCH = $env:GOARCH
+    $previousCGO = $env:CGO_ENABLED
+    try {
+        $env:GOOS = "linux"
+        $env:GOARCH = $goArch
+        $env:CGO_ENABLED = "0"
+        Write-Host "Cross-compiling Linux/$goArch on the publishing machine..."
+        Invoke-Checked $go @("build", "-buildvcs=false", "-trimpath", "-ldflags=$ldflags", "-o", $serverBinary, "./cmd/server")
+        Invoke-Checked $go @("build", "-buildvcs=false", "-trimpath", "-ldflags=$ldflags", "-o", $collectorBinary, "./cmd/market-collector")
+    } finally {
+        $env:GOOS = $previousGOOS
+        $env:GOARCH = $previousGOARCH
+        $env:CGO_ENABLED = $previousCGO
+    }
+    if ((Get-CheckedOutput $git @("rev-parse", "HEAD")) -ne $Revision -or
+        (Get-CheckedOutput $git @("status", "--porcelain"))) {
+        throw "The checkout changed during the local build"
+    }
+
+    $serverSHA = (Get-FileHash -LiteralPath $serverBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+    $collectorSHA = (Get-FileHash -LiteralPath $collectorBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+    $manifestLines = @(
+        "revision=$Revision",
+        "branch=$Branch",
+        "architecture=$goArch",
+        "go_version=$goVersion",
+        "build_time=$buildTime",
+        "liquidation_predictor_sha256=$serverSHA",
+        "market_collector_sha256=$collectorSHA"
+    )
+    [IO.File]::WriteAllText($manifest, (($manifestLines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+    Invoke-Checked $tar @("-czf", $package, "-C", $stage, "liquidation-predictor", "market-collector", "manifest.txt")
+    $packageSHA = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    $uploadDir = Get-CheckedOutput $ssh ($sshCommon + @($remote, "mktemp -d /tmp/liquidation-release.XXXXXXXXXX"))
+    if ($uploadDir -cnotmatch '^/tmp/liquidation-release\.[A-Za-z0-9]{10}$') {
+        throw "Unexpected staging directory from the server"
+    }
+    $remoteStage = $uploadDir
+    $uploadPath = "$remoteStage/$packageName"
+    Write-Host "Uploading $packageName to $HostName for verification and replacement..."
+    Invoke-Checked $scp ($sshCommon + @($package, "${remote}:$uploadPath"))
+
+    # Strip CR from PowerShell checkout line endings before Bash reads the script.
+    $remoteCommand = "tr -d '\r' | bash -s -- $Revision $Branch $RemoteAppRoot $uploadPath $packageSHA"
+    Get-Content -Raw -LiteralPath $sourceScript | & $ssh ($sshCommon + @($remote, $remoteCommand))
+    if ($LASTEXITCODE -ne 0) {
+        throw "remote release verification or replacement failed with exit code $LASTEXITCODE"
+    }
+    Write-Host "Published $Revision to $HostName using a locally built Linux/$goArch package."
+} finally {
+    Pop-Location
+    if ($remoteStage) {
+        try {
+            Invoke-Checked $ssh ($sshCommon + @($remote, "rm -f -- $remoteStage/$packageName && rmdir -- $remoteStage"))
+        } catch {
+            Write-Warning "Could not remove the temporary upload directory on $HostName"
+        }
+    }
+    foreach ($file in @($serverBinary, $collectorBinary, $manifest, $package)) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+            Remove-Item -LiteralPath $file
+        }
+    }
+    if (Test-Path -LiteralPath $stage -PathType Container) {
+        Remove-Item -LiteralPath $stage
+    }
 }
-
-Write-Host "Published $Revision to $HostName using a remote native Linux build."

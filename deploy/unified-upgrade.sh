@@ -3,9 +3,8 @@ set -euo pipefail
 
 # Root-only release procedure for the binance unified runtime. Secrets are read
 # from existing systemd environment files and are never echoed or committed.
-# The target host synchronizes the requested source revision and builds the
-# Linux binaries locally. This keeps the release architecture-native and avoids
-# uploading locally built artifacts.
+# Verify the archive built on the publishing machine before syncing source
+# or replacing either service executable.
 app_root=/opt/Price-Prediction-Using-Liquidation-Levels
 if [[ $# -ge 3 && -n "${3:-}" ]]; then
   app_root="$3"
@@ -14,12 +13,13 @@ source_root="$app_root/source"
 data_root=/var/lib/liquidation-predictor
 legacy_root=/opt/tv_okx_bot
 legacy_state=/var/lib/tv-okx-bot
-revision="${1:?usage: unified-upgrade.sh <binance-revision> <build-branch> [app-root]}"
-build_branch="${2:-binance}"
+revision="${1:?usage: unified-upgrade.sh REVISION BRANCH APP_ROOT ARCHIVE ARCHIVE_SHA256}"
+build_branch="${2:?build branch required}"
+incoming_package="${4:?release archive required}"
+package_sha256="${5:?release archive SHA-256 required}"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 short_revision="${revision:0:12}"
 backup="$data_root/backups/$stamp-$short_revision"
-build_stage="$data_root/builds/$revision.$stamp"
 release_package="$data_root/builds/liquidation-predictor-$revision-linux.tar.gz"
 backup_retention_days=7
 backup_retention_minutes=$((backup_retention_days * 24 * 60))
@@ -28,11 +28,69 @@ new_binary="$app_root/liquidation-predictor.new"
 collector_binary="$app_root/market-collector"
 new_collector_binary="$app_root/market-collector.new"
 
-case "$revision" in
-  (*[!0-9a-fA-F]*) echo "invalid revision" >&2; exit 1 ;;
-esac
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+[[ "$build_branch" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]
+[[ "$package_sha256" =~ ^[0-9a-f]{64}$ ]]
 test -d "$source_root/.git"
 test -f "$data_root/liquidation.db"
+case "$(uname -m)" in
+  x86_64) go_arch=amd64 ;;
+  aarch64|arm64) go_arch=arm64 ;;
+  *) echo "unsupported remote architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+
+builder=liquidation
+install -d -o "$builder" -g "$builder" -m 0750 "$data_root/builds"
+exec 9>"$data_root/builds/.publish.lock"
+flock -n 9 || { echo "another release is in progress" >&2; exit 1; }
+build_stage="$(mktemp -d "$data_root/builds/$revision.XXXXXXXXXX")"
+trap 'rm -rf -- "$build_stage" "$new_binary" "$new_collector_binary"' EXIT
+
+# Read only the named regular files, without applying paths, modes or links from
+# the archive. Check the archive checksum, manifest and native executable format.
+test "$(sha256sum -- "$incoming_package" | cut -d' ' -f1)" = "$package_sha256"
+python3 - "$incoming_package" "$build_stage" "$revision" "$build_branch" "$go_arch" <<'PY_RELEASE'
+import hashlib
+import pathlib
+import shutil
+import struct
+import sys
+import tarfile
+
+package, stage, revision, branch, arch = sys.argv[1:]
+binaries = {
+    "liquidation-predictor": "liquidation_predictor_sha256",
+    "market-collector": "market_collector_sha256",
+}
+stage = pathlib.Path(stage)
+with tarfile.open(package, "r:gz") as archive:
+    files = archive.getmembers()
+    if len(files) != 3 or {f.name for f in files} != {"manifest.txt", *binaries} or not all(f.isfile() for f in files):
+        sys.exit("unexpected release archive members")
+    manifest_file = archive.getmember("manifest.txt")
+    if manifest_file.size > 4096:
+        sys.exit("oversized release manifest")
+    manifest = dict(line.split("=", 1) for line in archive.extractfile(manifest_file).read().decode("utf-8").splitlines())
+    for field, expected in (("revision", revision), ("branch", branch), ("architecture", arch)):
+        if manifest.get(field) != expected:
+            sys.exit(f"release {field} does not match the deployment target")
+    machine = {"amd64": 62, "arm64": 183}[arch]
+    for name, checksum_field in binaries.items():
+        with archive.extractfile(name) as source, (stage / name).open("x+b") as target:
+            header = source.read(20)
+            if (len(header) != 20 or header[:6] != b"\x7fELF\x02\x01"
+                    or struct.unpack_from("<H", header, 18)[0] != machine):
+                sys.exit(f"{name} is not an ELF64 executable for Linux/{arch}")
+            target.write(header)
+            shutil.copyfileobj(source, target)
+            target.seek(0)
+            digest = hashlib.file_digest(target, "sha256").hexdigest()
+            if digest != manifest.get(checksum_field):
+                sys.exit(f"{name} checksum does not match the manifest")
+PY_RELEASE
+server_sha256="$(sha256sum "$build_stage/liquidation-predictor" | cut -d' ' -f1)"
+collector_sha256="$(sha256sum "$build_stage/market-collector" | cut -d' ' -f1)"
+
 git config --global --add safe.directory "$source_root" || true
 git -C "$source_root" fetch origin "$build_branch"
 if git -C "$source_root" show-ref --verify --quiet "refs/heads/$build_branch"; then
@@ -44,66 +102,13 @@ git -C "$source_root" merge --ff-only "origin/$build_branch"
 test "$(git -C "$source_root" rev-parse HEAD)" = "$revision"
 test -z "$(git -C "$source_root" status --porcelain)"
 git -C "$source_root" diff --check
-case "$(uname -m)" in
-  x86_64) go_arch=amd64 ;;
-  aarch64|arm64) go_arch=arm64 ;;
-  *) echo "unsupported remote architecture: $(uname -m)" >&2; exit 1 ;;
-esac
-go_bin="$(command -v go || true)"
-test -n "$go_bin" -a -x "$go_bin"
-command -v runuser >/dev/null
-command -v /usr/bin/time >/dev/null
-builder=liquidation
-
-chown -R "$builder:$builder" "$app_root"
-install -d -o "$builder" -g "$builder" -m 0750 \
-  "$data_root/.cache/go-build" "$data_root/go/pkg/mod" "$data_root/builds" "$build_stage"
-chown -R "$builder:$builder" "$data_root/.cache/go-build" "$data_root/go/pkg/mod"
-build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-ldflags="-s -w -X github.com/pcdogyu/price-prediction-liquidation-levels/internal/httpapi.BuildTime=$build_time -X github.com/pcdogyu/price-prediction-liquidation-levels/internal/httpapi.BuildRevision=$revision -X github.com/pcdogyu/price-prediction-liquidation-levels/internal/httpapi.BuildBranch=$build_branch"
-builder_path="$(dirname "$go_bin"):/usr/bin:/bin"
 cd "$source_root"
 
-run_builder_step() {
-  local label="$1"
-  shift
-  echo "remote_build_step=$label"
-  /usr/bin/time -f "remote_build_${label}_elapsed_seconds=%e remote_build_${label}_max_rss_kb=%M" \
-    runuser -u "$builder" -- env CGO_ENABLED=0 GOOS=linux GOARCH="$go_arch" \
-      GOCACHE="$data_root/.cache/go-build" GOMODCACHE="$data_root/go/pkg/mod" \
-      PATH="$builder_path" "$go_bin" "$@"
-}
-
-trap 'rm -rf -- "$build_stage" "$new_binary" "$new_collector_binary"' EXIT
-
-echo "remote_build_arch=$go_arch"
-echo "remote_go_version=$("$go_bin" version)"
-run_builder_step test test ./...
-run_builder_step vet vet ./...
-run_builder_step server-build build -buildvcs=false -trimpath "-ldflags=$ldflags" -o "$build_stage/liquidation-predictor" ./cmd/server
-run_builder_step collector-build build -buildvcs=false -trimpath "-ldflags=$ldflags" -o "$build_stage/market-collector" ./cmd/market-collector
-test -x "$build_stage/liquidation-predictor"
-test -x "$build_stage/market-collector"
-
-server_sha256="$(sha256sum "$build_stage/liquidation-predictor" | awk '{print $1}')"
-collector_sha256="$(sha256sum "$build_stage/market-collector" | awk '{print $1}')"
-manifest="$build_stage/manifest.txt"
-{
-  printf 'revision=%s\n' "$revision"
-  printf 'branch=%s\n' "$build_branch"
-  printf 'architecture=%s\n' "$go_arch"
-  printf 'go_version=%s\n' "$($go_bin version)"
-  printf 'build_time=%s\n' "$build_time"
-  printf 'liquidation_predictor_sha256=%s\n' "$server_sha256"
-  printf 'market_collector_sha256=%s\n' "$collector_sha256"
-} > "$manifest"
-chown "$builder:$builder" "$manifest"
-tar -czf "$release_package.tmp" -C "$build_stage" liquidation-predictor market-collector manifest.txt
-mv -f -- "$release_package.tmp" "$release_package"
-chown "$builder:$builder" "$release_package"
-chmod 0640 "$release_package"
+install -o "$builder" -g "$builder" -m 0640 "$incoming_package" "$build_stage/verified.tar.gz"
+test "$(sha256sum "$build_stage/verified.tar.gz" | cut -d' ' -f1)" = "$package_sha256"
+mv -f -- "$build_stage/verified.tar.gz" "$release_package"
 echo "remote_release_package=$release_package"
-echo "remote_release_package_sha256=$(sha256sum "$release_package" | awk '{print $1}')"
+echo "remote_release_package_sha256=$package_sha256"
 mkdir -p "$backup"
 
 backup_file() {
@@ -113,19 +118,19 @@ backup_file() {
   fi
 }
 
-backup_tree() {
+backup_user_credentials() {
   local source="$1" target="$2"
   if [[ ! -d "$source" ]]; then
     return 0
   fi
-  mkdir -p "$target"
-  cp -a "$source"/. "$target"/
-  find "$target" -type d -exec chmod 0700 {} +
-  find "$target" -type f -exec chmod 0600 {} +
+  mkdir -m 0700 -p "$target"
+  local file
   local files=()
   while IFS= read -r -d '' file; do
-    files+=("$file")
-  done < <(find "$target" -type f -print0)
+    install -D -o root -g root -m 0600 "$file" "$target/${file#"$source/"}"
+    files+=("$target/${file#"$source/"}")
+  done < <(find "$source" -type f -name '*-credentials*.json' -print0)
+  find "$target" -type d -exec chmod 0700 {} +
   if ((${#files[@]} > 0)); then
     sha256sum "${files[@]}" > "$target.sha256"
   fi
@@ -197,7 +202,7 @@ backup_file "$binary" liquidation-predictor
 backup_file "$collector_binary" market-collector
 update_coinglass_display
 sha256sum "$backup"/* > "$backup/sha256.txt"
-backup_tree "$data_root/users" "$backup/tvbot-user-credentials"
+backup_user_credentials "$data_root/users" "$backup/tvbot-user-credentials"
 
 # Database files are live application state and are intentionally not copied
 # or snapshotted during deployment. An existing migration file, when present,
@@ -234,15 +239,14 @@ if [[ -f "$legacy_state/okx-credentials.json" && ! -f "$data_root/okx-credential
   install -o liquidation -g liquidation -m 0600 "$legacy_state/okx-credentials.json" "$data_root/okx-credentials.json"
 fi
 
-cd "$source_root"
-install -o liquidation -g liquidation -m 0755 "$build_stage/liquidation-predictor" "$new_binary"
+install -o "$builder" -g "$builder" -m 0755 "$build_stage/liquidation-predictor" "$new_binary"
+install -o "$builder" -g "$builder" -m 0755 "$build_stage/market-collector" "$new_collector_binary"
+test "$(sha256sum "$new_binary" | cut -d' ' -f1)" = "$server_sha256"
+test "$(sha256sum "$new_collector_binary" | cut -d' ' -f1)" = "$collector_sha256"
 mv -f -- "$new_binary" "$binary"
-test "$(sha256sum "$binary" | awk '{print $1}')" = "$server_sha256"
-echo "built_binary_sha256=$server_sha256"
-install -o liquidation -g liquidation -m 0755 "$build_stage/market-collector" "$new_collector_binary"
 mv -f -- "$new_collector_binary" "$collector_binary"
-test "$(sha256sum "$collector_binary" | awk '{print $1}')" = "$collector_sha256"
-echo "built_collector_sha256=$collector_sha256"
+echo "installed_binary_sha256=$server_sha256"
+echo "installed_collector_sha256=$collector_sha256"
 
 install -o root -g root -m 0644 deploy/liquidation-predictor.service /etc/systemd/system/liquidation-predictor.service
 install -o root -g root -m 0644 deploy/market-collector.service /etc/systemd/system/market-collector.service
@@ -331,10 +335,13 @@ prune_old_backups() {
   echo "old_backup_directories_removed=$old_count"
 }
 
-# A first-time legacy SQLite import can take longer than the normal restart
-# while the service keeps its health port closed during the transaction.
-for _ in $(seq 1 150); do
-  if systemctl is-active --quiet market-collector.service && systemctl is-active --quiet liquidation-predictor.service && curl -fsS http://127.0.0.1:9090/healthz >/dev/null && curl -fsS http://127.0.0.1:9090/readyz >/dev/null; then
+# SQLite recovery can hold the HTTP port closed for several minutes.
+ready_deadline=$((SECONDS + 720))
+echo "Waiting for service health and readiness for up to 12 minutes"
+while (( SECONDS < ready_deadline )); do
+  if systemctl is-active --quiet market-collector.service && systemctl is-active --quiet liquidation-predictor.service &&
+     curl -fsS --max-time 4 http://127.0.0.1:9090/healthz >/dev/null 2>&1 &&
+     curl -fsS --max-time 4 http://127.0.0.1:9090/readyz >/dev/null 2>&1; then
     prune_old_backups
     printf '%s\n' "$backup" > "$app_root/dashboard-backup-path"
     echo "deployed_revision=$revision"
@@ -346,5 +353,5 @@ for _ in $(seq 1 150); do
 done
 
 echo "unified service did not become healthy; old tv-okx-bot service remains available for rollback" >&2
-systemctl status liquidation-predictor.service --no-pager >&2 || true
+systemctl show liquidation-predictor.service market-collector.service -p Id -p ActiveState -p SubState -p MainPID >&2 || true
 exit 1

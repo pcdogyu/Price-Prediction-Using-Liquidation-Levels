@@ -7057,6 +7057,25 @@ func TestUpgradeEndpointRequiresAdminAndStartsRunner(t *testing.T) {
 	}
 }
 
+func TestUpgradeEndpointRequiresLocalReleaseWithoutRunner(t *testing.T) {
+	srv := newTestServer(t)
+	srv.Upgrade = upgrade.NewManager(nil)
+	status := httptest.NewRecorder()
+	read := httptest.NewRequest(http.MethodGet, "/upgrade", nil)
+	read.SetBasicAuth(srv.AdminUser, srv.AdminPass)
+	srv.ServeHTTP(status, read)
+	if status.Code != http.StatusOK || !bytes.Contains(status.Body.Bytes(), []byte(`"can_start":false`)) {
+		t.Fatalf("upgrade status code=%d body=%s", status.Code, status.Body.String())
+	}
+	result := httptest.NewRecorder()
+	start := httptest.NewRequest(http.MethodPost, "/upgrade", nil)
+	start.SetBasicAuth(srv.AdminUser, srv.AdminPass)
+	srv.ServeHTTP(result, start)
+	if result.Code != http.StatusConflict || !bytes.Contains(result.Body.Bytes(), []byte(`"local_release_required"`)) {
+		t.Fatalf("upgrade start code=%d body=%s", result.Code, result.Body.String())
+	}
+}
+
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	cfg := config.Default()

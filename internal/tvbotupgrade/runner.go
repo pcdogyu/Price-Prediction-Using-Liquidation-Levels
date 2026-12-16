@@ -62,6 +62,11 @@ func NewManager(runner Runner, opts ...Option) *Manager {
 	return m
 }
 
+// CanStart reports whether this deployment provides a server-side runner.
+func (m *Manager) CanStart() bool {
+	return m.runner != nil
+}
+
 func (m *Manager) Start(ctx context.Context) (Result, bool, error) {
 	m.mu.Lock()
 	if m.runner == nil {

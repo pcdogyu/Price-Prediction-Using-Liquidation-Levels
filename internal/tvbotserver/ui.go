@@ -3152,7 +3152,7 @@ const tvbotHTML = `<!doctype html>
         <h2>升级</h2>
         <div class="actions" style="margin-top:0">
           <button class="btn" type="button" id="refresh-upgrade">刷新状态</button>
-          <button class="btn primary" type="button" id="start-upgrade">开始升级</button>
+          <button class="btn primary" type="button" id="start-upgrade" disabled>开始升级</button>
         </div>
       </div>
       <pre id="upgrade-output">-</pre>
@@ -9268,6 +9268,7 @@ const tvbotHTML = `<!doctype html>
         grid +
         '<line class="chart-zero-line" x1="' + pad.left + '" y1="' + zeroY.toFixed(2) + '" x2="' + (width - pad.right) + '" y2="' + zeroY.toFixed(2) + '"/>' +
         '<text class="chart-label chart-zero-label" x="8" y="' + (zeroY + 4).toFixed(2) + '">0.00%</text>' +
+        '<text class="chart-label chart-zero-label chart-axis-value-right" x="' + (width - 8) + '" y="' + (zeroY + 4).toFixed(2) + '" text-anchor="end">' + chartAxisValue(baselineValue) + '</text>' +
         '<line class="chart-axis" x1="' + pad.left + '" y1="' + pad.top + '" x2="' + pad.left + '" y2="' + plotBottom + '"/>' +
         '<line class="chart-axis" x1="' + (width - pad.right) + '" y1="' + pad.top + '" x2="' + (width - pad.right) + '" y2="' + plotBottom + '"/>' +
         '<line class="chart-axis" x1="' + pad.left + '" y1="' + plotBottom + '" x2="' + (width - pad.right) + '" y2="' + plotBottom + '"/>' +
@@ -10044,7 +10045,11 @@ const tvbotHTML = `<!doctype html>
     }
 
     function renderUpgrade() {
-      $("upgrade-output").textContent = formatUpgradeLog(state.upgrade);
+      const localRelease = state.upgrade && state.upgrade.can_start === false;
+      $("start-upgrade").disabled = !state.upgrade || localRelease;
+      $("upgrade-output").textContent = localRelease
+        ? "请在发布机运行 deploy/publish-linux.ps1 打包并发布。"
+        : formatUpgradeLog(state.upgrade);
     }
 
     function formatUpgradeLog(upgrade) {

@@ -304,31 +304,11 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 	}
 	tenants := newTenantManager(tenantDataPath, legacyOwner(cfg, secrets.AdminUser), rootConfigStore, orders, userCredentials, appStore)
 
-	runner, err := tvbotupgrade.NewShellRunnerFromEnv()
-	if err != nil {
-		_ = orders.Close()
-		return nil, err
-	}
-	if strings.TrimSpace(cfg.UpgradeWorkDir) != "" {
-		runner.WorkDir = cfg.UpgradeWorkDir
-	}
-	if strings.TrimSpace(cfg.UpgradeBinaryPath) != "" {
-		runner.BinaryPath = cfg.UpgradeBinaryPath
-	} else if runner.WorkDir != "" {
-		runner.BinaryPath = filepath.Join(runner.WorkDir, "liquidation-predictor")
-	}
-	if strings.TrimSpace(cfg.UpgradeServiceName) != "" {
-		runner.ServiceName = cfg.UpgradeServiceName
-	}
-	// The old tvbot environment may contain a restart command for the retired
-	// service. Unified upgrades always restart liquidation-predictor instead.
-	runner.RestartCommand = ""
-	runner.BuildPackage = "./cmd/server"
 	statusPath := cfg.UpgradeStatusPath
 	if strings.TrimSpace(statusPath) == "" {
 		statusPath = filepath.Join(cfg.TVBotDataPath, "upgrade-status.json")
 	}
-	upgrade := tvbotupgrade.NewManager(runner, tvbotupgrade.WithStatusFile(statusPath))
+	upgrade := tvbotupgrade.NewManager(nil, tvbotupgrade.WithStatusFile(statusPath))
 
 	handler := &tvbotserver.Server{
 		ConfigStore: rootConfigStore,
