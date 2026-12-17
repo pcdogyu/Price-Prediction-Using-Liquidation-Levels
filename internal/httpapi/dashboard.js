@@ -1501,7 +1501,21 @@ function drawTradeMarkers(plot, markers, range, scale, y, left, candleRight, top
   };
 }
 
-function drawLiquidationBiasArrow(svg, map, currentPrice, y, low, high, layout) {
+function positionCenteredLiquidationArrow(svg, arrow, layout) {
+  const { width, height } = svg.getBoundingClientRect();
+  if (!width || !height) return;
+  // The SVG scales each axis independently. Convert CSS pixels on both axes
+  // so the arrow stays square when the chart changes size.
+  const scaleX = width / layout.width;
+  const scaleY = height / layout.height;
+  const plotBottom = layout.height - layout.bottom;
+  const size = Math.min(400, (layout.candleRight - layout.left) * scaleX, (plotBottom - layout.top) * scaleY);
+  const x = (layout.left + layout.candleRight) / 2;
+  const y = (layout.top + plotBottom) / 2;
+  arrow.setAttribute('transform', `translate(${x} ${y}) scale(${size / scaleX} ${size / scaleY})`);
+}
+
+function drawLiquidationBiasArrow(svg, plot, map, currentPrice, y, low, high, layout) {
   if (map?.data_source !== 'coinglass_binance_liqmap' || map.stale || !finite(currentPrice) || currentPrice < low || currentPrice > high) return;
   const aboveUSD = Number(map.liquidation_above_usd);
   const belowUSD = Number(map.liquidation_below_usd);
@@ -1509,6 +1523,18 @@ function drawLiquidationBiasArrow(svg, map, currentPrice, y, low, high, layout) 
   const upward = map.liquidation_direction === 'up';
   if (!upward && map.liquidation_direction !== 'down') return;
   const color = upward ? '#22c55e' : '#ef4444';
+  if (upward) {
+    const arrow = svgNode('path', {
+      d: 'M 0 -.5 L .5 -.05 H .18 V .5 H -.18 V -.05 H -.5 Z',
+      fill: color,
+      opacity: .3,
+      'pointer-events': 'none',
+      'aria-hidden': 'true',
+      'data-centered-liquidation-arrow': ''
+    });
+    positionCenteredLiquidationArrow(svg, arrow, layout);
+    svg.insertBefore(arrow, plot);
+  }
   const currentY = y(currentPrice);
   const x = layout.liquidationLeft + 25;
   const tipY = currentY + (upward ? -28 : 28);
@@ -1766,7 +1792,7 @@ function draw(view, map, signal, volume) {
     svg.appendChild(svgNode('text', { x: profileRight - 6, y: yy + 4, 'text-anchor': 'end', fill: color, 'font-size': 11, 'data-value-area-label': name, 'data-provisional': provisional, 'data-tip': renderedVolume?.state === 'estimated' ? '根据可视窗口 K 线成交额和典型价格估算，非逐笔成交数据' : provisional ? '成交量分布尚未完成或已过期；此 VAL/VAH 为临时参考，数据更新后会修正' : name }, name + (provisional ? '≈ ' : ' ') + money(price)));
   });
   if (!embeddedChart) {
-    drawLiquidationBiasArrow(svg, map, currentPrice, y, low, high, layout);
+    drawLiquidationBiasArrow(svg, plot, map, currentPrice, y, low, high, layout);
     drawLiquidationRankLabels(svg, map, low, high, y, top, plotBottom, layout);
   }
   bindTips(svg);
@@ -2498,6 +2524,10 @@ function installChartSizeControls() {
 function installChartInteractions() {
   const svg = $('market-chart');
   const wrap = svg.parentElement;
+  if (window.ResizeObserver) new ResizeObserver(() => {
+    const arrow = svg.querySelector('[data-centered-liquidation-arrow]');
+    if (arrow) positionCenteredLiquidationArrow(svg, arrow, dims);
+  }).observe(svg);
   svg.addEventListener('wheel', event => {
     event.preventDefault();
     const point = svgPoint(event);
