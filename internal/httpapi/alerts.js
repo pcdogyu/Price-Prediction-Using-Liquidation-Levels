@@ -324,6 +324,19 @@
     backtestHoldingOptions = reportedOptions.length ? reportedOptions : [Number(report && report.holding_minutes) || BACKTEST_HOLDING_OPTIONS[0]];
     backtestHoldingDefault = backtestHoldingOptions[0];
     renderBacktestRows();
+    const directionRows = Array.isArray(report && report.direction_rows) ? report.direction_rows : [];
+    const directionFilter = report && report.direction_filter;
+    $('alerts-backtest-direction-filter').textContent = '开仓过滤：' + (backtestFilterLabels[directionFilter] || '—');
+    $('alerts-backtest-direction-rows').innerHTML = directionRows.length ? directionRows.map(row => '<tr>' +
+      '<td>' + escape(row.symbol || '—') + '</td>' +
+      '<td>' + escape(row.signal_side === 'long' ? '多' : '空') + '</td>' +
+      '<td>' + escape(row.period === 'recent' ? '最近 7 天' : '较早 7 天') + '</td>' +
+      '<td>' + escape(backtestHoldingLabel(backtestHoldingMinutes(row))) + '</td>' +
+      '<td>' + escape(String(row.trades ?? 0) + ' / ' + String(row.candidates ?? 0)) + '</td>' +
+      '<td>' + escape(row.trades ? backtestEquity(row.forward_net_pnl) : '—') + '</td>' +
+      '<td>' + escape(row.trades ? backtestEquity(row.reverse_net_pnl) : '—') + '</td>' +
+      '<td>' + escape(row.trades ? backtestEquity(0) : '—') + '</td>' +
+      '</tr>').join('') : '<tr><td colspan="8">没有符合当前开仓过滤的激进信号</td></tr>';
     const gammaRows = Array.isArray(report && report.gamma_rows) ? report.gamma_rows : [];
     const gammaScenarioLabels = { baseline: '全部样本', skip_near_flip: '翻转区观望', confirmed_regime: '连续确认后开仓' };
     const gammaRegimeLabels = { positive: '正 Gamma', negative: '负 Gamma', near_flip: '翻转区', unknown: '数据不足' };

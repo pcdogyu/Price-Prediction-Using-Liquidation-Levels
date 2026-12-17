@@ -305,6 +305,13 @@ func (s *Service) AlertBacktestForContext(ctx context.Context, requested ...Aler
 	// Retain the historical replay flag for compatibility; the market/VWAP/
 	// Donchian gates remain active in the replay.
 	cfg.SkipPeakDecay = true
+	directionFilter := "none"
+	for _, filter := range alertBacktestFilters {
+		if filter.vwap == cfg.VWAPFilterEnabled && filter.donchian == cfg.DonchianFilterEnabled && filter.valueArea == cfg.ValueAreaFilterEnabled {
+			directionFilter = filter.key
+			break
+		}
+	}
 	symbols := s.alertReplaySymbols(rtm)
 	gammaFlipHistory := make(map[string][]domain.GammaFlipSnapshot, 2)
 	gammaFlipFrom := from.Add(-2 * time.Hour)
@@ -420,7 +427,9 @@ func (s *Service) AlertBacktestForContext(ctx context.Context, requested ...Aler
 		SymbolCount:             len(symbols),
 		Rows:                    make([]domain.AlertBacktestRow, 0, len(alertBacktestSignals)*len(alertBacktestFilters)*len(alertBacktestHoldingDurations)),
 		GammaRows:               []domain.AlertGammaBacktestRow{},
+		DirectionFilter:         directionFilter,
 	}
+	report.DirectionRows = scoreAggressiveDirections(buckets[alertBacktestBucketKey(domain.SignalAggressive, directionFilter)].entries, params, from, to)
 	for _, points := range gammaFlipHistory {
 		for _, point := range points {
 			if point.Time.IsZero() {

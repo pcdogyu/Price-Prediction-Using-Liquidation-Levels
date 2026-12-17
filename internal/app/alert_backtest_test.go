@@ -1,12 +1,38 @@
 package app
 
 import (
+	"math"
 	"testing"
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/valuearea"
 )
+
+func TestAggressiveDirectionReplayPairsSignalsAndRecalculatesExits(t *testing.T) {
+	start := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
+	signal := alertBacktestEntry{symbol: "ETHUSDT", at: start, side: "short", additions: 1}
+	for i := 1; i <= 16; i++ {
+		signal.candles = append(signal.candles, domain.Candle{
+			Time: start.Add(time.Duration(i) * time.Minute), Open: 100, Close: 100,
+		})
+	}
+	// A long hits take profit on the first close and exits at 103. A short
+	// hits stop loss on the second close and exits at 106.
+	signal.candles[0].Close, signal.candles[1].Close, signal.candles[2].Close = 101.3, 103, 106
+	gapped := signal
+	gapped.candles = append([]domain.Candle(nil), signal.candles[:4]...)
+	gapped.candles = append(gapped.candles, signal.candles[5:]...)
+	params := DefaultAlertBacktestParameters()
+	rows := scoreAggressiveDirections([]alertBacktestEntry{signal, gapped}, params, start, start.Add(alertBacktestWindow))
+	if len(rows) != 2 || rows[0].Candidates != 2 || rows[0].Trades != 1 || rows[1].Trades != 0 {
+		t.Fatalf("expected one complete 15 minute sample and no complete 1 hour sample: %+v", rows)
+	}
+	cost := (params.FeeBps + params.SlippageBps) / 10000
+	if math.Abs(rows[0].ForwardNetPnL-(-60-2060*cost)) > 1e-9 || math.Abs(rows[0].ReverseNetPnL-(30-2030*cost)) > 1e-9 {
+		t.Fatalf("expected independent exit prices and round trip costs: %+v", rows[0])
+	}
+}
 
 func noCostAlertBacktestParams() AlertBacktestParameters {
 	params := DefaultAlertBacktestParameters()

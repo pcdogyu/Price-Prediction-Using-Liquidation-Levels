@@ -480,6 +480,21 @@ type AlertBacktestReport struct {
 	SymbolCount              int                     `json:"symbol_count"`
 	Rows                     []AlertBacktestRow      `json:"rows"`
 	GammaRows                []AlertGammaBacktestRow `json:"gamma_rows"`
+
+	DirectionFilter string                      `json:"direction_filter"`
+	DirectionRows   []AlertDirectionBacktestRow `json:"direction_rows"`
+}
+
+// AlertDirectionBacktestRow compares both directions on the same entries.
+type AlertDirectionBacktestRow struct {
+	Symbol         string  `json:"symbol"`
+	SignalSide     string  `json:"signal_side"`
+	Period         string  `json:"period"`
+	HoldingMinutes int     `json:"holding_minutes"`
+	Candidates     int     `json:"candidates"`
+	Trades         int     `json:"trades"`
+	ForwardNetPnL  float64 `json:"forward_net_pnl"`
+	ReverseNetPnL  float64 `json:"reverse_net_pnl"`
 }
 
 // KlineView backs the per-symbol K-line chart on the alert page. Local candles

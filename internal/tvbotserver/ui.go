@@ -136,6 +136,7 @@ func renderTVBotHTMLWithTenantMenuAndUser(info BuildInfo, r *http.Request, menu 
 	}
 	username = strings.TrimSpace(username)
 	page = strings.Replace(page, "{{HOME_LINK}}", html.EscapeString(link("/alerts")), 1)
+	page = strings.Replace(page, "{{DIRECTION_BACKTEST_LINK}}", html.EscapeString(link("/alerts/backtest#aggressive-direction")), 1)
 	page = strings.Replace(page, "{{UNIFIED_NAV}}", RenderUnifiedNav(menu, link, active, username, link("/auth/logout")), 1)
 	if tenantID = strings.TrimSpace(tenantID); tenantID != "" {
 		// tenant IDs are generated from URL-safe base64 usernames, so they are
@@ -2705,6 +2706,7 @@ const tvbotHTML = `<!doctype html>
         <div class="section-head" style="margin-bottom:10px">
           <h3 id="analysis-trade-history-title">下单盈亏分析</h3>
           <div class="analysis-trade-history-actions">
+            <a href="{{DIRECTION_BACKTEST_LINK}}">激进信号方向回测</a>
             <button class="btn small" type="button" id="analysis-trade-aggregate-toggle" hidden aria-pressed="false" aria-label="开启按币对和平仓时间聚合订单" title="按币对和平仓时间聚合订单">聚合</button>
             <span class="muted" id="analysis-trade-history-status">-</span>
           </div>
