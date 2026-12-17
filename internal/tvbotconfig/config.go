@@ -108,6 +108,16 @@ type TradingConfig struct {
 	FillMonitor               FillMonitorConfig            `json:"fill_monitor"`
 	AutoReentry               AutoReentryConfig            `json:"auto_reentry"`
 	PositionMonitor           PositionMonitorConfig        `json:"position_monitor"`
+	QuantGlass                QuantGlassConfig             `json:"quantglass"`
+}
+
+// QuantGlassConfig controls one Binance USDⓈ-M pair per tenant. A zero
+// notional uses the exchange minimum, rounded up to the market lot step.
+type QuantGlassConfig struct {
+	Symbol       string  `json:"symbol"`
+	OpenEnabled  bool    `json:"open_enabled"`
+	CloseEnabled bool    `json:"close_enabled"`
+	NotionalUSD  float64 `json:"notional_usd"`
 }
 
 // LossCooldownConfig controls the automatic block applied after a confirmed

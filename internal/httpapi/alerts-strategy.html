@@ -28,7 +28,7 @@
     <div class="section-head"><h2>下单策略</h2><span id="alerts-order-signal-status" class="muted" role="status">读取设置</span></div>
     <div>
     <div class="alerts-strategy-switches">
-      <div class="section-head alerts-strategy-switch-head"><div><h3>策略开关</h3><p class="muted alerts-section-lead">四类实时信号可分别控制平仓和开仓。交易所刷单策略按 VAL/VAH 穿越触发。各币对使用自身 Gamma，缺少有效数据时按无 Gamma 数据处理。Gamma&lt;0 时遵循下单设置。</p></div></div>
+      <div class="section-head alerts-strategy-switch-head"><div><h3>策略开关</h3><p class="muted alerts-section-lead">各策略可分别控制平仓和开仓。交易所刷单策略按 VAL/VAH 穿越触发。各币对使用自身 Gamma，缺少有效数据时按无 Gamma 数据处理。Gamma&lt;0 时遵循下单设置。</p></div></div>
     <form id="alerts-order-signal-settings">
       <div class="alerts-order-signal-layout">
         <div class="table-scroll">
@@ -39,6 +39,20 @@
             <tr><th scope="row"><span class="alerts-signal-dot alerts-signal-dot-aggressive"></span>激进信号</th><td>安静期结束，等待反向确认</td><td><label class="alerts-signal-toggle"><input id="alerts-order-aggressive-close" type="checkbox"><span>发送平仓</span></label></td><td><label class="alerts-signal-toggle"><input id="alerts-order-aggressive" type="checkbox"><span>发送开仓</span></label></td></tr>
             <tr><th scope="row"><span class="alerts-signal-dot alerts-signal-dot-steady"></span>稳健信号</th><td>反向爆仓确认完成</td><td><label class="alerts-signal-toggle"><input id="alerts-order-steady-close" type="checkbox"><span>发送平仓</span></label></td><td><label class="alerts-signal-toggle"><input id="alerts-order-steady" type="checkbox"><span>发送开仓</span></label></td></tr>
             <tr><th scope="row"><span class="alerts-signal-dot alerts-signal-dot-steady"></span>交易所刷单</th><td><div class="alerts-value-area-trigger"><span>VAL/VAH 来回刷</span><span class="alerts-value-area-window-controls" aria-label="交易所刷单北京时间区间"><span>北京时间</span><label for="alerts-value-area-start">刷单开始<input id="alerts-value-area-start" type="text" inputmode="numeric" pattern="(?:[01]\d|2[0-3]):[0-5]\d" maxlength="5" placeholder="20:00" autocomplete="off"></label><span aria-hidden="true">–</span><label for="alerts-value-area-end">刷单结束<input id="alerts-value-area-end" type="text" inputmode="numeric" pattern="(?:[01]\d|2[0-3]):[0-5]\d|24:00" maxlength="5" placeholder="24:00" autocomplete="off"></label></span></div></td><td><label class="alerts-signal-toggle"><input id="alerts-order-value-area-close" type="checkbox"><span>发送平仓</span></label></td><td><label class="alerts-signal-toggle"><input id="alerts-order-value-area" type="checkbox"><span>发送开仓</span></label></td></tr>
+            <tr id="alerts-quantglass-row">
+              <th scope="row"><span class="alerts-signal-dot alerts-signal-dot-steady"></span>QuantGlass 策略</th>
+              <td>
+                <div class="alerts-value-area-trigger"><span>每 10 分钟 · 每小时最多 6 笔</span></div>
+                <div class="alerts-value-area-window-controls alerts-quantglass-controls">
+                  <label>币对 <select id="alerts-quantglass-symbol" disabled><option value="ETHUSDT">ETHUSDT</option><option value="BTCUSDT">BTCUSDT</option></select></label>
+                  <label>单笔名义金额 <input id="alerts-quantglass-amount" type="number" min="0" step="any" value="0" inputmode="decimal" aria-describedby="alerts-quantglass-note" disabled> USDT</label>
+                  <button id="alerts-quantglass-save" type="button" disabled>保存 QuantGlass</button>
+                  <span id="alerts-quantglass-status" class="muted" role="status" aria-live="polite"></span>
+                </div>
+              </td>
+              <td><label class="alerts-signal-toggle"><input id="alerts-quantglass-close" type="checkbox" disabled><span>反向减一笔</span></label></td>
+              <td><label class="alerts-signal-toggle"><input id="alerts-quantglass-open" type="checkbox" disabled><span>按方向开仓</span></label></td>
+            </tr>
           </tbody>
           </table>
         </div>
@@ -55,6 +69,7 @@
         <div class="alerts-order-signal-actions"><span id="alerts-order-signal-summary" class="muted">—</span><button id="alerts-order-signal-save" type="submit">保存策略开关</button></div>
       </div>
       <p class="muted alerts-note">每类实时信号按本页开关独立发送平仓和开仓指令。交易所刷单策略的自动 Telegram 报警、交易指令和 TVBot 自动开仓均按本行配置的北京时间区间执行，开始时间包含、结束时间不包含；Gamma 小于 0 时按“下单设置”的 Gamma 开仓策略执行：选择“忽略”会跳过本次刷单开仓，并发送对应策略持仓的 close-only，是否发送平仓仍由交易所刷单平仓开关决定；历史记录中的“触发下单”会按信号保存的 open/close 效果执行，手动仅平仓且检测不到对应仓位时自动转为同方向开仓。</p>
+      <p id="alerts-quantglass-note" class="muted alerts-note">QuantGlass 使用 CoinGlass 的新快照和当前选定的 Binance USDⓈ-M 交易账号。向上做多，向下做空。已有反向仓位时，本档只减一笔；数据过期、抓取失败或方向均衡时跳过。金额 0 表示交易所最小市价单，非零金额会按交易所下限和数量步长向上取整。实际提交可在订单历史查看。</p>
     </form>
     </div>
     </div>

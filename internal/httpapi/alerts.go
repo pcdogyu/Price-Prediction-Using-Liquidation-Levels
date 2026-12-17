@@ -129,6 +129,7 @@ func (s *Server) registerAlerts(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/alerts/settings", s.alertSettings)
 	mux.HandleFunc("/api/v1/alerts/order-settings", s.alertOrderSettings)
 	mux.HandleFunc("/api/v1/alerts/strategy-settings", s.alertStrategySettings)
+	mux.HandleFunc("/api/v1/alerts/quantglass-settings", s.quantGlassSettings)
 	mux.HandleFunc("/api/v1/alerts/settings/test", postOnly(s.alertSettingsTest))
 	mux.HandleFunc("/api/v1/alerts/trigger", postOnly(s.alertTrigger))
 	mux.HandleFunc("/api/v1/alerts/notify", postOnly(s.alertNotify))

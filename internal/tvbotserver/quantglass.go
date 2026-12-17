@@ -1,0 +1,143 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	binance "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotbinance"
+	config "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
+	trading "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbottrading"
+)
+
+const quantGlassStrategy = "quantglass"
+
+// ExecuteQuantGlass receives a claimed ten-minute slot from the in-process
+// scheduler. It submits at most one market order and never reverses in-place.
+func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGlassConfig, direction string, slot time.Time) (string, string) {
+	if s.ConfigStore == nil || s.Orders == nil {
+		return "failed", "strategy storage unavailable"
+	}
+	cfg := s.ConfigStore.Get()
+	initialTarget := cfg.Trading
+	if initialTarget.QuantGlass != settings || (!settings.OpenEnabled && !settings.CloseEnabled) {
+		return "skipped", "strategy configuration changed"
+	}
+	if direction != "up" && direction != "down" || settings.Symbol != "BTCUSDT" && settings.Symbol != "ETHUSDT" {
+		return "skipped", "no supported directional signal"
+	}
+	env := trading.NormalizeTradeEnv(initialTarget.TargetTradeEnv)
+	if env != trading.TradeEnvDemo && env != trading.TradeEnvLive || trading.NormalizeExchange(initialTarget.TargetExchange) != trading.ExchangeBinance || strings.TrimSpace(initialTarget.TargetAPIID) == "" {
+		return "skipped", "Binance trading account is not selected"
+	}
+	cfg = configForTradeEnv(cfg, env)
+	if !cfg.BinanceLiveTradingAllowedByEnvironment() {
+		return "skipped", "Binance live trading is disabled"
+	}
+	client, apiID, err := s.binanceClientForCredentials(cfg, initialTarget.TargetAPIID)
+	if err != nil {
+		return "failed", "Binance trading account is unavailable"
+	}
+	symbol := settings.Symbol
+	info, price, hedge, err := client.QuantGlassMarketState(ctx, symbol)
+	if err != nil {
+		return "failed", "could not read exchange filters, mark price or position mode"
+	}
+	pending, err := client.OpenOrders(ctx, symbol)
+	if err != nil {
+		return "failed", "could not read open Binance orders"
+	}
+	for _, order := range pending {
+		if !order.ReduceOnly && (order.Type == "MARKET" || order.Type == "LIMIT") {
+			return "skipped", "same-symbol order pending"
+		}
+	}
+	positions, err := client.Positions(ctx, symbol)
+	if err != nil {
+		return "failed", "could not read current Binance position"
+	}
+	plan, err := binance.PlanQuantGlassOrder(info, price, settings.NotionalUSD, hedge, direction == "up", positions)
+	if err != nil {
+		return "skipped", err.Error()
+	}
+	action, effect := trading.ActionLong, trading.PositionEffectOpen
+	if direction == "down" {
+		action = trading.ActionShort
+	}
+	if plan.Closing {
+		if !settings.CloseEnabled {
+			return "skipped", "reverse close is disabled"
+		}
+		effect = trading.PositionEffectClose
+	} else if !settings.OpenEnabled {
+		return "skipped", "opening is disabled"
+	}
+	signal := trading.Signal{
+		Action: action, Coinpair: symbol, Ticker: symbol, Exchange: trading.ExchangeBinance,
+		TenantID: s.TenantID, APIID: apiID, TargetExchange: trading.ExchangeBinance, TradeEnv: env,
+		Price: trading.NewFlexibleFloat(price), Amount: trading.NewFlexibleFloat(plan.NotionalUSD),
+		MarketStrategy: quantGlassStrategy, Condition: "QuantGlass", PositionEffect: effect,
+		PositionSide: plan.PositionSide, SentAt: slot.UTC().Format(time.RFC3339),
+	}
+	if !plan.Closing {
+		if _, allowed := coinpairWhitelistMatch(cfg, signal); !allowed {
+			return "skipped", "symbol is outside the order allowlist"
+		}
+		if _, ignored := ignoredEntrySignal(cfg, signal); ignored {
+			return "skipped", "symbol is excluded by the order settings"
+		}
+		if _, blocked, err := s.activeCoinpairCooldown(signal, s.now()); err != nil || blocked {
+			return "skipped", "entry cooldown blocks this order"
+		}
+		if cfg.Trading.MaxOpenCoinpairs > 0 {
+			admissionCfg := cfg
+			admissionCfg.Trading.PyramidOrder.Enabled = false
+			admissionCfg.Trading.OrderAmountMode = trading.OrderAmountModeFixedUSDT
+			admission, err := s.prepareEntryAdmission(ctx, signal, admissionCfg, true)
+			if err != nil {
+				return "failed", "could not verify the maximum open pairs"
+			}
+			if admission.IgnoredCode != "" {
+				return "skipped", admission.IgnoredMessage
+			}
+		}
+	}
+	latest := s.ConfigStore.Get().Trading
+	if latest.QuantGlass != settings || latest.TargetExchange != initialTarget.TargetExchange || latest.TargetTradeEnv != initialTarget.TargetTradeEnv || latest.TargetAPIID != initialTarget.TargetAPIID || !configForTradeEnv(s.ConfigStore.Get(), env).BinanceLiveTradingAllowedByEnvironment() || ctx.Err() != nil {
+		return "skipped", "strategy or account changed before submission"
+	}
+	key := quantGlassStrategy + "|" + slot.UTC().Format(time.RFC3339)
+	record, duplicate, err := s.Orders.RecordAccepted(signal, key, s.now())
+	if err != nil {
+		return "failed", "order audit record could not be saved"
+	}
+	if duplicate {
+		return "skipped", "slot already has an order"
+	}
+	orderHash := sha256.Sum256([]byte(s.TenantID + "|" + key))
+	plan.Request.NewClientOrderID = fmt.Sprintf("qg-%x", orderHash[:14])
+	result := trading.OrderResult{
+		SignalID: record.SignalID, APIID: apiID, TargetExchange: trading.ExchangeBinance, InstID: symbol,
+		ClOrdID: plan.Request.NewClientOrderID, OrdType: "market", Px: trading.NormalizeFloat(price),
+		PositionEffect: effect, PositionSide: plan.PositionSide,
+	}
+	ack, err := client.PlaceOrder(ctx, plan.Request)
+	if err != nil || ack.OrderID <= 0 {
+		// A timeout can occur after Binance accepts an order. Keep the client ID
+		// for reconciliation and leave the slot consumed without resubmitting.
+		message := errors.New("Binance did not confirm QuantGlass submission; check the exchange using the client order ID")
+		if updateErr := s.Orders.MarkFailedCodeWithResult(record.SignalID, "quantglass_submission_unconfirmed", result, message, s.now()); updateErr != nil {
+			return "failed", "submission unconfirmed and order audit update failed"
+		}
+		return "failed", message.Error()
+	}
+	result.OrdID = strconv.FormatInt(ack.OrderID, 10)
+	if err := s.Orders.MarkSubmitted(record.SignalID, result, s.now()); err != nil {
+		return "partial", "Binance accepted the order but the audit update failed"
+	}
+	return "submitted", fmt.Sprintf("%s %s %s; Binance order %s", effect, plan.PositionSide, plan.Request.Quantity, result.OrdID)
+}

@@ -1,0 +1,100 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+
+	binance "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotbinance"
+	config "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
+)
+
+func TestQuantGlassSubmitsOneMinimumOrPartialClosePerSlot(t *testing.T) {
+	srv := newTestServer(t)
+	var mu sync.Mutex
+	position := "0"
+	var orders []url.Values
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/fapi/v1/exchangeInfo":
+			fmt.Fprint(w, `{"symbols":[{"symbol":"BTCUSDT","status":"TRADING","filters":[{"filterType":"LOT_SIZE","minQty":"0.001","stepSize":"0.001"},{"filterType":"MARKET_LOT_SIZE","minQty":"0.01","stepSize":"0.01","maxQty":"10"},{"filterType":"MIN_NOTIONAL","notional":"10"}]}]}`)
+		case "/fapi/v1/premiumIndex":
+			fmt.Fprint(w, `{"markPrice":"120"}`)
+		case "/fapi/v1/positionSide/dual":
+			fmt.Fprint(w, `{"dualSidePosition":false}`)
+		case "/fapi/v1/openOrders":
+			fmt.Fprint(w, `[]`)
+		case "/fapi/v3/positionRisk":
+			fmt.Fprintf(w, `[{"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":%q}]`, position)
+		case "/fapi/v1/order":
+			if r.Method != http.MethodPost || r.ParseForm() != nil {
+				t.Error("expected a market order POST")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			orders = append(orders, cloneValues(r.Form))
+			fmt.Fprintf(w, `{"orderId":%d,"status":"FILLED"}`, len(orders))
+		default:
+			t.Errorf("unexpected Binance path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer broker.Close()
+	settings := config.QuantGlassConfig{Symbol: "BTCUSDT", OpenEnabled: true, CloseEnabled: true}
+	cfg := srv.ConfigStore.Get()
+	cfg.Trading.QuantGlass = settings
+	cfg.Trading.TargetExchange, cfg.Trading.TargetTradeEnv, cfg.Trading.TargetAPIID = "binance", "demo", "main"
+	cfg.Trading.BinanceDemoBaseURL = broker.URL
+	cfg.Trading.MaxOpenCoinpairs = 0
+	srv.ConfigStore = config.NewStore("", cfg)
+	srv.BinanceHTTPClient = broker.Client()
+	if _, err := srv.BinanceCredentials.UpdateAccount(binance.CredentialAccountUpdate{
+		ID: "main", Active: true, Credentials: binance.Credentials{APIKey: "test-key", SecretKey: "test-only"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slot := time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)
+	for i, step := range []struct{ position, direction, outcome string }{
+		{"0", "up", "submitted"},         // Open long at the rounded exchange minimum.
+		{"0.09", "up", "submitted"},      // Add one lot in the same direction.
+		{"0.18", "down", "submitted"},    // Reduce one lot, not the whole position.
+		{"0.02", "down", "submitted"},    // Cap the close at the remaining position.
+		{"0", "down", "submitted"},       // A later slot can open short.
+		{"-0.09", "balanced", "skipped"}, // Balanced data cannot place an order.
+	} {
+		mu.Lock()
+		position = step.position
+		mu.Unlock()
+		slotTime := slot.Add(time.Duration(i) * 10 * time.Minute)
+		status, reason := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, slotTime)
+		if status != step.outcome {
+			t.Fatalf("slot %d: %s: %s", i, status, reason)
+		}
+		if status == "submitted" {
+			status, _ = srv.ExecuteQuantGlass(context.Background(), settings, step.direction, slotTime)
+			if status != "skipped" {
+				t.Fatalf("duplicate slot %d: %s", i, status)
+			}
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(orders) != 5 {
+		t.Fatalf("expected five market orders, got %d", len(orders))
+	}
+	for i, expected := range []struct{ side, quantity, reduceOnly string }{
+		{"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"SELL", "0.09", "true"}, {"SELL", "0.02", "true"}, {"SELL", "0.09", ""},
+	} {
+		order := orders[i]
+		if order.Get("type") != "MARKET" || order.Get("side") != expected.side || order.Get("quantity") != expected.quantity || order.Get("reduceOnly") != expected.reduceOnly || order.Get("newClientOrderId") == "" {
+			t.Errorf("slot %d: unexpected request fields", i)
+		}
+	}
+}

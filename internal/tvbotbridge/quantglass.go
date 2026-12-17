@@ -1,0 +1,127 @@
+package tvbotbridge
+
+import (
+	"context"
+	"errors"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/coinglass"
+	tvbotconfig "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
+	tvbottrading "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbottrading"
+)
+
+func (b *Bridge) QuantGlassActive(ctx context.Context) bool {
+	if b.Tenants == nil {
+		return false
+	}
+	accounts, err := b.Tenants.readOnlyTenantConfigs(ctx)
+	if err != nil {
+		return false
+	}
+	for _, account := range accounts {
+		settings := account.Config.Trading.QuantGlass
+		if settings.OpenEnabled || settings.CloseEnabled {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassConfig) (tvbotconfig.QuantGlassConfig, error) {
+	if b.Tenants == nil || username == "" {
+		return tvbotconfig.QuantGlassConfig{}, errors.New("登录账号不可用")
+	}
+	if in == nil {
+		cfg, err := b.Tenants.readOnlyConfigForUser(username)
+		out := cfg.Trading.QuantGlass
+		if out.Symbol == "" {
+			out.Symbol = "ETHUSDT"
+		}
+		return out, err
+	}
+	input := *in
+	input.Symbol = strings.ToUpper(strings.TrimSpace(input.Symbol))
+	if input.Symbol != "BTCUSDT" && input.Symbol != "ETHUSDT" {
+		return input, errors.New("请选择 BTCUSDT 或 ETHUSDT")
+	}
+	if input.NotionalUSD < 0 || math.IsNaN(input.NotionalUSD) || math.IsInf(input.NotionalUSD, 0) {
+		return input, errors.New("单笔名义金额必须是非负数")
+	}
+	scope, err := b.Tenants.ForUserScope(username)
+	if err != nil {
+		return input, err
+	}
+	if scope.ConfigStore == nil {
+		return input, errors.New("交易设置不可用")
+	}
+	cfg, err := scope.ConfigStore.UpdateSettings(func(cfg *tvbotconfig.Config) error {
+		if input.OpenEnabled || input.CloseEnabled {
+			env := tvbottrading.NormalizeTradeEnv(cfg.Trading.TargetTradeEnv)
+			if tvbottrading.NormalizeExchange(cfg.Trading.TargetExchange) != tvbottrading.ExchangeBinance || strings.TrimSpace(cfg.Trading.TargetAPIID) == "" || (env != tvbottrading.TradeEnvDemo && env != tvbottrading.TradeEnvLive) {
+				return errors.New("请先在 API Key 页面选择 Binance USDⓈ-M 交易账号")
+			}
+			executionCfg := *cfg
+			executionCfg.Trading.Env = env
+			if !executionCfg.BinanceLiveTradingAllowedByEnvironment() {
+				return errors.New("当前下单设置未允许 Binance 实盘交易")
+			}
+		}
+		cfg.Trading.QuantGlass = input
+		return nil
+	})
+	return cfg.Trading.QuantGlass, err
+}
+
+func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result coinglass.Result) {
+	if b.Tenants == nil || b.Handler == nil || result.CapturedAt.Before(slot) || !result.CapturedAt.Before(slot.Add(2*time.Minute)) {
+		return
+	}
+	maps := result.FreshBinanceMaps()
+	if len(maps) == 0 {
+		return
+	}
+	accounts, err := b.Tenants.readOnlyTenantConfigs(ctx)
+	if err != nil {
+		b.logDailyPositionClose("QuantGlass could not read tenant settings", "error", err)
+		return
+	}
+	for _, account := range accounts {
+		settings := account.Config.Trading.QuantGlass
+		m, ok := maps[settings.Symbol]
+		if !ok || (!settings.OpenEnabled && !settings.CloseEnabled) || (m.LiquidationDirection != "up" && m.LiquidationDirection != "down") {
+			continue
+		}
+		scope, err := b.Tenants.ForUserScope(account.Username)
+		if err != nil || scope.Orders == nil || scope.ConfigStore == nil {
+			b.logDailyPositionClose("QuantGlass tenant unavailable", "error", err)
+			continue
+		}
+		if scope.ConfigStore.Get().Trading.QuantGlass != settings {
+			continue
+		}
+		now := b.schedulerNow()
+		if !now.Before(slot.Add(2 * time.Minute)) {
+			return
+		}
+		const key = "quantglass"
+		stamp := slot.UTC().Format(time.RFC3339)
+		// Claim by tenant and slot, independent of subsequent account or pair changes.
+		claimed, err := scope.Orders.ClaimScheduledRun(ctx, key, stamp, now)
+		if err != nil {
+			b.logDailyPositionClose("QuantGlass slot claim failed", "slot", stamp, "error", err)
+		}
+		if !claimed || err != nil {
+			continue
+		}
+		scoped := b.Handler.WithUserScope(scope)
+		runCtx, cancel := context.WithDeadline(ctx, slot.Add(2*time.Minute))
+		status, message := scoped.ExecuteQuantGlass(runCtx, settings, m.LiquidationDirection, slot)
+		cancel()
+		if err := scope.Orders.FinishScheduledRun(context.WithoutCancel(ctx), key, stamp, status, message, b.schedulerNow()); err != nil {
+			b.logDailyPositionClose("QuantGlass slot outcome could not be saved", "slot", stamp, "error", err)
+		}
+		b.logDailyPositionClose("QuantGlass slot processed", "slot", stamp, "symbol", settings.Symbol, "status", status, "result", message)
+	}
+}

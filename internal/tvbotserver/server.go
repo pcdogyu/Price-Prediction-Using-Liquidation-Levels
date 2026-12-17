@@ -2556,6 +2556,10 @@ func (s *Server) handleOrderRetry(w http.ResponseWriter, r *http.Request, path s
 		writeError(w, http.StatusNotFound, "not_found", "order record not found")
 		return
 	}
+	if source.MarketStrategy == quantGlassStrategy {
+		writeError(w, http.StatusConflict, "not_retriable", "QuantGlass uses the next fresh ten-minute slot")
+		return
+	}
 	if source.Status != storage.StatusFailed && source.Status != storage.StatusIgnored {
 		writeError(w, http.StatusConflict, "not_retriable", "only failed or ignored orders can be retried")
 		return

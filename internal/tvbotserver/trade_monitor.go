@@ -1270,6 +1270,10 @@ func (s *Server) maybeSubmitAutoReentry(ctx context.Context, cfg config.Config, 
 	if !ok {
 		return fmt.Errorf("source signal %s not found for auto reentry", lifecycle.SourceSignalID)
 	}
+	if rec.MarketStrategy == quantGlassStrategy {
+		_, err := s.Orders.UpdateTradeLifecycle(lifecycle.LifecycleID, storage.TradeLifecycleUpdate{Status: storage.TradeLifecycleBlocked, UpdatedAt: now})
+		return err
+	}
 	marketScopeProbe := trading.Signal{
 		TargetExchange: trading.ExchangeBinance,
 		TradeEnv:       orderRecordTradeEnv(rec),

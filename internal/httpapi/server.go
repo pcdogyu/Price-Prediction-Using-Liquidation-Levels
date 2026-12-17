@@ -36,20 +36,21 @@ var dashboardJS []byte
 const sessionCookie = "liquidation_session"
 
 type Server struct {
-	http      *http.Server
-	svc       *app.Service
-	cfg       config.Config
-	log       *slog.Logger
-	auth      *authn.Manager
-	logs      *observability.Store
-	cg        *coinglass.Capturer
-	cgCapture func(context.Context, string) (coinglass.Result, error)
-	tvbot     http.Handler
-	userStore adminUserStore
-	symbols   []string
-	symbolSet map[string]struct{}
-	menuMu    sync.RWMutex
-	menu      []adminMenuItem
+	http       *http.Server
+	svc        *app.Service
+	cfg        config.Config
+	log        *slog.Logger
+	auth       *authn.Manager
+	logs       *observability.Store
+	cg         *coinglass.Capturer
+	cgCapture  func(context.Context, string) (coinglass.Result, error)
+	quantGlass quantGlassRuntime
+	tvbot      http.Handler
+	userStore  adminUserStore
+	symbols    []string
+	symbolSet  map[string]struct{}
+	menuMu     sync.RWMutex
+	menu       []adminMenuItem
 
 	cgScheduleMu  sync.RWMutex
 	cgInterval    time.Duration
@@ -239,6 +240,10 @@ func (s *Server) systemPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ListenAndServe() error              { return s.http.ListenAndServe() }
 func (s *Server) Shutdown(ctx context.Context) error { return s.http.Shutdown(ctx) }
 func (s *Server) StartCoinGlassScheduler(ctx context.Context, interval time.Duration) {
+	if s.quantGlass != nil {
+		s.startQuantGlassSchedule(ctx, interval)
+		return
+	}
 	if interval <= 0 {
 		return
 	}

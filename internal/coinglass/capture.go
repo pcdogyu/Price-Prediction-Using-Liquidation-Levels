@@ -94,6 +94,22 @@ func (c *Capturer) Capture(ctx context.Context) (Result, error) {
 	return c.capture(ctx, "BTCUSDT", "ETHUSDT")
 }
 
+// FreshBinanceMaps exposes only maps returned by this capture. The dashboard
+// cache can still show a previous successful map when a symbol fails.
+func (r Result) FreshBinanceMaps() map[string]engine.MapResult {
+	maps := make(map[string]engine.MapResult)
+	for _, item := range r.Parsed {
+		if item.Scope != "binance" || r.CapturedAt.IsZero() || !item.CapturedAt.Equal(r.CapturedAt) {
+			continue
+		}
+		symbol := item.Symbol + "USDT"
+		if m, err := liquidationMapFromParsed(symbol, item, 0); err == nil && len(m.Bins) > 0 {
+			maps[symbol] = m
+		}
+	}
+	return maps
+}
+
 // CaptureSymbol refreshes one Binance perpetual pair on demand. Scheduled
 // captures keep the common BTC/ETH data warm, while arbitrary dashboard pairs
 // such as SOLUSDT are fetched only when a user opens them.

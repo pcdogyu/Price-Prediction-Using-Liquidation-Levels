@@ -7333,6 +7333,7 @@ const tvbotHTML = `<!doctype html>
 
     function positionStrategyText(row) {
       const marketStrategy = String(row && row.market_strategy || "").trim().toLowerCase();
+      if (marketStrategy === "quantglass") return "QuantGlass 策略";
       if (marketStrategy === "trend") return "趋势策略";
       if (marketStrategy === "scalp") return "震荡策略";
       if (marketStrategy === "transition") return "过渡策略";
@@ -7397,6 +7398,7 @@ const tvbotHTML = `<!doctype html>
 
     function orderHistoryStrategyText(order) {
       const marketStrategy = String(order && order.market_strategy || "").trim().toLowerCase();
+      if (marketStrategy === "quantglass") return "QuantGlass 策略";
       if (marketStrategy === "trend") return "趋势策略";
       if (marketStrategy === "scalp") return "震荡策略";
       if (marketStrategy === "transition") return "过渡策略";

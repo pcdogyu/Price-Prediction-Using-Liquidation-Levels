@@ -1017,12 +1017,57 @@
     loadOverview();
   }
 
+  function setupQuantGlassSettings() {
+    const symbol = $('alerts-quantglass-symbol');
+    const amount = $('alerts-quantglass-amount');
+    const open = $('alerts-quantglass-open');
+    const close = $('alerts-quantglass-close');
+    const button = $('alerts-quantglass-save');
+    const status = $('alerts-quantglass-status');
+    const inputs = [symbol, amount, open, close];
+    let loaded = false;
+    async function update(save) {
+      if (save && !amount.reportValidity()) return;
+      const request = save ? {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: symbol.value, notional_usd: amount.value === '' ? 0 : amount.valueAsNumber, open_enabled: open.checked, close_enabled: close.checked })
+      } : {};
+      button.disabled = true;
+      button.classList.add('is-saving');
+      button.setAttribute('aria-busy', 'true');
+      inputs.forEach(input => { input.disabled = true; });
+      status.textContent = save ? '正在保存…' : '正在读取…';
+      try {
+        const response = await fetch(base + 'api/v1/alerts/quantglass-settings', { ...request, cache: 'no-store', credentials: 'same-origin' });
+        const settings = await readJSON(response);
+        if (!response.ok) throw new Error(settings.detail || 'HTTP ' + response.status);
+        symbol.value = settings.symbol;
+        amount.value = settings.notional_usd;
+        open.checked = settings.open_enabled;
+        close.checked = settings.close_enabled;
+        loaded = true;
+        status.textContent = save ? '已保存，下一个周期生效' : (open.checked || close.checked ? '已启用' : '未启用');
+      } catch (err) {
+        status.textContent = (save ? '保存失败：' : '读取失败：') + err.message;
+      } finally {
+        button.disabled = false;
+        button.textContent = loaded ? '保存 QuantGlass' : '重试读取';
+        button.classList.remove('is-saving');
+        button.removeAttribute('aria-busy');
+        inputs.forEach(input => { input.disabled = !loaded; });
+      }
+    }
+    button.addEventListener('click', () => { void update(loaded); });
+    void update(false);
+  }
+
   if (page === 'alerts-strategy') {
     $('alerts-strategy-settings').addEventListener('submit', saveStrategySettings);
     ['alerts-threshold-btc', 'alerts-threshold-eth', 'alerts-threshold-other', 'alerts-window-minutes', 'alerts-vwap-range-hours', 'alerts-vwap-min-drawdown', 'alerts-vwap-donchian', 'alerts-value-area-start', 'alerts-value-area-end'].forEach(id => $(id).addEventListener('blur', () => { void saveStrategySettings(null, true); }));
     ['alerts-vwap-filter', 'alerts-donchian-filter', 'alerts-value-area-filter', 'alerts-block-open-0800-0900', 'alerts-block-open-1600-1700', 'alerts-block-open-2130-2230'].forEach(id => $(id).addEventListener('change', () => { void saveStrategySettings(null, true); }));
     $('alerts-signal-recalculate').addEventListener('click', recalculateSignals);
     $('alerts-order-signal-settings').addEventListener('submit', saveOrderSignalSettings);
+    setupQuantGlassSettings();
     ['alerts-order-alert-close', 'alerts-order-alert', 'alerts-order-aggressive-close', 'alerts-order-aggressive', 'alerts-order-steady-close', 'alerts-order-steady', 'alerts-order-value-area-close', 'alerts-order-value-area'].forEach(id => $(id).addEventListener('change', renderOrderSignalSummary));
     loadOverview();
   }

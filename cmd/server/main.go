@@ -161,6 +161,7 @@ func main() {
 		os.Exit(1)
 	}
 	srv.SetTVBot(bridge.Handler)
+	srv.SetQuantGlassRuntime(bridge)
 	srv.StartCoinGlassScheduler(ctx, cfg.CoinGlassCaptureInterval)
 	go func() {
 		log.Info("http server listening", "address", cfg.Address)

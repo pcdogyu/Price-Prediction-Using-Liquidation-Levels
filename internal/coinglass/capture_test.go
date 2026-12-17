@@ -192,6 +192,21 @@ func TestCaptureStoresMapResponses(t *testing.T) {
 	}
 }
 
+func TestFreshBinanceMapsNeverTradesTheRetainedSnapshot(t *testing.T) {
+	now := time.Now().UTC()
+	old := ParsedResponse{Symbol: "ETH", Scope: "binance", Code: "0", Success: true, CapturedAt: now.Add(-time.Hour),
+		Data: json.RawMessage(`{"lastPrice":100,"liqMapV2":{"90":[[0,4500,10]],"110":[[0,1500,10]]}}`)}
+	freshBTC := old
+	freshBTC.Symbol, freshBTC.CapturedAt = "BTC", now
+	rejectedETH := old
+	rejectedETH.Code, rejectedETH.Success, rejectedETH.CapturedAt = "40000", false, now
+	result := Result{CapturedAt: now, Parsed: mergeParsedResponses([]ParsedResponse{old}, []ParsedResponse{freshBTC, rejectedETH}, old.CapturedAt)}
+	maps := result.FreshBinanceMaps()
+	if len(maps) != 1 || maps["BTCUSDT"].LiquidationDirection != "up" {
+		t.Fatalf("fresh Binance maps = %+v", maps)
+	}
+}
+
 func TestLiquidationMapFallsBackToRecentSuccessfulCapture(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()

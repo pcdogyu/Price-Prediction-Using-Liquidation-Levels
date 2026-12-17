@@ -16,6 +16,31 @@ import (
 	tvbottrading "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbottrading"
 )
 
+func TestQuantGlassSettingsAreStoredByTenantAndDefaultOff(t *testing.T) {
+	root := t.TempDir()
+	credentials, err := newUserCredentialResolver(filepath.Join(root, "credentials"), "admin", "", "", "", tvbotokx.Credentials{}, tvbotbinance.Credentials{}, tvbotgate.Credentials{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newTenantManager(filepath.Join(root, "tenants"), "admin", nil, nil, credentials)
+	defer manager.Close()
+	bridge := &Bridge{Tenants: manager}
+	input := tvbotconfig.QuantGlassConfig{Symbol: "BTCUSDT", OpenEnabled: true, NotionalUSD: 12}
+	if _, err := bridge.QuantGlassSettings("alice", &input); err == nil {
+		t.Fatal("enabled without a selected Binance trading account")
+	}
+	input.OpenEnabled = false
+	if _, err := bridge.QuantGlassSettings("alice", &input); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bridge.QuantGlassSettings("alice", nil); err != nil || got != input {
+		t.Fatalf("persisted Alice settings = %+v, %v", got, err)
+	}
+	if got, err := bridge.QuantGlassSettings("bob", nil); err != nil || got.Symbol != "ETHUSDT" || got.OpenEnabled || got.CloseEnabled || got.NotionalUSD != 0 {
+		t.Fatalf("Bob defaults = %+v, %v", got, err)
+	}
+}
+
 func TestTenantManagerSeparatesConfigAndOrderData(t *testing.T) {
 	root := t.TempDir()
 	rootConfig := tvbotconfig.NewStore(root+"/root-config.json", tvbotconfig.Default())
