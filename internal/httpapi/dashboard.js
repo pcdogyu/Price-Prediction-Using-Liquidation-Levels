@@ -2524,10 +2524,6 @@ function installChartSizeControls() {
 function installChartInteractions() {
   const svg = $('market-chart');
   const wrap = svg.parentElement;
-  if (window.ResizeObserver) new ResizeObserver(() => {
-    const arrow = svg.querySelector('[data-centered-liquidation-arrow]');
-    if (arrow) positionCenteredLiquidationArrow(svg, arrow, dims);
-  }).observe(svg);
   svg.addEventListener('wheel', event => {
     event.preventDefault();
     const point = svgPoint(event);
@@ -2965,7 +2961,12 @@ events.addEventListener('liquidation', event => {
 });
 events.onerror = () => { streamNeedsCalibration = true; streamError = '连接中断，正在重试'; showFailures(lastFailures); };
 window.addEventListener('themechange', () => draw(cache.market, cache.map, cache.signal, cache.volume));
-window.addEventListener('resize', () => scheduleMarketBackfillResume(true));
+window.addEventListener('resize', () => {
+  const svg = $('market-chart');
+  const arrow = svg.querySelector('[data-centered-liquidation-arrow]');
+  if (arrow) positionCenteredLiquidationArrow(svg, arrow, dims);
+  scheduleMarketBackfillResume(true);
+});
 window.visualViewport?.addEventListener('resize', () => scheduleMarketBackfillResume(true));
 window.addEventListener('focus', () => scheduleMarketBackfillResume(true));
 window.addEventListener('pageshow', () => scheduleMarketBackfillResume(true));
