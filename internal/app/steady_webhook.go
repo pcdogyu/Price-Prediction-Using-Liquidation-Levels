@@ -32,6 +32,7 @@ type steadyWebhookPayload struct {
 	BoundaryPrice   float64  `json:"boundary_price,omitempty"`
 	VAL             float64  `json:"val,omitempty"`
 	VAH             float64  `json:"vah,omitempty"`
+	GammaSymbol     string   `json:"gamma_symbol,omitempty"`
 	GammaValue      *float64 `json:"gamma_value,omitempty"`
 	GammaState      string   `json:"gamma_state,omitempty"`
 	ValueAreaStart  *int     `json:"value_area_start_minute,omitempty"`
@@ -153,7 +154,7 @@ func buildPositionWebhookPayload(signal domain.TradeSignal, cfg config.Config, c
 		OrderIntent: intent, Source: source,
 		MinProfitSpread: signal.MinProfitSpread,
 		Boundary:        signal.Boundary, BoundaryPrice: signal.BoundaryPrice,
-		VAL: signal.VAL, VAH: signal.VAH, GammaValue: signal.GammaValue, GammaState: signal.GammaState,
+		VAL: signal.VAL, VAH: signal.VAH, GammaSymbol: signal.GammaSymbol, GammaValue: signal.GammaValue, GammaState: signal.GammaState,
 		ValueAreaStart: signal.WebhookValueAreaStartMinute, ValueAreaEnd: signal.WebhookValueAreaEndMinute,
 		TokenNonce: cfg.SteadyWebhookTokenNonce, Token: cfg.SteadyWebhookToken,
 	}

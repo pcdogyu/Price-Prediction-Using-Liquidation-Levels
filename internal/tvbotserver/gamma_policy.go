@@ -7,22 +7,46 @@ import (
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
+	tvbotbinance "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotbinance"
 	tvbotconfig "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
+	tvbotgate "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotgate"
 	tvbottrading "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbottrading"
 )
 
-// GammaSnapshot is the shared ETHUSDT Deribit Gamma value used by every
-// /tvorder entry point. A nil value or a non-healthy state is fail-open.
+const gammaNegativeCode = "gamma_negative"
+
+// GammaSnapshot is the Deribit value for the traded pair.
 type GammaSnapshot struct {
 	State string
 	Value *float64
 }
 
-type GammaProvider func(context.Context) GammaSnapshot
+type GammaProvider func(context.Context, string) GammaSnapshot
 
 type GammaFlipSnapshotProvider func(context.Context, string) domain.GammaFlipSnapshot
 
 type GammaFlipHistoryProvider func(context.Context, string, time.Time, time.Time) ([]domain.GammaFlipSnapshot, error)
+
+func gammaOrderSymbol(signal tvbottrading.Signal, cfg tvbotconfig.Config) string {
+	switch signal.TargetExchange {
+	case tvbottrading.ExchangeBinance:
+		symbol, _ := tvbotbinance.DeriveUSDMSymbol(signal.Coinpair, signal.Ticker)
+		return symbol
+	case tvbottrading.ExchangeOKX:
+		instID, err := okxPositionCloseInstrumentID(cfg, signal)
+		if err == nil {
+			return admissionSymbolKey(signal.TargetExchange, instID, "")
+		}
+	case tvbottrading.ExchangeGate:
+		contract, err := tvbotgate.DeriveContract(signal)
+		if err == nil {
+			return admissionSymbolKey(signal.TargetExchange, contract, "")
+		}
+	default:
+		return admissionSignalSymbol(signal)
+	}
+	return ""
+}
 
 func (s *Server) applyTVOrderGammaFlipGuard(ctx context.Context, signal *tvbottrading.Signal, cfg tvbotconfig.Config, at time.Time) string {
 	if signal == nil || signal.PositionEffect != tvbottrading.PositionEffectOpen ||
@@ -30,14 +54,15 @@ func (s *Server) applyTVOrderGammaFlipGuard(ctx context.Context, signal *tvbottr
 		manualAlertOrderBypassesGamma(*signal) {
 		return ""
 	}
+	symbol := gammaOrderSymbol(*signal, cfg)
 	if signal.GammaFlipSnapshot == nil && s.GammaFlipProvider != nil {
-		snapshot := s.GammaFlipProvider(ctx, firstNonEmptyString(signal.Ticker, signal.Coinpair))
+		snapshot := s.GammaFlipProvider(ctx, symbol)
 		signal.GammaFlipSnapshot = &snapshot
 	}
 	from := at.Add(-2 * time.Hour)
 	history := []domain.GammaFlipSnapshot{}
 	if s.GammaFlipHistoryProvider != nil {
-		if rows, err := s.GammaFlipHistoryProvider(ctx, firstNonEmptyString(signal.Ticker, signal.Coinpair), from, at.Add(time.Millisecond)); err == nil {
+		if rows, err := s.GammaFlipHistoryProvider(ctx, symbol, from, at.Add(time.Millisecond)); err == nil {
 			history = rows
 		}
 	}
@@ -85,42 +110,31 @@ func (s *Server) SetGammaFlipProviders(snapshot GammaFlipSnapshotProvider, histo
 }
 
 func (s *Server) applyTVOrderGammaPolicy(ctx context.Context, signal *tvbottrading.Signal, cfg tvbotconfig.Config) bool {
-	if signal == nil || signal.PositionEffect != tvbottrading.PositionEffectOpen || s == nil || (signal.GammaValue == nil && s.GammaProvider == nil) {
+	if signal == nil || signal.PositionEffect != tvbottrading.PositionEffectOpen || s == nil ||
+		cfg.Trading.GammaNegativePolicy != tvbotconfig.GammaNegativePolicyIgnore {
 		return false
 	}
-	snapshot := GammaSnapshot{}
-	// Prefer the immutable Gamma decision carried by the alert. A webhook can
-	// be queued for several seconds; consulting only the latest snapshot here
-	// could turn a negative-Gamma opening into an allowed opening after Gamma
-	// briefly recovers. Older/manual payloads without these fields retain the
-	// live-provider fallback below.
-	if signal.GammaValue != nil {
-		snapshot.State = signal.GammaState
-		snapshot.Value = signal.GammaValue
-	} else {
-		snapshot = s.GammaProvider(ctx)
-	}
-	state := strings.ToLower(strings.TrimSpace(snapshot.State))
-	if state != "ok" && state != "partial" || snapshot.Value == nil || math.IsNaN(*snapshot.Value) || math.IsInf(*snapshot.Value, 0) || *snapshot.Value >= 0 {
+	symbol := gammaOrderSymbol(*signal, cfg)
+	if symbol == "" {
 		return false
 	}
-
-	switch cfg.Trading.GammaNegativePolicy {
-	case tvbotconfig.GammaNegativePolicyIgnore:
-		return true
+	// Preserve the signal-time decision when the snapshot identifies the
+	// traded pair. Legacy queued payloads could carry another pair's Gamma.
+	if strings.EqualFold(strings.TrimSpace(signal.GammaSymbol), symbol) && strings.TrimSpace(signal.GammaState) != "" {
+		return (GammaSnapshot{State: signal.GammaState, Value: signal.GammaValue}).negative()
 	}
-	return false
+	return s.GammaProvider != nil && s.GammaProvider(ctx, symbol).negative()
 }
 
-// negativeGammaCloseActive makes the configured "ignore" policy a hard-flat
-// mode for existing positions as well as a gate for new openings. It is
-// deliberately fail-closed for the trigger: an unavailable or stale Gamma
-// snapshot must never create an automatic close storm.
-func (s *Server) negativeGammaCloseActive(ctx context.Context, cfg tvbotconfig.Config) bool {
-	if s == nil || s.GammaProvider == nil || cfg.Trading.GammaNegativePolicy != tvbotconfig.GammaNegativePolicyIgnore {
-		return false
-	}
-	snapshot := s.GammaProvider(ctx)
+func (s *Server) gammaPositionCloseEnabled(cfg tvbotconfig.Config) bool {
+	return s != nil && s.GammaProvider != nil && cfg.Trading.GammaNegativePolicy == tvbotconfig.GammaNegativePolicyIgnore
+}
+
+func (s *Server) negativeGammaCloseActive(ctx context.Context, cfg tvbotconfig.Config, symbol string) bool {
+	return symbol != "" && s.gammaPositionCloseEnabled(cfg) && s.GammaProvider(ctx, symbol).negative()
+}
+
+func (snapshot GammaSnapshot) negative() bool {
 	state := strings.ToLower(strings.TrimSpace(snapshot.State))
 	return (state == "ok" || state == "partial") && snapshot.Value != nil && !math.IsNaN(*snapshot.Value) && !math.IsInf(*snapshot.Value, 0) && *snapshot.Value < 0
 }

@@ -143,8 +143,8 @@ func main() {
 	svc.SetBackgroundCandidateProvider(bridge)
 	bridge.Handler.SetMarketTurnoverScopeChangedHandler(svc.RequestBackgroundCandidateRefresh)
 	bridge.Handler.SetAlertWatchPolicyChangedHandler(svc.RefreshTenantAlertWatches)
-	bridge.Handler.SetGammaProvider(func(ctx context.Context) tvbotserver.GammaSnapshot {
-		gamma := svc.CurrentETHGamma(ctx)
+	bridge.Handler.SetGammaProvider(func(ctx context.Context, symbol string) tvbotserver.GammaSnapshot {
+		gamma := svc.CurrentGamma(ctx, symbol)
 		return tvbotserver.GammaSnapshot{State: gamma.State, Value: gamma.Gamma}
 	})
 	bridge.Handler.SetGammaFlipProviders(

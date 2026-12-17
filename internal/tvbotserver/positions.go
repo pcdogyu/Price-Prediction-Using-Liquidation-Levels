@@ -1144,18 +1144,16 @@ func positionMonitorInterval(cfg config.Config) time.Duration {
 func (s *Server) scanPositionMonitor(ctx context.Context) {
 	cfg := s.ConfigStore.Get()
 	monitor := cfg.Trading.PositionMonitor
-	negativeGammaClose := s.negativeGammaCloseActive(ctx, cfg)
-	if !monitor.Enabled || !positionMonitorHasRule(monitor) {
-		if negativeGammaClose && s.primaryExchangeForConfig(cfg) == trading.ExchangeBinance {
-			s.scanBinancePositionMonitor(ctx, cfg, monitor, true)
-		}
+	exchange := s.primaryExchangeForConfig(cfg)
+	monitorRules := monitor.Enabled && positionMonitorHasRule(monitor)
+	if !monitorRules && (exchange != trading.ExchangeBinance || !s.gammaPositionCloseEnabled(cfg)) {
 		return
 	}
-	switch s.primaryExchangeForConfig(cfg) {
+	switch exchange {
 	case trading.ExchangeOKX:
 		s.scanOKXPositionMonitor(ctx, cfg, monitor)
 	case trading.ExchangeBinance:
-		s.scanBinancePositionMonitor(ctx, cfg, monitor, negativeGammaClose)
+		s.scanBinancePositionMonitor(ctx, cfg, monitor)
 	case trading.ExchangeGate:
 		s.scanGatePositionMonitor(ctx, cfg, monitor)
 	}
@@ -1322,7 +1320,7 @@ func (s *Server) scanOKXPositionMonitorForAPI(ctx context.Context, cfg config.Co
 	return nil
 }
 
-func (s *Server) scanBinancePositionMonitor(ctx context.Context, cfg config.Config, monitor config.PositionMonitorConfig, negativeGammaClose bool) {
+func (s *Server) scanBinancePositionMonitor(ctx context.Context, cfg config.Config, monitor config.PositionMonitorConfig) {
 	if s.binanceCredentialStore(cfg.Trading.Env) == nil {
 		if s.Logger != nil {
 			s.Logger.Warn("Binance position monitor skipped: credential store is not configured")
@@ -1339,7 +1337,7 @@ func (s *Server) scanBinancePositionMonitor(ctx context.Context, cfg config.Conf
 	status := store.Status()
 	for _, requestedAPIID := range activeAPIIDs(status.Configured, status.ActiveID) {
 		scanCtx, cancel := context.WithTimeout(ctx, positionMonitorScanTimeout)
-		err := s.scanBinancePositionMonitorForAPI(scanCtx, cfg, monitor, requestedAPIID, negativeGammaClose)
+		err := s.scanBinancePositionMonitorForAPI(scanCtx, cfg, monitor, requestedAPIID)
 		cancel()
 		if err != nil && s.Logger != nil {
 			s.Logger.Warn("failed to scan Binance positions for auto close", "api_id", requestedAPIID, "error", err)
@@ -1347,7 +1345,7 @@ func (s *Server) scanBinancePositionMonitor(ctx context.Context, cfg config.Conf
 	}
 }
 
-func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg config.Config, monitor config.PositionMonitorConfig, requestedAPIID string, negativeGammaClose bool) error {
+func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg config.Config, monitor config.PositionMonitorConfig, requestedAPIID string) error {
 	client, apiID, err := s.binanceClientForCredentials(cfg, requestedAPIID)
 	if err != nil {
 		return err
@@ -1368,6 +1366,16 @@ func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg confi
 			openSymbols[symbol] = struct{}{}
 		}
 	}
+	gammaCloses := make(map[string]bool)
+	for symbol := range openSymbols {
+		if s.negativeGammaCloseActive(ctx, cfg, symbol) {
+			gammaCloses[symbol] = true
+		}
+	}
+	monitorRules := monitor.Enabled && positionMonitorHasRule(monitor)
+	if !monitorRules && len(gammaCloses) == 0 {
+		return nil
+	}
 	openOrders, openAlgoOrders, snapshotReady, sweepErr := cancelOrphanBinanceOrders(ctx, client, openSymbols)
 	if sweepErr != nil && s.Logger != nil {
 		s.Logger.Warn("failed to cancel Binance orders for closed positions", "api_id", apiID, "error", sweepErr)
@@ -1379,7 +1387,7 @@ func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg confi
 	for symbol, symbolPositions := range positionsBySymbol {
 		filtered := symbolPositions[:0]
 		for _, position := range symbolPositions {
-			if negativeGammaClose || positionMonitorNeedsEntryTimeForPosition(position, monitor) {
+			if gammaCloses[symbol] || (monitorRules && positionMonitorNeedsEntryTimeForPosition(position, monitor)) {
 				filtered = append(filtered, position)
 			}
 		}
@@ -1411,6 +1419,9 @@ func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg confi
 	lockedSymbols := make(map[string]struct{})
 	for _, position := range open {
 		symbol := strings.ToUpper(strings.TrimSpace(position.InstID))
+		if !monitorRules && !gammaCloses[symbol] {
+			continue
+		}
 		if locked, lockReason := positionMonitorHoldingLocked(position, monitor, fillsBySymbol[symbol], errorsBySymbol[symbol], false, now); locked {
 			lockedSymbols[symbol] = struct{}{}
 			if s.Logger != nil {
@@ -1430,13 +1441,15 @@ func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg confi
 	for _, position := range open {
 		symbol := strings.ToUpper(strings.TrimSpace(position.InstID))
 		trigger, hit, entryAt, heldFor, entryErr := "", false, time.Time{}, time.Duration(0), ""
-		if negativeGammaClose {
-			trigger, hit, entryAt, heldFor, entryErr = automaticPositionMonitorTrigger(position, monitor, "gamma_negative", now, fillsBySymbol[symbol], errorsBySymbol[symbol], true)
-		} else {
+		if gammaCloses[symbol] {
+			trigger, hit, entryAt, heldFor, entryErr = automaticPositionMonitorTrigger(position, monitor, gammaNegativeCode, now, fillsBySymbol[symbol], errorsBySymbol[symbol], true)
+		} else if monitorRules {
 			trigger, hit, entryAt, heldFor, entryErr = positionMonitorTriggerForPosition(position, monitor, true, now, fillsBySymbol[symbol], errorsBySymbol[symbol], true)
+		} else {
+			continue
 		}
 		if !hit {
-			if (negativeGammaClose || positionMonitorNeedsEntryTimeForPosition(position, monitor)) && entryErr != "" && s.Logger != nil {
+			if (gammaCloses[symbol] || positionMonitorNeedsEntryTimeForPosition(position, monitor)) && entryErr != "" && s.Logger != nil {
 				s.Logger.Warn("Binance position auto close skipped: entry time unavailable", "api_id", apiID, "inst_id", position.InstID, "pos_side", position.PosSide, "reason", entryErr)
 			}
 			continue

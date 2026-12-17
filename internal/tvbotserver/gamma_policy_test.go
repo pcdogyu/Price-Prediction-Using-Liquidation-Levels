@@ -99,7 +99,7 @@ func TestTVOrderGammaFlipStatesKeepNegativeGammaPolicyIndependent(t *testing.T) 
 			signal := tvbottrading.Signal{
 				Action: tvbottrading.ActionLong, PositionEffect: tvbottrading.PositionEffectOpen,
 				PositionSide: tvbottrading.PositionSideLong, Ticker: "BTCUSDT",
-				GammaValue: &negative, GammaState: "ok",
+				GammaSymbol: "BTCUSDT", GammaValue: &negative, GammaState: "ok",
 			}
 			cfg := tvbotconfig.Default()
 			cfg.Trading.GammaNegativePolicy = tvbotconfig.GammaNegativePolicyPassthrough
@@ -132,8 +132,8 @@ func TestTVOrderGammaPolicyFailsOpenForPositiveUnavailableAndStaleGamma(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tvbotconfig.Default()
 			cfg.Trading.GammaNegativePolicy = tvbotconfig.GammaNegativePolicyIgnore
-			signal := tvbottrading.Signal{Action: tvbottrading.ActionLong, PositionEffect: tvbottrading.PositionEffectOpen, PositionSide: tvbottrading.PositionSideLong}
-			srv := &Server{GammaProvider: func(context.Context) GammaSnapshot { return tc.snapshot }}
+			signal := tvbottrading.Signal{Coinpair: "BTCUSDT", Action: tvbottrading.ActionLong, PositionEffect: tvbottrading.PositionEffectOpen, PositionSide: tvbottrading.PositionSideLong}
+			srv := &Server{GammaProvider: func(context.Context, string) GammaSnapshot { return tc.snapshot }}
 			if srv.applyTVOrderGammaPolicy(context.Background(), &signal, cfg) {
 				t.Fatalf("%s Gamma should pass through", tc.name)
 			}
@@ -153,7 +153,7 @@ func TestTVOrderGammaPolicyAdaptivePassesThroughOrdinaryNegativeGamma(t *testing
 		OrderIntent:    "entry_long|script=4.1.1|adx=31",
 		Intent:         "entry_long",
 	}
-	srv := &Server{GammaProvider: func(context.Context) GammaSnapshot { return GammaSnapshot{State: "ok", Value: &negative} }}
+	srv := &Server{GammaProvider: func(context.Context, string) GammaSnapshot { return GammaSnapshot{State: "ok", Value: &negative} }}
 	if srv.applyTVOrderGammaPolicy(context.Background(), &signal, cfg) {
 		t.Fatal("adaptive policy should not ignore the signal")
 	}
@@ -171,17 +171,65 @@ func TestTVOrderGammaPolicyUsesSignalTimeGammaBeforeLiveSnapshot(t *testing.T) {
 	cfg := tvbotconfig.Default()
 	cfg.Trading.GammaNegativePolicy = tvbotconfig.GammaNegativePolicyIgnore
 	signal := tvbottrading.Signal{
+		Coinpair:       "BTCUSDT",
 		Action:         tvbottrading.ActionLong,
 		PositionEffect: tvbottrading.PositionEffectOpen,
 		PositionSide:   tvbottrading.PositionSideLong,
+		GammaSymbol:    "BTCUSDT",
 		GammaValue:     &negative,
 		GammaState:     "ok",
 	}
-	srv := &Server{GammaProvider: func(context.Context) GammaSnapshot {
+	srv := &Server{GammaProvider: func(context.Context, string) GammaSnapshot {
 		return GammaSnapshot{State: "ok", Value: &positive}
 	}}
 	if !srv.applyTVOrderGammaPolicy(context.Background(), &signal, cfg) {
 		t.Fatal("negative Gamma at signal time must still block an opening after live Gamma recovers")
+	}
+}
+
+func TestOrderAndPositionGammaUseTheirOwnPairs(t *testing.T) {
+	cfg := tvbotconfig.Default()
+	cfg.Trading.GammaNegativePolicy = tvbotconfig.GammaNegativePolicyIgnore
+	negative, positive := -0.25, 0.25
+	gamma := map[string]GammaSnapshot{
+		"ETHUSDT": {State: "ok", Value: &negative},
+		"BTCUSDT": {State: "ok", Value: &positive},
+	}
+	var flipPair, historyPair string
+	srv := &Server{
+		GammaProvider: func(_ context.Context, symbol string) GammaSnapshot { return gamma[symbol] },
+		GammaFlipProvider: func(_ context.Context, symbol string) domain.GammaFlipSnapshot {
+			flipPair = symbol
+			return domain.GammaFlipSnapshot{Symbol: symbol, State: "unavailable"}
+		},
+		GammaFlipHistoryProvider: func(_ context.Context, symbol string, _, _ time.Time) ([]domain.GammaFlipSnapshot, error) {
+			historyPair = symbol
+			return nil, nil
+		},
+	}
+	for _, tc := range []struct {
+		pair, snapshotPair string
+		want               bool
+	}{
+		{pair: "BTCUSDT", snapshotPair: "ETHUSDT"},
+		{pair: "ETHUSDT", want: true},
+		{pair: "SOLUSDT", snapshotPair: "ETHUSDT"},
+		{pair: "SOLUSDT"},
+	} {
+		signal := tvbottrading.Signal{
+			Coinpair: "BINANCE:" + tc.pair + ".P", Ticker: "ETHUSDT",
+			TargetExchange: tvbottrading.ExchangeBinance, PositionEffect: tvbottrading.PositionEffectOpen,
+			GammaSymbol: tc.snapshotPair, GammaValue: &negative, GammaState: "ok",
+		}
+		if got := srv.applyTVOrderGammaPolicy(t.Context(), &signal, cfg); got != tc.want {
+			t.Errorf("%s entry suppressed = %v, want %v", tc.pair, got, tc.want)
+		}
+		if got := srv.negativeGammaCloseActive(t.Context(), cfg, tc.pair); got != tc.want {
+			t.Errorf("%s position close active = %v, want %v", tc.pair, got, tc.want)
+		}
+		if reason := srv.applyTVOrderGammaFlipGuard(t.Context(), &signal, cfg, time.Now()); reason != "" || flipPair != tc.pair || historyPair != tc.pair {
+			t.Errorf("%s Flip guard reason=%q, snapshot pair=%q, history pair=%q", tc.pair, reason, flipPair, historyPair)
+		}
 	}
 }
 
@@ -202,8 +250,8 @@ func TestNegativeGammaCloseActiveRequiresHealthyNegativeGammaAndIgnorePolicy(t *
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tvbotconfig.Default()
 			cfg.Trading.GammaNegativePolicy = tc.policy
-			srv := &Server{GammaProvider: func(context.Context) GammaSnapshot { return tc.snapshot }}
-			if got := srv.negativeGammaCloseActive(context.Background(), cfg); got != tc.want {
+			srv := &Server{GammaProvider: func(context.Context, string) GammaSnapshot { return tc.snapshot }}
+			if got := srv.negativeGammaCloseActive(context.Background(), cfg, "BTCUSDT"); got != tc.want {
 				t.Fatalf("negative Gamma close active=%v want %v", got, tc.want)
 			}
 		})
@@ -221,7 +269,7 @@ func TestTVOrderGammaPolicyNeverChangesCloseSignals(t *testing.T) {
 		PositionSide:   tvbottrading.PositionSideLong,
 		OrderIntent:    "close_long",
 	}
-	srv := &Server{GammaProvider: func(context.Context) GammaSnapshot { return GammaSnapshot{State: "ok", Value: &negative} }}
+	srv := &Server{GammaProvider: func(context.Context, string) GammaSnapshot { return GammaSnapshot{State: "ok", Value: &negative} }}
 	if srv.applyTVOrderGammaPolicy(context.Background(), &signal, cfg) {
 		t.Fatal("close signal should never be ignored")
 	}

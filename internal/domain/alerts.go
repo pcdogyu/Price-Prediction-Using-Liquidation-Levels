@@ -206,6 +206,7 @@ type TradeSignal struct {
 	BoundaryPrice                float64   `json:"boundary_price,omitempty"`
 	VAL                          float64   `json:"val,omitempty"`
 	VAH                          float64   `json:"vah,omitempty"`
+	GammaSymbol                  string    `json:"gamma_symbol,omitempty"`
 	GammaValue                   *float64  `json:"gamma_value,omitempty"`
 	GammaState                   string    `json:"gamma_state,omitempty"`
 	// ValueAreaObservationID links a negative Gamma decision to its crossing.
@@ -346,11 +347,8 @@ type AlertTimelinePage struct {
 	Gamma           AlertGamma          `json:"gamma"`
 }
 
-// AlertGamma is the current option-regime snapshot used by every liquidation
-// pair. It is a live gate status, not a historical decision for stored rows.
-// The value comes from the BTCUSDT or ETHUSDT Deribit normalized Gamma cache; a
-// missing or stale snapshot is never treated as zero and therefore never
-// suppresses an entry.
+// AlertGamma is the current normalized Deribit Gamma for one pair. Missing
+// and stale snapshots leave the entry decision to the signal's other rules.
 type AlertGamma struct {
 	AnchorSymbol string     `json:"anchor_symbol"`
 	State        string     `json:"state"`

@@ -229,7 +229,7 @@ func TestRecordLiquidationDrivesAlertAndSignals(t *testing.T) {
 	}
 }
 
-func TestAlertPagesExposeFreshETHGammaAsCommonGate(t *testing.T) {
+func TestUnfilteredAlertPagesHaveNoSharedGamma(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := alertTestService(t, "alert-gamma-view.db")
 	now := time.Now().UTC()
@@ -242,19 +242,19 @@ func TestAlertPagesExposeFreshETHGammaAsCommonGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !view.Gamma.Ignored || view.Gamma.Gamma == nil || *view.Gamma.Gamma != value {
+	if view.Gamma.Ignored || view.Gamma.Gamma != nil || view.Gamma.State != "per_symbol" {
 		t.Fatalf("alert overview gamma = %+v", view.Gamma)
 	}
 	page, err := svc.AlertTimeline(ctx, "", "", 20, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !page.Gamma.Ignored || page.Gamma.AnchorSymbol != "ETHUSDT" {
+	if page.Gamma.Ignored || page.Gamma.AnchorSymbol != "" || page.Gamma.State != "per_symbol" {
 		t.Fatalf("timeline gamma = %+v", page.Gamma)
 	}
 }
 
-func TestAlertPagesUseBTCGammaOnlyForBTC(t *testing.T) {
+func TestAlertPagesUseOnlySelectedPairGamma(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := alertTestService(t, "alert-gamma-anchors.db")
 	now := time.Now().UTC()
@@ -271,12 +271,61 @@ func TestAlertPagesUseBTCGammaOnlyForBTC(t *testing.T) {
 	if btc.Gamma.AnchorSymbol != "BTCUSDT" || !btc.Gamma.Ignored {
 		t.Fatalf("BTC timeline must use BTC Gamma: %+v", btc.Gamma)
 	}
-	other, err := svc.AlertTimeline(ctx, "SOLUSDT", "", 20, "")
-	if err != nil {
-		t.Fatal(err)
+	for _, symbol := range []string{"ETHUSDT", "SOLUSDT"} {
+		page, err := svc.AlertTimelineStoredForContext(ctx, symbol, "", "", 20, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Gamma.AnchorSymbol != symbol || page.Gamma.Ignored {
+			t.Fatalf("%s timeline has wrong Gamma: %+v", symbol, page.Gamma)
+		}
+		if symbol == "ETHUSDT" && (page.Gamma.Gamma == nil || *page.Gamma.Gamma != ethValue) {
+			t.Fatalf("ETH timeline must use ETH Gamma: %+v", page.Gamma)
+		}
+		if symbol == "SOLUSDT" && (page.Gamma.Gamma != nil || page.Gamma.State != "unavailable") {
+			t.Fatalf("SOL timeline should report missing data: %+v", page.Gamma)
+		}
 	}
-	if other.Gamma.AnchorSymbol != "ETHUSDT" || other.Gamma.Ignored {
-		t.Fatalf("non-BTC timeline must use ETH Gamma: %+v", other.Gamma)
+}
+
+func TestGammaFlipSnapshotsAndBacktestUseOwnPair(t *testing.T) {
+	ctx := t.Context()
+	svc, _, st := alertTestService(t, "gamma-flip-pairs.db")
+	at := time.Now().UTC().Truncate(time.Second)
+	flip := 110.0
+	wantGamma := map[string]float64{"BTCUSDT": 2, "ETHUSDT": -3, "SOLUSDT": 4}
+	for symbol, gamma := range wantGamma {
+		err := st.SaveGamma(ctx, domain.GammaView{
+			Symbol: symbol, State: "ok", FlipState: "ok", Time: at, SpotPrice: 100, NetGEXUSD: gamma, GammaFlip: &flip,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	history := make(map[string][]domain.GammaFlipSnapshot)
+	for _, symbol := range []string{"BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT"} {
+		snapshot := svc.CurrentGammaFlipSnapshot(ctx, symbol)
+		points, err := svc.GammaFlipHistory(ctx, symbol, at.Add(-time.Minute), at.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		history[symbol] = points
+		if value, ok := wantGamma[symbol]; ok {
+			if snapshot.Symbol != symbol || snapshot.GammaValue != value || len(points) != 1 || points[0].Symbol != symbol {
+				t.Fatalf("%s Gamma Flip snapshot=%+v history=%+v", symbol, snapshot, points)
+			}
+		} else if snapshot.Symbol != symbol || snapshot.State != "unavailable" || len(points) != 0 {
+			t.Fatalf("%s Gamma Flip must report missing data: snapshot=%+v history=%+v", symbol, snapshot, points)
+		}
+	}
+	for symbol, wantRegime := range map[string]string{
+		"BTCUSDT": "positive", "ETHUSDT": "negative", "SOLUSDT": "positive", "DOGEUSDT": "unknown",
+	} {
+		entry := alertBacktestEntry{at: at}
+		enrichAlertBacktestEntryGamma(&entry, symbol, history, DefaultAlertBacktestParameters())
+		if entry.gammaRegime != wantRegime {
+			t.Errorf("%s backtest regime=%q, want %q", symbol, entry.gammaRegime, wantRegime)
+		}
 	}
 }
 
@@ -319,21 +368,20 @@ func TestAlertHistoryKeepsGammaDecisionFromSignalTime(t *testing.T) {
 		[]domain.WatchSymbol{{Symbol: "BTCUSDT", Rank: 1, QuoteVolumeUSD: 1e9, UpdatedAt: base}},
 		base, "")
 
-	// The alert and aggressive signal are created while shared ETH Gamma is positive.
+	// The alert and aggressive signal are created while BTC Gamma is positive.
 	svc.dashboard.Lock()
 	positive := 0.245033
-	svc.dashboard.deribit["ETHUSDT"] = domain.OptionGammaPoint{Symbol: "ETHUSDT", Underlying: "ETH", Source: "deribit", State: "ok", Time: time.Now().UTC(), Gamma: &positive, Contracts: 80}
+	svc.dashboard.deribit["BTCUSDT"] = domain.OptionGammaPoint{Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", State: "ok", Time: time.Now().UTC(), Gamma: &positive, Contracts: 80}
 	svc.dashboard.Unlock()
 	if err := svc.RecordLiquidation(ctx, alertTestEvent("gamma-long", "BTCUSDT", "long", base, 120000)); err != nil {
 		t.Fatal(err)
 	}
 	svc.alerts.persist(ctx, svc.alerts.engine.Tick(base.Add(2*time.Minute)), true)
 
-	// A later negative shared ETH Gamma marks only the newly created steady signal.
+	// A later negative BTC Gamma marks only the newly created steady signal.
 	later := base.Add(3 * time.Minute)
 	svc.dashboard.Lock()
 	negative := -0.245033
-	svc.dashboard.deribit["ETHUSDT"] = domain.OptionGammaPoint{Symbol: "ETHUSDT", Underlying: "ETH", Source: "deribit", State: "ok", Time: time.Now().UTC(), Gamma: &negative, Contracts: 80}
 	svc.dashboard.deribit["BTCUSDT"] = domain.OptionGammaPoint{Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", State: "ok", Time: time.Now().UTC(), Gamma: &negative, Contracts: 80}
 	svc.dashboard.Unlock()
 	if err := svc.RecordLiquidation(ctx, alertTestEvent("gamma-short", "BTCUSDT", "short", later, 5000)); err != nil {

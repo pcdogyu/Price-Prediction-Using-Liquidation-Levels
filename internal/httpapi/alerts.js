@@ -30,10 +30,8 @@
   const monitorStates = { idle: '监控中', watching: '预警观察中', aggressive: '激进 · 等待确认' };
   const notifyLabels = { queued: '已入队', sent: '已发送', suppressed: '已抑制', muted: '类别关闭', filtered: 'VAL/VAH过滤', restored: '重启回放', disabled: '通知关闭' };
   const stateClass = state => state === 'watching' ? 'warning' : state === 'aggressive' || state === 'steady' ? 'buy' : 'muted';
-  let alertGamma = { anchor_symbol: 'ETHUSDT', state: 'unavailable', ignored: false };
   let alertWatchScopeLabel = '';
-  const gammaValue = gamma => gamma && Number.isFinite(Number(gamma.gamma)) ? Number(gamma.gamma) : null;
-  const gammaIgnored = gamma => !!(gamma && gamma.ignored);
+  const gammaValue = gamma => gamma && typeof gamma.gamma === 'number' && Number.isFinite(gamma.gamma) ? gamma.gamma : null;
   const historicalGammaIgnored = row => !!(row && row.gamma_ignored);
   const directionLabel = (side, ignored) => {
     if (ignored) return side === 'long' ? '做多 gamma忽略' : side === 'short' ? '做空 gamma 忽略' : '—';
@@ -514,17 +512,19 @@
   }
 
   function renderGammaStatus(gamma) {
-    alertGamma = gamma || { anchor_symbol: 'ETHUSDT', state: 'unavailable', ignored: false };
-    const value = gammaValue(alertGamma);
-    const valueText = value === null ? '值不可用' : value.toFixed(6);
-    const anchor = alertGamma.anchor_symbol || 'ETHUSDT';
-    let text = anchor + ' Gamma：' + valueText;
-    if (alertGamma.state === 'stale') text += ' · 数据已过期，暂不抑制开仓';
-    else if (gammaIgnored(alertGamma)) text += ' · < 0，预警 / 激进 / 稳健只发送平仓，方向显示 gamma 忽略';
-    else if (alertGamma.state === 'ok' || alertGamma.state === 'partial') text += ' · 正常，沿用下单类别开关';
-    else text += ' · 暂无可用检测，沿用下单类别开关';
     const target = $('alerts-gamma-status');
-    if (target) target.textContent = text;
+    if (!target) return;
+    if (!gamma || !gamma.anchor_symbol) {
+      target.textContent = '各币对使用自身 Gamma · 筛选币对可查看数据状态';
+      return;
+    }
+    const value = gammaValue(gamma);
+    const valueText = value === null ? '值不可用' : value.toFixed(6);
+    let text = gamma.anchor_symbol + ' Gamma：' + valueText;
+    if (gamma.state === 'stale') text += ' · 数据已过期，按无 Gamma 数据处理';
+    else if (gamma.ignored) text += ' · 负 Gamma，按下单设置处理';
+    else if (value === null || (gamma.state !== 'ok' && gamma.state !== 'partial')) text += ' · 按无 Gamma 数据处理';
+    target.textContent = text;
   }
 
   function renderSettings(settings) {
@@ -663,7 +663,7 @@
       metrics(data);
       monitorRows(data.monitor);
       renderStrategySettings(data.thresholds);
-      renderGammaStatus(data.gamma);
+      if (!$('alerts-symbol')?.value.trim()) renderGammaStatus(data.gamma);
       const method = $('alerts-method');
       if (method) method.textContent = data.method;
       const states = data.monitor.filter(row => row.state !== 'idle').length;

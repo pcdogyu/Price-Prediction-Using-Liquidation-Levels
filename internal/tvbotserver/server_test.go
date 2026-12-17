@@ -1746,27 +1746,36 @@ func TestTVOrderAcceptsAndDeduplicates(t *testing.T) {
 	}
 }
 
-func TestTVOrderAppliesNegativeETHGammaPoliciesToOpeningSignals(t *testing.T) {
+func TestTVOrderAppliesPairGammaPoliciesToOpeningSignals(t *testing.T) {
 	negative := -0.25
 	for _, tc := range []struct {
 		name       string
+		symbol     string
 		policy     string
 		wantStatus string
 		wantAction trading.Side
 		wantSide   string
 		wantIntent string
 	}{
-		{name: "ignore", policy: config.GammaNegativePolicyIgnore, wantStatus: "ignored"},
-		{name: "passthrough", policy: config.GammaNegativePolicyPassthrough, wantStatus: "accepted", wantAction: trading.ActionLong, wantSide: trading.PositionSideLong},
-		{name: "adaptive", policy: config.GammaNegativePolicyAdaptive, wantStatus: "accepted", wantAction: trading.ActionLong, wantSide: trading.PositionSideLong},
+		{name: "ignore", symbol: "BTCUSDT", policy: config.GammaNegativePolicyIgnore, wantStatus: "ignored"},
+		{name: "no data", symbol: "SOLUSDT", policy: config.GammaNegativePolicyIgnore, wantStatus: "accepted", wantAction: trading.ActionLong, wantSide: trading.PositionSideLong},
+		{name: "passthrough", symbol: "BTCUSDT", policy: config.GammaNegativePolicyPassthrough, wantStatus: "accepted", wantAction: trading.ActionLong, wantSide: trading.PositionSideLong},
+		{name: "adaptive", symbol: "BTCUSDT", policy: config.GammaNegativePolicyAdaptive, wantStatus: "accepted", wantAction: trading.ActionLong, wantSide: trading.PositionSideLong},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newTestServer(t)
-			srv.SetGammaProvider(func(context.Context) GammaSnapshot { return GammaSnapshot{State: "ok", Value: &negative} })
+			srv.SetGammaProvider(func(_ context.Context, symbol string) GammaSnapshot {
+				if symbol == "BTCUSDT" {
+					return GammaSnapshot{State: "ok", Value: &negative}
+				}
+				return GammaSnapshot{State: "unavailable"}
+			})
 			cfg := srv.ConfigStore.Get()
 			cfg.Trading.GammaNegativePolicy = tc.policy
 			srv.ConfigStore = config.NewStore("", cfg)
 			signal := validSignal(t, srv)
+			signal.Coinpair, signal.Ticker = tc.symbol, tc.symbol
+			signal.Token = srv.Token.Generate(signal.CanonicalTokenPayload())
 			body, err := json.Marshal(signal)
 			if err != nil {
 				t.Fatal(err)
@@ -1780,8 +1789,8 @@ func TestTVOrderAppliesNegativeETHGammaPoliciesToOpeningSignals(t *testing.T) {
 			if resp.Status != tc.wantStatus {
 				t.Fatalf("status=%q want %q body=%s", resp.Status, tc.wantStatus, rr.Body.String())
 			}
-			if tc.policy == config.GammaNegativePolicyIgnore {
-				if resp.Reason != "eth_gamma_negative" {
+			if tc.wantStatus == "ignored" {
+				if resp.Reason != "gamma_negative" {
 					t.Fatalf("ignore reason=%q body=%s", resp.Reason, rr.Body.String())
 				}
 				select {
@@ -1806,10 +1815,10 @@ func TestTVOrderAppliesNegativeETHGammaPoliciesToOpeningSignals(t *testing.T) {
 	}
 }
 
-func TestTVOrderNegativeETHGammaDoesNotFilterCloseSignals(t *testing.T) {
+func TestTVOrderNegativePairGammaDoesNotFilterCloseSignals(t *testing.T) {
 	negative := -0.25
 	srv := newTestServer(t)
-	srv.SetGammaProvider(func(context.Context) GammaSnapshot { return GammaSnapshot{State: "ok", Value: &negative} })
+	srv.SetGammaProvider(func(context.Context, string) GammaSnapshot { return GammaSnapshot{State: "ok", Value: &negative} })
 	cfg := srv.ConfigStore.Get()
 	cfg.Trading.GammaNegativePolicy = config.GammaNegativePolicyIgnore
 	srv.ConfigStore = config.NewStore("", cfg)
@@ -1826,12 +1835,12 @@ func TestTVOrderNegativeETHGammaDoesNotFilterCloseSignals(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 	srv.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/tvorder", bytes.NewReader(body)))
-	if rr.Code != http.StatusAccepted || bytes.Contains(rr.Body.Bytes(), []byte(`"reason":"eth_gamma_negative"`)) || bytes.Contains(rr.Body.Bytes(), []byte(`"status":"ignored"`)) {
+	if rr.Code != http.StatusAccepted || bytes.Contains(rr.Body.Bytes(), []byte(`"reason":"gamma_negative"`)) || bytes.Contains(rr.Body.Bytes(), []byte(`"status":"ignored"`)) {
 		t.Fatalf("negative Gamma incorrectly filtered close: status=%d body=%s", rr.Code, rr.Body.String())
 	}
 }
 
-func TestTVOrderManualAlertTriggerBypassesNegativeETHGammaPolicies(t *testing.T) {
+func TestTVOrderManualAlertTriggerBypassesNegativePairGammaPolicies(t *testing.T) {
 	negative := -0.25
 	for _, tc := range []struct {
 		name      string
@@ -1845,7 +1854,7 @@ func TestTVOrderManualAlertTriggerBypassesNegativeETHGammaPolicies(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newTestServer(t)
-			srv.SetGammaProvider(func(context.Context) GammaSnapshot {
+			srv.SetGammaProvider(func(context.Context, string) GammaSnapshot {
 				return GammaSnapshot{State: "ok", Value: &negative}
 			})
 			cfg := srv.ConfigStore.Get()

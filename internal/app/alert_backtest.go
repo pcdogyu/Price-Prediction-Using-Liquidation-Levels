@@ -313,14 +313,14 @@ func (s *Service) AlertBacktestForContext(ctx context.Context, requested ...Aler
 		}
 	}
 	symbols := s.alertReplaySymbols(rtm)
-	gammaFlipHistory := make(map[string][]domain.GammaFlipSnapshot, 2)
+	gammaFlipHistory := make(map[string][]domain.GammaFlipSnapshot, len(symbols))
 	gammaFlipFrom := from.Add(-2 * time.Hour)
-	for _, anchor := range []string{alertGammaBTCAnchor, alertGammaETHAnchor} {
-		points, historyErr := s.store.GammaFlipHistory(ctx, anchor, gammaFlipFrom, to.Add(time.Minute))
+	for _, symbol := range symbols {
+		points, historyErr := s.GammaFlipHistory(ctx, symbol, gammaFlipFrom, to.Add(time.Minute))
 		if historyErr != nil {
 			return domain.AlertBacktestReport{}, historyErr
 		}
-		gammaFlipHistory[anchor] = points
+		gammaFlipHistory[symbol] = points
 	}
 	buckets := make(map[string]*alertBacktestBucket, len(alertBacktestSignals)*len(alertBacktestFilters))
 	for _, signal := range alertBacktestSignals {
@@ -490,11 +490,7 @@ func (rtm *alertRuntime) valueAreaBacktestEntries(ctx context.Context, symbol st
 	if err != nil {
 		return nil, err
 	}
-	anchor := "ETHUSDT"
-	if strings.EqualFold(strings.TrimSpace(symbol), "BTCUSDT") {
-		anchor = "BTCUSDT"
-	}
-	gammaPoints, err := source.OptionGammaHistory(ctx, anchor, profileFrom, to.Add(time.Minute))
+	gammaPoints, err := source.OptionGammaHistory(ctx, symbol, profileFrom, to.Add(time.Minute))
 	if err != nil {
 		return nil, err
 	}
@@ -528,10 +524,7 @@ func valueAreaBacktestSignalsWithMode(symbol string, candles []domain.Candle, sn
 	profileIndex, gammaIndex := 0, 0
 	var profile domain.VolumeProfile
 	var haveProfile bool
-	anchor := "ETHUSDT"
-	if strings.EqualFold(strings.TrimSpace(symbol), "BTCUSDT") {
-		anchor = "BTCUSDT"
-	}
+	gamma := domain.AlertGamma{AnchorSymbol: symbol, State: "unavailable"}
 	signals := []domain.TradeSignal{}
 	for _, candle := range candles {
 		if candle.Time.After(to) {
@@ -546,14 +539,12 @@ func valueAreaBacktestSignalsWithMode(symbol string, candles []domain.Candle, sn
 			profileIndex++
 		}
 		for gammaIndex < len(gammaPoints) && !gammaPoints[gammaIndex].Time.After(candle.Time) {
+			point := gammaPoints[gammaIndex]
+			if strings.EqualFold(point.Symbol, symbol) {
+				updated := point.Time.UTC()
+				gamma = domain.AlertGamma{AnchorSymbol: point.Symbol, State: point.State, Gamma: point.Gamma, UpdatedAt: &updated}
+			}
 			gammaIndex++
-		}
-		var gamma domain.AlertGamma
-		if gammaIndex > 0 {
-			point := gammaPoints[gammaIndex-1]
-			gamma = alertGammaFromPoint(anchor, point)
-		} else {
-			gamma = domain.AlertGamma{AnchorSymbol: anchor, State: "unavailable"}
 		}
 		if !haveProfile {
 			profile = domain.VolumeProfile{Symbol: symbol, State: "unavailable"}
@@ -576,12 +567,6 @@ func volumeProfileFromSnapshot(snapshot domain.VolumeProfileSnapshot) domain.Vol
 	return domain.VolumeProfile{Symbol: snapshot.Symbol, State: state, SessionStart: snapshot.SessionStart, VAL: &val, VAH: &vah, DataThrough: snapshot.Time, UpdatedAt: snapshot.Time}
 }
 
-func alertGammaFromPoint(anchor string, point domain.OptionGammaPoint) domain.AlertGamma {
-	value := point.Gamma
-	updated := point.Time.UTC()
-	return domain.AlertGamma{AnchorSymbol: anchor, State: point.State, Gamma: value, UpdatedAt: &updated}
-}
-
 func alertBacktestBucketKey(signal, filter string) string {
 	return signal + "\x00" + filter
 }
@@ -595,8 +580,7 @@ func enrichAlertBacktestEntryGamma(entry *alertBacktestEntry, symbol string, his
 		return
 	}
 	entry.symbol = strings.ToUpper(strings.TrimSpace(symbol))
-	anchor := alertGammaAnchorForSymbol(entry.symbol)
-	decision := domain.EvaluateGammaFlip(history[anchor], entry.at, params.GammaFlipNearPct, params.GammaFlipConfirmSamples)
+	decision := domain.EvaluateGammaFlip(history[entry.symbol], entry.at, params.GammaFlipNearPct, params.GammaFlipConfirmSamples)
 	entry.gammaAvailable = decision.Available
 	entry.gammaNearFlip = decision.NearFlip
 	entry.gammaConfirmed = decision.Confirmed

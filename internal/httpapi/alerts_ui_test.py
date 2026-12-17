@@ -135,6 +135,7 @@ with sync_playwright() as playwright:
 
     def route_timeline(route):
         query = parse_qs(urlsplit(route.request.url).query)
+        symbol = query.get("symbol", [""])[0].upper()
         kind = query.get("kind", ["all"])[0]
         notification = query.get("notification", [""])[0]
         cursor = query.get("cursor", [""])[0]
@@ -159,8 +160,10 @@ with sync_playwright() as playwright:
             "aggressive_count": sum(row["type"] == "aggressive" for row in selected),
             "steady_count": sum(row["type"] == "steady" for row in selected),
             "value_area_count": sum(row["type"] == "value_area" for row in selected),
-            "gamma": {"anchor_symbol": "ETHUSDT", "state": "ok", "gamma": -0.12345, "ignored": True},
+            "gamma": {"anchor_symbol": symbol, "state": "unavailable" if symbol else "per_symbol", "ignored": False},
         }
+        if symbol == "ETHUSDT":
+            packet["gamma"].update(state="ok", gamma=-0.12345, ignored=True)
         if offset + 20 < len(selected):
             packet["next_cursor"] = "page-2"
         route.fulfill(status=200, json=packet)
@@ -187,9 +190,7 @@ with sync_playwright() as playwright:
         response = route.fetch()
         packet = response.json()
         packet.setdefault("data", {}).setdefault("thresholds", {})["value_area_filter_enabled"] = strategy_state["value_area_filter_enabled"]
-        packet.setdefault("data", {})["gamma"] = {
-            "anchor_symbol": "ETHUSDT", "state": "ok", "gamma": -0.12345, "ignored": True,
-        }
+        packet.setdefault("data", {})["gamma"] = {"anchor_symbol": "", "state": "per_symbol", "ignored": False}
         route.fulfill(response=response, json=packet)
 
     page.route("**/api/v1/alerts/timeline?**", route_timeline)
@@ -237,7 +238,17 @@ with sync_playwright() as playwright:
     expect(page.locator(".alerts-order-trigger")).to_have_count(20)
     expect(page.locator("#alerts-history-rows")).to_contain_text("做多 gamma忽略")
     assert page.locator(".gamma-ignored").count() == 2
-    expect(page.get_by_text("ETHUSDT Gamma：-0.123450", exact=False)).to_be_visible()
+    expect(page.locator("#alerts-gamma-status")).to_contain_text("各币对使用自身 Gamma")
+    symbol_input = page.locator("#alerts-symbol")
+    symbol_input.fill("SOLUSDT")
+    symbol_input.press("Enter")
+    expect(page.locator("#alerts-gamma-status")).to_contain_text("SOLUSDT Gamma：值不可用")
+    symbol_input.fill("ETHUSDT")
+    symbol_input.press("Enter")
+    expect(page.locator("#alerts-gamma-status")).to_contain_text("ETHUSDT Gamma：-0.123450")
+    symbol_input.fill("")
+    symbol_input.press("Enter")
+    expect(page.locator("#alerts-gamma-status")).to_contain_text("各币对使用自身 Gamma")
 
     page.locator("#alerts-next").click()
     expect(page.locator("#alerts-history-rows tr")).to_have_count(6)

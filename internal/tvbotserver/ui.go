@@ -2899,13 +2899,13 @@ const tvbotHTML = `<!doctype html>
         <label>空单限价倍率<input id="order-short-multiplier" type="number" min="0" step="0.000001"></label>
         <label>24h 交易额排名限制<select id="order-turnover-scope"><option value="top5">前 5</option><option value="top10">前 10</option><option value="top20">前 20</option><option value="top50">前 50</option><option value="top100">前 100</option><option value="top200">前 200</option><option value="top500">前 500</option><option value="all">不限排名</option></select></label>
         <div class="gamma-policy-field" id="gamma-negative-policy-field">
-          <div>ETH Gamma&lt;0 开仓策略</div>
-          <div class="gamma-policy-options" role="radiogroup" aria-label="ETH Gamma 负值开仓策略">
-            <label class="gamma-policy-option"><input type="radio" name="gamma-negative-policy" value="ignore"><span><strong>选项 1：忽略</strong>负 Gamma 时禁止自动开仓，并自动平掉已有持仓。</span></label>
+          <div>币对 Gamma&lt;0 开仓策略</div>
+          <div class="gamma-policy-options" role="radiogroup" aria-label="币对 Gamma 负值开仓策略">
+            <label class="gamma-policy-option"><input type="radio" name="gamma-negative-policy" value="ignore"><span><strong>选项 1：忽略</strong>禁止负 Gamma 币对自动开仓，Binance 同币对持仓满足最短持仓时间后自动平仓。</span></label>
             <label class="gamma-policy-option"><input type="radio" name="gamma-negative-policy" value="passthrough"><span><strong>选项 2：不动</strong>负 Gamma 时保持现有下单逻辑。</span></label>
             <label class="gamma-policy-option"><input type="radio" name="gamma-negative-policy" value="adaptive"><span><strong>选项 3：自适应 Gamma（影子验证）</strong>负 Gamma 首次越过 VAL/VAH 后观察逐笔成交，记录延续或收回。刷单仅记历史。普通信号保持原方向，同账户同币对有冲突时跳过且不反手。</span></label>
           </div>
-          <div class="muted">使用共享的最新 ETHUSDT Deribit Gamma；Gamma 不可用或过期时普通信号放行，VAL/VAH 自适应按正 Gamma 回归规则执行。</div>
+          <div class="muted">每个币对使用自身的 Deribit Gamma。数据缺失或过期时，信号按无 Gamma 数据处理。自适应 VAL/VAH 信号仍用于影子验证。</div>
           <div class="grid three" style="margin-top:10px">
             <label><span><input id="gamma-flip-guard-enabled" type="checkbox"> 启用 Gamma Flip 开仓保护</span></label>
             <label>Flip 观望区（%）<input id="gamma-flip-near-pct" type="number" min="0.1" max="10" step="0.1"></label>
@@ -6884,7 +6884,7 @@ const tvbotHTML = `<!doctype html>
         ["下单金额", amountMode === "equity_pct" ? asText($("order-amount-pct").value) + "% 总权益（余额失败回退 " + asText($("order-amount").value) + " USDT）" : asText($("order-amount").value) + " USDT"],
         ["最多持仓币对数", asText($("order-max-open-coinpairs").value || 0) + (Number($("order-max-open-coinpairs").value || 0) === 0 ? "（不限）" : "")],
         ["24h 交易额排名限制", orderTurnoverScopeLabel($("order-turnover-scope").value)],
-        ["ETH Gamma<0", gammaNegativePolicyLabel(selectedGammaNegativePolicy())],
+        ["币对 Gamma<0", gammaNegativePolicyLabel(selectedGammaNegativePolicy())],
         ["Gamma Flip 保护", $("gamma-flip-guard-enabled").checked ? ("观望 " + asText($("gamma-flip-near-pct").value) + "% / 连续确认 " + asText($("gamma-flip-confirm-samples").value) + " 个样本") : "关闭"],
         [orderType === "limit" ? "多单限价单价格" : "市价单估算价格", orderType === "limit" ? "TradingView 当前价格 x " + asText($("order-long-multiplier").value) : "TradingView 当前价格"],
         [orderType === "limit" ? "空单限价单价格" : "OKX 下单价格", orderType === "limit" ? "TradingView 当前价格 x " + asText($("order-short-multiplier").value) : "市价"],

@@ -167,9 +167,7 @@ func (s *Service) gammaLoop(ctx context.Context) {
 	}
 }
 
-// Gamma is an anchor signal for the liquidation radar, not a per-symbol
-// futures feed. Keep this list fixed so expanding APP_SYMBOLS cannot fan out
-// hundreds of option API requests and trigger exchange rate limits.
+// Collect the configured options feeds independently of the futures watchlist.
 func (s *Service) gammaSymbols() []string {
 	return []string{alertGammaBTCAnchor, alertGammaETHAnchor}
 }

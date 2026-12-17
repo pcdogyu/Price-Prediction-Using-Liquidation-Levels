@@ -146,12 +146,13 @@ type Signal struct {
 	MinProfitSpread      float64 `json:"min_profit_spread,omitempty"`
 	ValueAreaStartMinute *int    `json:"value_area_start_minute,omitempty"`
 	ValueAreaEndMinute   *int    `json:"value_area_end_minute,omitempty"`
-	// GammaValue/GammaState are captured when an alert is created. They let
+	// The pair and its Gamma snapshot are captured when an alert is created. They let
 	// TVBot apply the negative-Gamma opening gate to the signal's decision
 	// time instead of silently changing the decision while a webhook waits in
 	// the delivery queue.
-	GammaValue *float64 `json:"gamma_value,omitempty"`
-	GammaState string   `json:"gamma_state,omitempty"`
+	GammaSymbol string   `json:"gamma_symbol,omitempty"`
+	GammaValue  *float64 `json:"gamma_value,omitempty"`
+	GammaState  string   `json:"gamma_state,omitempty"`
 	// GammaFlipSnapshot is attached by the authenticated TVBot intake after
 	// request validation, so callers cannot spoof the market snapshot.
 	GammaFlipSnapshot *domain.GammaFlipSnapshot `json:"-"`

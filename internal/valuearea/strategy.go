@@ -71,9 +71,8 @@ func (e *Engine) Process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 }
 
 // ProcessWithMode consumes one price using the requested boundary strategy.
-// Adaptive mode intentionally treats missing, stale, unhealthy, or zero Gamma
-// as the positive-Gamma mean-reversion mode, while legacy mode keeps its
-// original strict Gamma validation.
+// Adaptive mode uses mean reversion when Gamma is unusable. Legacy mode lets
+// the boundary crossing decide when there is no usable Gamma.
 func (e *Engine) ProcessWithMode(tick domain.PriceTick, profile domain.VolumeProfile, gamma domain.AlertGamma, mode StrategyMode) (domain.TradeSignal, bool) {
 	if mode != StrategyModeAdaptive {
 		mode = StrategyModeLegacy
@@ -82,7 +81,7 @@ func (e *Engine) ProcessWithMode(tick domain.PriceTick, profile domain.VolumePro
 }
 
 func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, gamma domain.AlertGamma, mode StrategyMode) (domain.TradeSignal, bool) {
-	if e == nil || !validTick(tick) || !validProfile(profile) || normalizeSymbol(profile.Symbol) != normalizeSymbol(tick.Symbol) || (mode == StrategyModeLegacy && !validGamma(tick.Time, gamma)) {
+	if e == nil || !validTick(tick) || !validProfile(profile) || normalizeSymbol(profile.Symbol) != normalizeSymbol(tick.Symbol) {
 		if e != nil && tick.Symbol != "" {
 			delete(e.states, normalizeSymbol(tick.Symbol))
 		}
@@ -90,17 +89,19 @@ func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 	}
 
 	symbol := normalizeSymbol(tick.Symbol)
+	gammaUsable := normalizeSymbol(gamma.AnchorSymbol) == symbol && validGamma(tick.Time, gamma)
 	current := e.states[symbol]
-	negativeGamma := mode == StrategyModeAdaptive && adaptiveNegativeGamma(tick.Time, gamma)
+	negativeGamma := gammaUsable && *gamma.Gamma < 0
+	adaptiveBreakout := mode == StrategyModeAdaptive && negativeGamma
 	// An observation keeps its original boundaries until confirmation or expiry.
 	// A new session or Gamma regime always discards the observation.
 	pinned := current.observation.id != "" && current.sessionStart.Equal(profile.SessionStart) &&
 		tick.Time.Sub(current.observation.started) <= observationWindow
-	if !current.havePrice || (!pinned && !sameProfile(current, profile)) || current.mode != mode || current.negativeGamma != negativeGamma {
+	if !current.havePrice || (!pinned && !sameProfile(current, profile)) || current.mode != mode || current.negativeGamma != adaptiveBreakout {
 		current = state{
 			sessionStart: profile.SessionStart.UTC(), val: *profile.VAL, vah: *profile.VAH,
 			previous: tick.Price, havePrice: true,
-			mode: mode, negativeGamma: negativeGamma,
+			mode: mode, negativeGamma: adaptiveBreakout,
 			lastTradeID: tick.TradeID, lastTradeAt: tick.Time,
 		}
 		if mode == StrategyModeAdaptive {
@@ -113,7 +114,7 @@ func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 		e.states[symbol] = current
 		return domain.TradeSignal{}, false
 	}
-	if negativeGamma {
+	if adaptiveBreakout {
 		signal, ok := current.observeBreakout(symbol, tick, gamma)
 		e.states[symbol] = current
 		return signal, ok
@@ -161,14 +162,16 @@ func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 	if shortCross {
 		boundary, boundaryPrice, side = "vah", current.vah, "short"
 	}
-	effect := "close"
-	if mode == StrategyModeAdaptive || (gamma.Gamma != nil && *gamma.Gamma > 0) {
-		effect = "open"
+	effect := "open"
+	if negativeGamma {
+		effect = "close"
 	}
 	var gammaValue *float64
-	if validGamma(tick.Time, gamma) {
+	gammaState := "unavailable"
+	if gammaUsable {
 		value := *gamma.Gamma
 		gammaValue = &value
+		gammaState = gamma.State
 	}
 	id := signalID(symbol, profile.SessionStart, boundary, tick)
 	return domain.TradeSignal{
@@ -176,7 +179,7 @@ func (e *Engine) process(tick domain.PriceTick, profile domain.VolumeProfile, ga
 		Side: side, LiquidationSide: side, CreatedAt: tick.Time.UTC(), ReferencePrice: tick.Price,
 		GammaIgnored: effect == "close", OpenAllowed: effect == "open", CloseAllowed: true,
 		PositionEffect: effect, Boundary: boundary, BoundaryPrice: boundaryPrice,
-		VAL: current.val, VAH: current.vah, GammaValue: gammaValue, GammaState: gamma.State,
+		VAL: current.val, VAH: current.vah, GammaSymbol: symbol, GammaValue: gammaValue, GammaState: gammaState,
 	}, true
 }
 
@@ -271,13 +274,9 @@ func (s *state) shadowSignal(symbol string, tick domain.PriceTick, gamma domain.
 		Symbol: symbol, Kind: domain.SignalValueArea, Side: side,
 		CreatedAt: tick.Time.UTC(), ReferencePrice: tick.Price, Boundary: boundary,
 		BoundaryPrice: boundaryPrice, VAL: s.val, VAH: s.vah,
-		GammaValue: gamma.Gamma, GammaState: gamma.State,
+		GammaSymbol: symbol, GammaValue: gamma.Gamma, GammaState: gamma.State,
 		ValueAreaShadow: outcome, ValueAreaObservationID: obs.id,
 	}
-}
-
-func adaptiveNegativeGamma(at time.Time, gamma domain.AlertGamma) bool {
-	return validGamma(at, gamma) && gamma.Gamma != nil && *gamma.Gamma < 0
 }
 
 func validTick(tick domain.PriceTick) bool {

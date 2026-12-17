@@ -32,7 +32,7 @@ func TestCrossingRearmsInsideValueArea(t *testing.T) {
 	}
 }
 
-func TestNegativeGammaOnlyClosesAndInvalidGammaDoesNotSignal(t *testing.T) {
+func TestNegativeGammaOnlyClosesAndUnusableGammaAllowsCrossing(t *testing.T) {
 	at := time.Date(2026, 10, 26, 1, 0, 0, 0, time.UTC)
 	profile := testProfile(at, 100, 110)
 	engine := New()
@@ -43,12 +43,18 @@ func TestNegativeGammaOnlyClosesAndInvalidGammaDoesNotSignal(t *testing.T) {
 	if !ok || signal.PositionEffect != "close" || !signal.GammaIgnored {
 		t.Fatalf("negative gamma signal = %#v, %v", signal, ok)
 	}
-	engine = New()
-	if _, ok := engine.Process(tick(at, 105, 9), profile, testGammaState(at, 1, "stale")); ok {
-		t.Fatal("stale gamma baseline must not signal")
-	}
-	if _, ok := engine.Process(tick(at.Add(time.Second), 99, 10), profile, testGammaState(at, 1, "stale")); ok {
-		t.Fatal("stale gamma must not signal")
+	foreign := testGamma(at, -1)
+	foreign.AnchorSymbol = "ETHUSDT"
+	for _, gamma := range []domain.AlertGamma{{}, testGammaState(at, -1, "stale"), foreign} {
+		engine = New()
+		if _, ok := engine.Process(tick(at, 105, 9), profile, gamma); ok {
+			t.Fatal("baseline must not signal")
+		}
+		signal, ok := engine.Process(tick(at.Add(time.Second), 99, 10), profile, gamma)
+		if !ok || signal.PositionEffect != "open" || signal.GammaIgnored ||
+			signal.GammaValue != nil || signal.GammaState != "unavailable" || signal.GammaSymbol != "BTCUSDT" {
+			t.Fatalf("crossing with unusable Gamma = %+v, %v", signal, ok)
+		}
 	}
 }
 

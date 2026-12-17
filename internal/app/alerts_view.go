@@ -21,7 +21,7 @@ func (s *Service) Alerts(ctx context.Context) (domain.AlertsView, error) {
 	view := domain.AlertsView{
 		State:       "waiting_watch_list",
 		Thresholds:  rtm.engine.Thresholds(),
-		Gamma:       s.alertGamma(ctx),
+		Gamma:       s.CurrentGamma(ctx, ""),
 		Monitor:     []domain.AlertMonitor{},
 		Watch:       []domain.WatchSymbol{},
 		Alerts:      []domain.LiquidationAlert{},
@@ -93,7 +93,7 @@ func (s *Service) AlertHistory(ctx context.Context, symbol, side string, limit i
 	if err != nil {
 		return page, err
 	}
-	page.Gamma = s.alertGammaForSymbol(ctx, symbol)
+	page.Gamma = s.CurrentGamma(ctx, symbol)
 	return page, nil
 }
 
@@ -107,7 +107,7 @@ func (s *Service) AlertSignals(ctx context.Context, symbol, kind string, limit i
 	if err != nil {
 		return page, err
 	}
-	page.Gamma = s.alertGammaForSymbol(ctx, symbol)
+	page.Gamma = s.CurrentGamma(ctx, symbol)
 	return page, nil
 }
 
@@ -134,7 +134,7 @@ func (s *Service) AlertTimelineWithNotifications(ctx context.Context, symbol, ki
 	if err != nil {
 		return page, err
 	}
-	page.Gamma = s.alertGammaForSymbol(ctx, symbol)
+	page.Gamma = s.CurrentGamma(ctx, symbol)
 	return page, nil
 }
 
@@ -148,6 +148,7 @@ func (s *Service) AlertTimelineStoredForContext(ctx context.Context, symbol, kin
 // AlertTimelineStoredWithNotificationsForContext reads the audit timeline with
 // notification filtering without starting a tenant alert runtime.
 func (s *Service) AlertTimelineStoredWithNotificationsForContext(ctx context.Context, symbol, kind, filter, notification string, limit int, cursor string) (domain.AlertTimelinePage, error) {
+	gamma := s.CurrentGamma(ctx, symbol)
 	storeForTenant := s.store
 	tenantID := tenantIDFromContext(ctx)
 	if tenantID != "" {
@@ -156,7 +157,7 @@ func (s *Service) AlertTimelineStoredWithNotificationsForContext(ctx context.Con
 			if s.isLegacyAlertTenant(tenantID) {
 				storeForTenant = s.store
 			} else {
-				return domain.AlertTimelinePage{Rows: []domain.AlertTimelineItem{}}, nil
+				return domain.AlertTimelinePage{Rows: []domain.AlertTimelineItem{}, Gamma: gamma}, nil
 			}
 		} else if err != nil {
 			return domain.AlertTimelinePage{}, err
@@ -169,7 +170,9 @@ func (s *Service) AlertTimelineStoredWithNotificationsForContext(ctx context.Con
 			storeForTenant = tenantStore
 		}
 	}
-	return storeForTenant.AlertTimelineSinceWithNotifications(ctx, symbol, kind, filter, notification, limit, cursor, time.Now().UTC().Add(-alertTimelineHistoryWindow))
+	page, err := storeForTenant.AlertTimelineSinceWithNotifications(ctx, symbol, kind, filter, notification, limit, cursor, time.Now().UTC().Add(-alertTimelineHistoryWindow))
+	page.Gamma = gamma
+	return page, err
 }
 
 const alertTimelineHistoryWindow = 30 * 24 * time.Hour

@@ -243,7 +243,7 @@ func (s *Service) AlertTimelineReplayedFiltered(ctx context.Context, symbol, kin
 	}
 	page.Replayed = true
 	page.ReplayedAt = &replayedAt
-	page.Gamma = s.alertGammaForSymbol(ctx, symbol)
+	page.Gamma = s.CurrentGamma(ctx, symbol)
 	return page, true, nil
 }
 

@@ -407,7 +407,7 @@ func (rtm *alertRuntime) processValueAreaTrades(ctx context.Context, symbol stri
 		rtm.log.Warn("value-area volume profile read failed", "symbol", symbol, "error", err)
 		profile = domain.VolumeProfile{Symbol: symbol, State: "unavailable"}
 	}
-	gamma := rtm.service.alertGammaForSymbol(ctx, symbol)
+	gamma := rtm.service.CurrentGamma(ctx, symbol)
 	if mode != valuearea.StrategyModeAdaptive {
 		trades = trades[len(trades)-1:]
 	}
@@ -581,7 +581,7 @@ func (rtm *alertRuntime) persist(ctx context.Context, res alert.Result, allowNot
 			// Capture the live decision once when the alert is produced. The store
 			// preserves it across later cycle updates and history never consults
 			// the current Gamma snapshot again.
-			item.GammaIgnored = rtm.gammaIgnored(item.Symbol)
+			item.GammaIgnored = rtm.gammaIgnored(ctx, item.Symbol)
 		}
 		created, err := rtm.store.SaveLiquidationAlert(ctx, item)
 		if err != nil {
@@ -603,7 +603,7 @@ func (rtm *alertRuntime) persist(ctx context.Context, res alert.Result, allowNot
 			item.TenantID = rtm.tenantID
 		}
 		if allowNotify {
-			item.GammaIgnored = rtm.gammaIgnored(item.Symbol)
+			item.GammaIgnored = rtm.gammaIgnored(ctx, item.Symbol)
 		}
 		created, err := rtm.store.SaveTradeSignal(ctx, item)
 		if err != nil {

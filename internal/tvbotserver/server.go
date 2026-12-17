@@ -232,7 +232,7 @@ func (s *Server) handleTVOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	signal.SourceAction = signal.Action
 	if s.GammaFlipProvider != nil {
-		snapshot := s.GammaFlipProvider(r.Context(), firstNonEmptyString(signal.Ticker, signal.Coinpair))
+		snapshot := s.GammaFlipProvider(r.Context(), gammaOrderSymbol(signal, cfg))
 		signal.GammaFlipSnapshot = &snapshot
 	}
 	classErr := applyTVOrderPositionSemantics(&signal)
@@ -277,7 +277,8 @@ func (s *Server) handleTVOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !manualAlertOrderBypassesGamma(signal) && s.applyTVOrderGammaPolicy(r.Context(), &signal, cfg) {
-			record, err := s.Orders.RecordIgnoredReason(signal, "eth_gamma_negative", "ETHUSDT Deribit Gamma is negative and the configured policy ignores opening signals", now)
+			message := fmt.Sprintf("%s Deribit Gamma is negative and the configured policy ignores opening signals", gammaOrderSymbol(signal, cfg))
+			record, err := s.Orders.RecordIgnoredReason(signal, gammaNegativeCode, message, now)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "store_error", err.Error())
 				return
@@ -285,7 +286,7 @@ func (s *Server) handleTVOrder(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusAccepted, map[string]any{
 				"status":    "ignored",
 				"signal_id": record.SignalID,
-				"reason":    "eth_gamma_negative",
+				"reason":    gammaNegativeCode,
 			})
 			return
 		}
