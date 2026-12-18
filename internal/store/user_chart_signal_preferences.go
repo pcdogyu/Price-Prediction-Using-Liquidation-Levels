@@ -12,6 +12,7 @@ import (
 // groups are visible on a user's liquidation chart.
 type UserChartSignalPreferences struct {
 	TVBotSignals      bool  `json:"tvbot_signals"`
+	CoinglassSignals  bool  `json:"coinglass_signals"`
 	WarningSignals    bool  `json:"warning_signals"`
 	AggressiveSignals bool  `json:"aggressive_signals"`
 	SteadySignals     bool  `json:"steady_signals"`
@@ -35,7 +36,7 @@ type UserChartSignalPreferences struct {
 
 func defaultUserChartSignalPreferences() UserChartSignalPreferences {
 	return UserChartSignalPreferences{
-		TVBotSignals: true, WarningSignals: true, AggressiveSignals: true,
+		TVBotSignals: true, CoinglassSignals: true, WarningSignals: true, AggressiveSignals: true,
 		SteadySignals: true, ValueAreaSignals: true, ActualTrades: true,
 		UpCandles: true, DownCandles: true, LongLiquidations: true, ShortLiquidations: true,
 		VolumeProfile: true, TopVolumeBins: true,
@@ -53,11 +54,11 @@ func (s *Store) LoadUserChartSignalPreferences(ctx context.Context, username str
 		return UserChartSignalPreferences{}, errors.New("chart signal preference username is empty")
 	}
 	preferences := defaultUserChartSignalPreferences()
-	var tvbot, warning, aggressive, steady, valueArea, trades int
+	var tvbot, coinglass, warning, aggressive, steady, valueArea, trades int
 	var upCandles, downCandles, longLiquidations, shortLiquidations, volumeProfile, topVolumeBins int
 	var leverage10x, leverage25x, leverage50x, leverage100x, valLine, vahLine, modelSignals int
-	err := s.settings().QueryRowContext(ctx, `SELECT tvbot_signals,warning_signals,aggressive_signals,steady_signals,value_area_signals,actual_trades,up_candles,down_candles,long_liquidations,short_liquidations,volume_profile,top_volume_bins,leverage_10x,leverage_25x,leverage_50x,leverage_100x,val_line,vah_line,model_signals,updated_ts FROM user_chart_signal_preferences WHERE username=?`, username).Scan(
-		&tvbot, &warning, &aggressive, &steady, &valueArea, &trades,
+	err := s.settings().QueryRowContext(ctx, `SELECT tvbot_signals,coinglass_signals,warning_signals,aggressive_signals,steady_signals,value_area_signals,actual_trades,up_candles,down_candles,long_liquidations,short_liquidations,volume_profile,top_volume_bins,leverage_10x,leverage_25x,leverage_50x,leverage_100x,val_line,vah_line,model_signals,updated_ts FROM user_chart_signal_preferences WHERE username=?`, username).Scan(
+		&tvbot, &coinglass, &warning, &aggressive, &steady, &valueArea, &trades,
 		&upCandles, &downCandles, &longLiquidations, &shortLiquidations, &volumeProfile, &topVolumeBins,
 		&leverage10x, &leverage25x, &leverage50x, &leverage100x, &valLine, &vahLine, &modelSignals,
 		&preferences.UpdatedAt,
@@ -69,6 +70,7 @@ func (s *Store) LoadUserChartSignalPreferences(ctx context.Context, username str
 		return UserChartSignalPreferences{}, err
 	}
 	preferences.TVBotSignals = tvbot != 0
+	preferences.CoinglassSignals = coinglass != 0
 	preferences.WarningSignals = warning != 0
 	preferences.AggressiveSignals = aggressive != 0
 	preferences.SteadySignals = steady != 0
@@ -102,6 +104,8 @@ func (s *Store) PatchUserChartSignalPreference(ctx context.Context, username, ke
 	switch key {
 	case "tvbot_signals":
 		column = "tvbot_signals"
+	case "coinglass_signals":
+		column = "coinglass_signals"
 	case "warning_signals":
 		column = "warning_signals"
 	case "aggressive_signals":

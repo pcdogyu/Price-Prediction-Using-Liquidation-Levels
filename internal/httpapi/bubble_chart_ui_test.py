@@ -20,7 +20,8 @@ signal_preferences_only = "--signal-preferences-only" in sys.argv
 root = pathlib.Path(__file__).resolve().parents[2]
 artifacts = root / "build"
 artifacts.mkdir(exist_ok=True)
-chart_preference_keys = ["tvbot_signals", "warning_signals", "aggressive_signals", "steady_signals", "value_area_signals", "actual_trades", "up_candles", "down_candles", "long_liquidations", "short_liquidations", "volume_profile", "top_volume_bins", "leverage_10x", "leverage_25x", "leverage_50x", "leverage_100x", "val_line", "vah_line", "model_signals"]
+chart_preference_keys = ["tvbot_signals", "coinglass_signals", "warning_signals", "aggressive_signals", "steady_signals", "value_area_signals", "actual_trades", "up_candles", "down_candles", "long_liquidations", "short_liquidations", "volume_profile", "top_volume_bins", "leverage_10x", "leverage_25x", "leverage_50x", "leverage_100x", "val_line", "vah_line", "model_signals"]
+chart_button_keys = [key for key in chart_preference_keys if key not in {"up_candles", "down_candles"}]
 intervals = {"1m": 60000, "2m": 120000, "3m": 180000, "5m": 300000, "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "8h": 28800000, "12h": 43200000, "24h": 86400000}
 errors, requests, evidence = [], [], []
 iso = lambda ms: dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -32,7 +33,7 @@ with sync_playwright() as playwright:
     if chrome.exists():
         options["executable_path"] = str(chrome)
     browser = playwright.chromium.launch(**options)
-    context = browser.new_context(viewport={"width": 1740, "height": 1150}, timezone_id="Asia/Shanghai")
+    context = browser.new_context(bypass_csp=True, viewport={"width": 1740, "height": 1150}, timezone_id="Asia/Shanghai")
     context.add_init_script("""
       localStorage.setItem('liquidation.interval', '1m');
       localStorage.setItem('liquidation.longOffset', '20');
@@ -108,16 +109,16 @@ with sync_playwright() as playwright:
         page.goto(base + "/bubbles", wait_until="domcontentloaded")
         expect(page.locator("button[data-chart-preference-toggle]").nth(0)).to_be_visible(timeout=30000)
         page.wait_for_function("() => document.getElementById('chart-signal-preference-status')?.textContent.startsWith('设置已同步')", timeout=30000)
-        assert page.locator("button[data-chart-preference-toggle]").count() == len(chart_preference_keys)
+        assert page.locator("button[data-chart-preference-toggle]").count() == len(chart_button_keys)
         assert page.locator("#alternate-symbol-shortcuts button[data-symbol]").all_text_contents() == ["SOL", "XRP", "ZEC", "BNB", "HYPE"]
         assert page.locator("#alternate-symbol-shortcuts").evaluate("node => getComputedStyle(node).gridTemplateColumns.split(' ').length") == 3
         if signal_preferences_only:
-            preference_button = page.locator('button[data-chart-preference-toggle="aggressive_signals"]')
+            preference_button = page.locator('button[data-chart-preference-toggle="coinglass_signals"]')
             original_preference = preference_button.get_attribute("aria-pressed")
             synchronized_page = context.new_page()
             try:
                 synchronized_page.goto(base + "/bubbles", wait_until="domcontentloaded")
-                synchronized_button = synchronized_page.locator('button[data-chart-preference-toggle="aggressive_signals"]')
+                synchronized_button = synchronized_page.locator('button[data-chart-preference-toggle="coinglass_signals"]')
                 expect(synchronized_button).to_be_visible(timeout=30000)
                 synchronized_page.wait_for_function("() => document.getElementById('chart-signal-preference-status')?.textContent.startsWith('设置已同步')", timeout=30000)
                 expect(synchronized_button).to_have_attribute("aria-pressed", original_preference)
@@ -137,7 +138,7 @@ with sync_playwright() as playwright:
                 synchronized_page.close()
             if errors:
                 raise AssertionError({"page_errors": errors})
-            print(json.dumps({"production_signal_preferences_ui": "passed", "preference_count": len(chart_preference_keys), "shortcuts": ["SOL", "XRP", "ZEC", "BNB", "HYPE"], "cross_page_sync": "passed"}, ensure_ascii=False))
+            print(json.dumps({"production_signal_preferences_ui": "passed", "preference_count": len(chart_button_keys), "shortcuts": ["SOL", "XRP", "ZEC", "BNB", "HYPE"], "cross_page_sync": "passed"}, ensure_ascii=False))
             browser.close()
             sys.exit(0)
         preference_button = page.locator('button[data-chart-preference-toggle="aggressive_signals"]')
@@ -178,7 +179,7 @@ with sync_playwright() as playwright:
         {"row_key": "open-eth-long", "exchange": "binance", "inst_id": "ETHUSDT", "side": "long", "entry_time": iso(state["anchor"] - 5 * intervals["1m"]), "entry_px": "2494", "entry_operation": "open", "entry_operation_source": "exchange", "entry_ord_id": "binance-open-live"},
     ]
     signal_rows = [
-        {"signal_id": "signal-eth-open-long", "target_exchange": "binance", "coinpair": "ETHUSDT", "action": "long", "position_effect": "open", "position_side": "long", "accepted_at": iso(state["anchor"] - 30 * intervals["1m"]), "price": "2490", "status": "submitted"},
+        {"signal_id": "signal-eth-open-long", "market_strategy": "quantglass", "target_exchange": "binance", "coinpair": "ETHUSDT", "action": "long", "position_effect": "open", "position_side": "long", "accepted_at": iso(state["anchor"] - 30 * intervals["1m"]), "price": "2490", "status": "submitted"},
         {"signal_id": "signal-eth-close-short", "target_exchange": "gate", "coinpair": "ETH_USDT", "action": "short", "position_effect": "close", "position_side": "short", "accepted_at": iso(state["anchor"] - 28 * intervals["1m"]), "price": "2498", "status": "accepted"},
         {"signal_id": "signal-eth-open-short", "target_exchange": "binance", "coinpair": "ETHUSDT", "action": "short", "position_effect": "open", "position_side": "short", "accepted_at": iso(state["anchor"] - 26 * intervals["1m"]), "price": "2496", "status": "partial"},
         {"signal_id": "signal-btc-open-long", "target_exchange": "binance", "coinpair": "BTCUSDT", "action": "long", "position_effect": "open", "position_side": "long", "accepted_at": iso(state["anchor"] - 20 * intervals["1m"]), "price": "2492", "status": "submitted"},
@@ -286,7 +287,7 @@ with sync_playwright() as playwright:
             route.fulfill(json=packet)
         elif parsed.path.endswith("/map"):
             factor = state["wall_factor"]
-            route.fulfill(json={"data_source": "coinglass_binance_liqmap", "bins": [{"price": 2232.9 / factor, "total_usd": 10000, "leverage_usd": {"10": 2500, "25": 2500, "50": 2500, "100": 2500}}, {"price": 2492, "total_usd": 20000, "leverage_usd": {"10": 5000, "25": 5000, "50": 5000, "100": 5000}}, {"price": 2749.5 * factor, "total_usd": 30000, "leverage_usd": {"10": 7500, "25": 7500, "50": 7500, "100": 7500}}], "bin_width": 1, "mark_price": 2495, "captured_at": iso(state["anchor"]), "top_long_liquidations": [{"price": 2492, "amount_usd": 20000}, {"price": 2232.9, "amount_usd": 10000}], "top_short_liquidations": [{"price": 2498, "amount_usd": 25000}, {"price": 2749.5, "amount_usd": 30000}]})
+            route.fulfill(json={"data_source": "coinglass_binance_liqmap", "bins": [{"price": 2232.9 / factor, "total_usd": 10000, "long_usd": 10000, "leverage_usd": {"10": 2500, "25": 2500, "50": 2500, "100": 2500}}, {"price": 2492, "total_usd": 20000, "long_usd": 20000, "leverage_usd": {"10": 5000, "25": 5000, "50": 5000, "100": 5000}}, {"price": 2749.5 * factor, "total_usd": 30000, "short_usd": 30000, "leverage_usd": {"10": 7500, "25": 7500, "50": 7500, "100": 7500}}], "bin_width": 1, "mark_price": 2495, "captured_at": iso(state["anchor"]), "top_long_liquidations": [{"price": 2492, "amount_usd": 20000}, {"price": 2232.9, "amount_usd": 10000}], "top_short_liquidations": [{"price": 2498, "amount_usd": 25000}, {"price": 2749.5, "amount_usd": 30000}]})
         elif parsed.path.endswith("/volume-profile"):
             route.fulfill(json={"state": "ok", "val": 2490, "vah": 2500, "bins": [{"price_low": 2489, "price_high": 2490, "volume_usd": 10000, "volume_rank": 1}, {"price_low": 2499, "price_high": 2500, "volume_usd": 9000, "volume_rank": 2}]})
         elif parsed.path.endswith("/volume-profile/backfill"):
@@ -353,9 +354,9 @@ with sync_playwright() as playwright:
 
     def verify_chart_signal_preferences():
         toggles = page.locator("button[data-chart-preference-toggle]")
-        assert toggles.count() == len(chart_preference_keys)
+        assert toggles.count() == len(chart_button_keys)
         assert all(button.get_attribute("type") == "button" for button in toggles.all())
-        for key in chart_preference_keys:
+        for key in chart_button_keys:
             button = page.locator(f'button[data-chart-preference-toggle="{key}"]')
             expect(button).to_have_attribute("aria-pressed", "true")
             assert button.get_attribute("aria-busy") == "false"
@@ -368,7 +369,9 @@ with sync_playwright() as playwright:
             expect(button).to_have_attribute("aria-pressed", "false")
             expect(button).to_be_enabled()
             if key == "tvbot_signals":
-                assert page.locator("[data-signal-marker]").count() == 0
+                assert page.locator('[data-signal-marker] text').all_text_contents() == ["Coinglass开多"]
+            elif key == "coinglass_signals":
+                assert set(page.locator('[data-signal-marker] text').all_text_contents()) == {"信平空", "信开空"}
             elif key == "warning_signals":
                 assert page.locator("[data-alert-marker]").count() == 0
             elif key == "aggressive_signals":
@@ -379,12 +382,6 @@ with sync_playwright() as playwright:
                 assert not page.locator('[data-alert-signal-marker] text').filter(has_text="区平多").count()
             elif key == "actual_trades":
                 assert page.locator("[data-trade-marker]").count() == 0
-            elif key == "up_candles":
-                assert page.locator('[data-candle="up"]').count() == 0
-                assert page.locator('[data-candle="down"]').count() > 0
-            elif key == "down_candles":
-                assert page.locator('[data-candle="down"]').count() == 0
-                assert page.locator('[data-candle="up"]').count() > 0
             elif key in ("long_liquidations", "short_liquidations"):
                 side = "long" if key == "long_liquidations" else "short"
                 assert page.locator(f'[data-liquidation-side="{side}"]').count() == 0
@@ -582,9 +579,9 @@ with sync_playwright() as playwright:
         assert not trade_view_status["legendHidden"], trade_view_status
     if not production:
         assert trade_view_status["signalCount"] == 3, trade_view_status
-        assert set(trade_view_status["signalLabels"]) == {"信开多", "信平空", "信开空"}, trade_view_status
+        assert set(trade_view_status["signalLabels"]) == {"Coinglass开多", "信平空", "信开空"}, trade_view_status
         assert any("不代表实际成交" in tip for tip in trade_view_status["signalTips"]), trade_view_status
-        assert "TVBot历史信号 3条" in trade_view_status["context"], trade_view_status
+        assert "历史信号 3条" in trade_view_status["context"], trade_view_status
         signal_order_limits = [query.get("limit") for path, query in requests if path.endswith("/tvbot/orders")]
         assert signal_order_limits and signal_order_limits == ["100"], signal_order_limits
         assert not trade_view_status["signalLegendHidden"], trade_view_status

@@ -9,7 +9,7 @@ import (
 )
 
 var validChartSignalPreferenceKeys = map[string]struct{}{
-	"tvbot_signals": {}, "warning_signals": {}, "aggressive_signals": {},
+	"tvbot_signals": {}, "coinglass_signals": {}, "warning_signals": {}, "aggressive_signals": {},
 	"steady_signals": {}, "value_area_signals": {}, "actual_trades": {},
 	"up_candles": {}, "down_candles": {}, "long_liquidations": {}, "short_liquidations": {},
 	"volume_profile": {}, "top_volume_bins": {}, "leverage_10x": {}, "leverage_25x": {},

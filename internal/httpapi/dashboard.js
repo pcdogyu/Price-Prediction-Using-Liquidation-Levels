@@ -119,7 +119,7 @@ const historicalAlertView = {
   error: ''
 };
 const chartPreferenceKeys = [
-  'tvbot_signals', 'warning_signals', 'aggressive_signals', 'steady_signals', 'value_area_signals', 'actual_trades',
+  'tvbot_signals', 'coinglass_signals', 'warning_signals', 'aggressive_signals', 'steady_signals', 'value_area_signals', 'actual_trades',
   'long_liquidations', 'short_liquidations', 'volume_profile', 'top_volume_bins',
   'leverage_10x', 'leverage_25x', 'leverage_50x', 'leverage_100x', 'val_line', 'vah_line', 'model_signals'
 ];
@@ -1422,7 +1422,10 @@ function tradeMarkerTip(marker) {
     if (marker.status) details.push('处理状态 ' + (statusLabels[marker.status] || marker.status));
     if (marker.source_exchange) details.push('信号来源 ' + marker.source_exchange.toUpperCase());
     if (marker.order_intent) details.push('意图 ' + marker.order_intent);
-    return tradeExchangeLabel(marker.exchange || tradeView.exchange) + ' 历史信号 · ' + (marker.operation === 'close' ? '平仓' : '开仓') + (marker.side === 'short' ? '空单' : '多单') + '\n时间 ' + when(marker.time_iso) + '\n信号价 ' + money(marker.price) + (details.length ? '\n' + details.join('\n') : '') + '\n该标记表示信号记录，不代表实际成交';
+    const label = marker.kind === 'coinglass'
+      ? window.BubbleChart.tradeMarkerLabel(marker)
+      : (marker.operation === 'close' ? '平仓' : '开仓') + (marker.side === 'short' ? '空单' : '多单');
+    return tradeExchangeLabel(marker.exchange || tradeView.exchange) + ' 历史信号 · ' + label + '\n时间 ' + when(marker.time_iso) + '\n信号价 ' + money(marker.price) + (details.length ? '\n' + details.join('\n') : '') + '\n该标记表示信号记录，不代表实际成交';
   }
   if (marker.phase === 'alert' || marker.phase === 'alert_signal') {
     const details = [];
@@ -1475,7 +1478,7 @@ function drawTradeMarkers(plot, markers, range, scale, y, left, candleRight, top
     const isAlertSignal = marker.phase === 'alert_signal';
     const long = marker.side === 'long';
     const closing = marker.phase === 'exit' || ((isSignal || isAlertSignal) && marker.operation === 'close');
-    const color = isAlert ? '#fbbf24' : isAlertSignal ? (marker.kind === 'steady' ? '#1d4ed8' : '#38bdf8') : isSignal ? '#a78bfa' : (closing ? '#f5c400' : (long ? '#2dd4bf' : '#fb7185'));
+    const color = isAlert ? '#fbbf24' : isAlertSignal ? (marker.kind === 'steady' ? '#1d4ed8' : '#38bdf8') : isSignal ? (marker.kind === 'coinglass' ? '#c084fc' : '#a78bfa') : (closing ? '#f5c400' : (long ? '#2dd4bf' : '#fb7185'));
     const markerAttrs = isAlert ? { 'data-alert-marker': marker.id } : isAlertSignal ? { 'data-alert-signal-marker': marker.id } : isSignal ? { 'data-signal-marker': marker.id } : { 'data-trade-marker': marker.id };
     const group = svgNode('g', Object.assign(markerAttrs, { 'data-tip': tradeMarkerTip(marker), 'data-marker-kind': marker.kind || '' }));
     if (marker.selected) group.appendChild(svgNode('rect', { x: labelX - labelWidth / 2 - 3, y: labelCenterY - 12, width: labelWidth + 6, height: 24, fill: 'none', stroke: '#f8fafc', 'stroke-width': 2, rx: 5, opacity: .95 }));
@@ -1699,7 +1702,7 @@ function draw(view, map, signal, volume) {
   const signalText = historicalSignalView.loading && historicalSignalView.symbol === symbol
     ? ' · TVBot历史信号加载中'
     : historicalSignalView.loaded && historicalSignalView.symbol === symbol
-      ? ' · TVBot历史信号 ' + visibleSignalRows.length + '条 · 屏内 ' + signalMarkers.visible + '组 · 视野外 ' + signalMarkers.outside + '组' + (historicalSignalView.truncated ? ' · 仅显示最近100条' : '')
+      ? ' · 历史信号 ' + visibleSignalRows.length + '条 · 屏内 ' + signalMarkers.visible + '组 · 视野外 ' + signalMarkers.outside + '组' + (historicalSignalView.truncated ? ' · 仅显示最近100条' : '')
       : '';
   const alertText = historicalAlertView.loading && historicalAlertView.symbol === symbol
     ? ' · 最近30天报警与策略信号加载中 ' + historicalAlertView.rows.length + '/' + Math.min(100, historicalAlertView.total || 100) + '条'

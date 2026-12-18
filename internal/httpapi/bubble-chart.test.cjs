@@ -76,6 +76,19 @@ test('historical TVBot signals keep intent distinct from actual trade points', (
   assert.equal(markers[0].actual_order, false);
 });
 
+test('Coinglass markers keep all four labels and do not collapse into TVBot markers', () => {
+  const rows = [['long', 'open'], ['short', 'open'], ['long', 'close'], ['short', 'close']]
+    .map(([side, operation], index) => ({
+      signal_id: 'coinglass-' + index, market_strategy: 'quantglass', coinpair: 'ETHUSDT',
+      position_side: side, position_effect: operation, accepted_at: '2026-01-01T00:01:00Z', price: 100
+    }));
+  const markers = B.normalizeSignalMarkers([...rows, { ...rows[0], signal_id: 'tvbot', market_strategy: '' }], 'ETHUSDT');
+  const collapsed = B.collapseTradeMarkers(markers, 60000);
+  assert.deepEqual(collapsed.map(B.tradeMarkerLabel), ['Coinglass开多', 'Coinglass开空', 'Coinglass平多', 'Coinglass平空', '信开多']);
+  assert.deepEqual(B.filterChartMarkers(collapsed, { coinglass_signals: false }).map(B.tradeMarkerLabel), ['信开多']);
+  assert.equal(B.filterChartMarkers(collapsed, { tvbot_signals: false }).length, 4);
+});
+
 test('stored alert history maps alarms and strategy signals separately from execution', () => {
   const markers = B.normalizeAlertHistoryMarkers([
     { type: 'alert', event_at: '2026-01-01T00:01:00Z', alert: { id: 'alarm-1', symbol: 'BTCUSDT', side: 'long', trade_side: 'long', triggered_at: '2026-01-01T00:01:00Z', reference_price: 100, status: 'aggressive', notional_usd: 1200, event_count: 3 } },

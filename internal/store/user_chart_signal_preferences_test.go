@@ -87,7 +87,7 @@ INSERT INTO user_chart_signal_preferences VALUES('alice',1,0,1,1,1,1,17);`)
 			}
 			defer s.Close()
 			preferences, err := s.LoadUserChartSignalPreferences(ctx, "alice")
-			if err != nil || preferences.WarningSignals || preferences.UpdatedAt != 17 || !preferences.UpCandles || !preferences.DownCandles || !preferences.LongLiquidations || !preferences.ShortLiquidations || !preferences.VolumeProfile || !preferences.TopVolumeBins || !preferences.Leverage10x || !preferences.Leverage25x || !preferences.Leverage50x || !preferences.Leverage100x || !preferences.ValLine || !preferences.VahLine || !preferences.ModelSignals {
+			if err != nil || preferences.WarningSignals || !preferences.CoinglassSignals || preferences.UpdatedAt != 17 || !preferences.UpCandles || !preferences.DownCandles || !preferences.LongLiquidations || !preferences.ShortLiquidations || !preferences.VolumeProfile || !preferences.TopVolumeBins || !preferences.Leverage10x || !preferences.Leverage25x || !preferences.Leverage50x || !preferences.Leverage100x || !preferences.ValLine || !preferences.VahLine || !preferences.ModelSignals {
 				t.Fatalf("legacy preferences were not preserved/upgraded: %+v err=%v", preferences, err)
 			}
 		})
