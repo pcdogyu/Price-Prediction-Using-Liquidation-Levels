@@ -1527,9 +1527,9 @@ function drawLiquidationBiasArrow(svg, plot, map, currentPrice, y, low, high, la
   const upward = map.liquidation_direction === 'up';
   if (!upward && map.liquidation_direction !== 'down') return;
   const color = upward ? '#22c55e' : '#ef4444';
-  if (upward) {
+  {
     const arrow = svgNode('path', {
-      d: 'M 0 -.5 L .5 -.05 H .18 V .5 H -.18 V -.05 H -.5 Z',
+      d: upward ? 'M 0 -.5 L .5 -.05 H .18 V .5 H -.18 V -.05 H -.5 Z' : 'M 0 .5 L .5 .05 H .18 V -.5 H -.18 V .05 H -.5 Z',
       fill: color,
       opacity: .3,
       'pointer-events': 'none',
