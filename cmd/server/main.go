@@ -39,9 +39,15 @@ import (
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "import-coinglass" {
 		dir := config.Load().CoinGlassCaptureDir
-		sources := append([]string{dir}, os.Args[2:]...)
+		args := os.Args[2:]
+		importArchive := coinglass.ImportArchive
+		if len(args) > 0 && args[0] == "--remove-json" {
+			args = args[1:]
+			importArchive = coinglass.MigrateArchive
+		}
+		sources := append([]string{dir}, args...)
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		added, err := coinglass.ImportArchive(ctx, dir, sources...)
+		added, err := importArchive(ctx, dir, sources...)
 		cancel()
 		fmt.Printf("CoinGlass archive: %d capture files imported\n", added)
 		if err != nil {

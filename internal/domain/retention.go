@@ -20,8 +20,8 @@ const (
 	// AnalysisCacheRetentionDays keeps stale fallback results available for a
 	// bounded period while removing cache payloads that can no longer be useful.
 	AnalysisCacheRetentionDays = 30
-	// CoinGlassCaptureRetention bounds the raw capture files kept on disk.
-	CoinGlassCaptureRetention = 72 * time.Hour
+	// CoinGlassCaptureRetention bounds the SQLite history by capture time.
+	CoinGlassCaptureRetention = 90 * 24 * time.Hour
 	// DatabaseCompactMinimumFreeBytes is how much freed space retention must
 	// accumulate before the maintenance window rewrites the database to reclaim it.
 	DatabaseCompactMinimumFreeBytes int64 = 512 << 20

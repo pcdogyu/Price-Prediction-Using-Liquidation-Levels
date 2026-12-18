@@ -79,6 +79,9 @@ func TestLiquidationMapServesHistoricalSnapshotWhileRefreshIsPending(t *testing.
 			t.Fatal(err)
 		}
 	}
+	if count, err := coinglass.MigrateArchive(context.Background(), dir, dir); err != nil || count != 2 {
+		t.Fatalf("migrate %d: %v", count, err)
+	}
 	srv.cg = coinglass.New("", dir)
 	started := make(chan string, 1)
 	srv.cgCapture = func(_ context.Context, symbol string) (coinglass.Result, error) {

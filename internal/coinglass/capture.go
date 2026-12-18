@@ -2,6 +2,7 @@ package coinglass
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,16 +30,16 @@ var (
 )
 
 type Capturer struct {
-	debugURL      string
-	dir           string
-	client        *http.Client
-	mu            sync.Mutex
-	latestMu      sync.Mutex
-	latestInfo    os.FileInfo
-	latestResult  Result
-	historyMu     sync.Mutex
-	historyLoaded time.Time
-	historyMaps   map[string]ParsedResponse
+	debugURL            string
+	dir                 string
+	client              *http.Client
+	mu                  sync.Mutex
+	latestMu            sync.Mutex
+	latestInfo          os.FileInfo
+	latestResult        Result
+	latestArchiveName   string
+	latestArchiveCount  int
+	latestArchiveResult Result
 }
 
 type Response struct {
@@ -158,62 +159,6 @@ func (c *Capturer) capture(ctx context.Context, rawSymbols ...string) (Result, e
 
 const capturePrefix = "coinglass-"
 
-// PruneCaptures deletes the timestamped capture files written before now minus
-// keep and reports how many went away. latest.json is the live pointer the map
-// page reads, so it is never touched, and a missing directory is not an error.
-func PruneCaptures(dir string, now time.Time, keep time.Duration) (int, error) {
-	return pruneCaptures(dir, now, keep, nil)
-}
-
-func pruneCaptures(dir string, now time.Time, keep time.Duration, beforeRemove func(string) error) (int, error) {
-	if strings.TrimSpace(dir) == "" {
-		return 0, nil
-	}
-	if keep <= 0 {
-		return 0, errors.New("coinglass capture retention must be positive")
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("read coinglass capture directory: %w", err)
-	}
-	cutoff := now.Add(-keep)
-	removed := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !isCaptureName(entry.Name()) {
-			continue
-		}
-		info, infoErr := entry.Info()
-		if infoErr != nil || info.ModTime().After(cutoff) {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		if beforeRemove != nil {
-			if err := beforeRemove(path); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				return removed, fmt.Errorf("archive coinglass capture %s: %w", entry.Name(), err)
-			}
-		}
-		if removeErr := os.Remove(path); removeErr != nil {
-			if errors.Is(removeErr, os.ErrNotExist) {
-				continue
-			}
-			return removed, fmt.Errorf("delete coinglass capture %s: %w", entry.Name(), removeErr)
-		}
-		removed++
-	}
-	return removed, nil
-}
-
-// Prune applies PruneCaptures to the directory this capturer writes into.
-func (c *Capturer) Prune(now time.Time, keep time.Duration) (int, error) {
-	return PruneCaptures(c.dir, now, keep)
-}
-
 // isCaptureName matches only the timestamped captures, never latest.json.
 func isCaptureName(name string) bool {
 	return len(name) > len(capturePrefix)+len(".json") && strings.HasPrefix(name, capturePrefix) && strings.HasSuffix(name, ".json")
@@ -240,6 +185,15 @@ func (c *Capturer) Latest() (Result, error) {
 func (c *Capturer) latestCapture() (Result, error) {
 	c.latestMu.Lock()
 	defer c.latestMu.Unlock()
+
+	result, err := c.latestArchivedCapture()
+	if err == nil || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, sql.ErrNoRows)) {
+		return result, err
+	}
+	return c.legacyLatestCapture()
+}
+
+func (c *Capturer) legacyLatestCapture() (Result, error) {
 	file, err := os.Open(filepath.Join(c.dir, "latest.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -414,54 +368,6 @@ func parsedMapSucceeded(item ParsedResponse) bool {
 		}
 	}
 	return false
-}
-
-func (c *Capturer) latestHistoricalMap(symbol string) (ParsedResponse, bool, error) {
-	c.historyMu.Lock()
-	defer c.historyMu.Unlock()
-	now := time.Now()
-	if c.historyMaps == nil || now.Sub(c.historyLoaded) >= time.Minute {
-		maps := make(map[string]ParsedResponse)
-		entries, err := os.ReadDir(c.dir)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return ParsedResponse{}, false, fmt.Errorf("read CoinGlass capture history: %w", err)
-		}
-		for index := len(entries) - 1; index >= 0; index-- {
-			entry := entries[index]
-			if entry.IsDir() || !isCaptureName(entry.Name()) {
-				continue
-			}
-			info, err := entry.Info()
-			if err != nil || now.Sub(info.ModTime()) > domain.CoinGlassCaptureRetention {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(c.dir, entry.Name()))
-			if err != nil {
-				continue
-			}
-			var capture Result
-			if json.Unmarshal(data, &capture) != nil {
-				continue
-			}
-			for _, item := range capture.Parsed {
-				key := strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(item.Symbol)), "USDT")
-				if key == "" || item.Scope != "binance" {
-					continue
-				}
-				if _, exists := maps[key]; exists || !parsedMapSucceeded(item) {
-					continue
-				}
-				if item.CapturedAt.IsZero() {
-					item.CapturedAt = capture.CapturedAt
-				}
-				maps[key] = item
-			}
-		}
-		c.historyMaps = maps
-		c.historyLoaded = now
-	}
-	item, ok := c.historyMaps[symbol]
-	return item, ok, nil
 }
 
 func liquidationDirection(bins []domain.MapBin, markPrice float64) (aboveUSD, belowUSD float64, direction string) {
@@ -686,21 +592,23 @@ func (c *Capturer) save(ctx context.Context, result Result) (string, error) {
 	if previous, err := c.latestCapture(); err == nil {
 		result.Parsed = mergeParsedResponses(previous.Parsed, result.Parsed, previous.CapturedAt)
 	}
-	name := capturePrefix + result.CapturedAt.Format("20060102T150405.000000000Z") + ".json"
+	cutoff := result.CapturedAt.Add(-domain.CoinGlassCaptureRetention)
+	result.Parsed = slices.DeleteFunc(result.Parsed, func(item ParsedResponse) bool {
+		return !item.CapturedAt.IsZero() && item.CapturedAt.Before(cutoff)
+	})
+	name := captureFilename(result.CapturedAt)
 	path := filepath.Join(c.dir, name)
-	result.File = path
-	data, err := json.MarshalIndent(result, "", "  ")
+	archivePath := filepath.Join(c.dir, archiveName)
+	result.File = archivePath
+	data, err := json.Marshal(result)
 	if err != nil {
 		return "", fmt.Errorf("encode capture: %w", err)
 	}
-	if err = atomicWrite(path, data); err != nil {
-		return "", fmt.Errorf("write capture: %w", err)
+	// Stage a retryable file. A failed or interrupted SQLite write leaves it
+	// available for maintenance; a committed capture needs no raw file.
+	if err := atomicWrite(path, data); err != nil {
+		return "", fmt.Errorf("stage CoinGlass capture: %w", err)
 	}
-	if err = atomicWrite(filepath.Join(c.dir, "latest.json"), data); err != nil {
-		return "", fmt.Errorf("write latest capture: %w", err)
-	}
-	// Keep persisting after a client disconnects. The timestamped JSON is
-	// available for retry by import or maintenance if the archive is offline.
 	archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	db, err := openArchive(c.dir)
@@ -711,7 +619,10 @@ func (c *Capturer) save(ctx context.Context, result Result) (string, error) {
 	if _, err := archiveCapture(archiveCtx, db, name, result); err != nil {
 		return "", fmt.Errorf("save CoinGlass archive: %w", err)
 	}
-	return path, nil
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("remove committed CoinGlass JSON: %w", err)
+	}
+	return archivePath, nil
 }
 
 func atomicWrite(path string, data []byte) error {

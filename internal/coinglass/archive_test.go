@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
 
 func TestArchiveImportKeepsAllLevelsAndCaptureTimes(t *testing.T) {
@@ -80,5 +82,48 @@ func TestArchiveAndPrunePreservesUnreadableHistory(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestArchiveRetentionUsesSymbolTimeAndKeepsSharedPayload(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	old := now.Add(-domain.CoinGlassCaptureRetention - time.Second)
+	cutoff := now.Add(-domain.CoinGlassCaptureRetention)
+	shared := json.RawMessage(`{"lastPrice":100,"liqMapV2":{"90":[[0,100,10]]}}`)
+	expiring := json.RawMessage(`{"lastPrice":100,"liqMapV2":{"91":[[0,200,10]]}}`)
+	snapshot := func(symbol string, stamp time.Time, data json.RawMessage) ParsedResponse {
+		return ParsedResponse{Symbol: symbol, Scope: "binance", Code: "0", Success: true, CapturedAt: stamp, Data: data}
+	}
+	db, err := openArchive(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, result := range []Result{
+		{CapturedAt: old, Parsed: []ParsedResponse{snapshot("BTC", old, shared), snapshot("ETH", old, expiring)}},
+		{CapturedAt: now, Parsed: []ParsedResponse{snapshot("BTC", cutoff, shared), snapshot("ETH", old, expiring)}},
+	} {
+		if _, err := archiveCapture(ctx, db, captureFilename(result.CapturedAt), result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := New("", dir)
+	if result, err := c.Latest(); err != nil || len(result.Parsed) != 2 {
+		t.Fatalf("warm archive cache: %+v, %v", result, err)
+	}
+	if removed, err := c.ArchiveAndPrune(ctx, now, domain.CoinGlassCaptureRetention); removed != 3 || err != nil {
+		t.Fatalf("removed=%d: %v", removed, err)
+	}
+	result, err := c.Latest()
+	if err != nil || len(result.Parsed) != 1 || result.Parsed[0].Symbol != "BTC" || !result.Parsed[0].CapturedAt.Equal(cutoff) {
+		t.Fatalf("retained capture: %+v, %v", result, err)
+	}
+	for _, table := range []string{"payload", "bin", "snapshot", "capture_file"} {
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("%s retains %d rows, expected 1: %v", table, count, err)
+		}
 	}
 }

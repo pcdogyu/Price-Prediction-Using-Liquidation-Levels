@@ -651,7 +651,7 @@ func (s *Service) runDailyMaintenanceCycle(ctx context.Context) error {
 		failed = true
 		s.log.Warn("coinglass capture cleanup failed", "error", err)
 	} else if removed > 0 {
-		s.log.Info("coinglass capture cleanup", "removed", removed, "retention", domain.CoinGlassCaptureRetention)
+		s.log.Info("coinglass archive retention", "snapshots_removed", removed, "retention", domain.CoinGlassCaptureRetention)
 	}
 	compact, err := s.store.Compact(ctx, domain.DatabaseCompactMinimumFreeBytes)
 	if err != nil && ctx.Err() == nil {

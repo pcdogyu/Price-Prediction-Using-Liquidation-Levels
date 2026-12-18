@@ -18,8 +18,8 @@ import (
 )
 
 // TestDailyMaintenanceBoundsCapturesAndGammaHistory is the disk-hygiene contract:
-// the browser captures and the Deribit Gamma history both stay inside their
-// rolling window, and the live capture pointer survives the sweep.
+// browser captures move into SQLite and Deribit Gamma history stays inside
+// its rolling window.
 func TestDailyMaintenanceBoundsCapturesAndGammaHistory(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -73,9 +73,12 @@ func TestDailyMaintenanceBoundsCapturesAndGammaHistory(t *testing.T) {
 		t.Fatalf("expired capture survived maintenance: %v", statErr)
 	}
 	for _, path := range []string{current, latest} {
-		if _, statErr := os.Stat(path); statErr != nil {
-			t.Fatalf("%s must survive: %v", path, statErr)
+		if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("%s should be removed after archival: %v", path, statErr)
 		}
+	}
+	if currentCapture, err := s.cg.Latest(); err != nil || !currentCapture.CapturedAt.Equal(now.Add(-time.Minute)) {
+		t.Fatalf("latest capture after cleanup: %+v %v", currentCapture, err)
 	}
 	points, err := st.OptionGammaHistory(ctx, "BTCUSDT", now.Add(-time.Duration(domain.OptionGammaMaxHours)*time.Hour), now)
 	if err != nil || len(points) != 2 || !points[0].Time.Equal(archivePoint.Time) || !points[1].Time.Equal(currentPoint.Time) {

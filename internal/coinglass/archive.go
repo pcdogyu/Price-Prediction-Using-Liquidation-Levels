@@ -44,6 +44,14 @@ CREATE TABLE IF NOT EXISTS snapshot (
 	PRIMARY KEY(filename, ordinal)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS snapshot_lookup ON snapshot(symbol, scope, captured_at_ns);
+CREATE INDEX IF NOT EXISTS snapshot_payload ON snapshot(payload_id);
+CREATE INDEX IF NOT EXISTS snapshot_retention ON snapshot(captured_at_ns);
+CREATE INDEX IF NOT EXISTS capture_retention ON capture_file(captured_at_ns);
+CREATE TABLE IF NOT EXISTS capture_metadata (
+	filename TEXT PRIMARY KEY REFERENCES capture_file(filename),
+	page_url TEXT NOT NULL,
+	responses_json TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bin (
 	payload_id INTEGER NOT NULL REFERENCES payload(id),
 	price_key TEXT NOT NULL,
@@ -84,6 +92,15 @@ func openArchive(dir string) (*sql.DB, error) {
 // ImportArchive copies timestamped captures from each source into the archive
 // in the live capture directory. A replay of the same files is idempotent.
 func ImportArchive(ctx context.Context, dir string, sources ...string) (int, error) {
+	return importArchive(ctx, dir, false, sources...)
+}
+
+// MigrateArchive removes only legacy JSON files whose capture is in SQLite.
+func MigrateArchive(ctx context.Context, dir string, sources ...string) (int, error) {
+	return importArchive(ctx, dir, true, sources...)
+}
+
+func importArchive(ctx context.Context, dir string, removeJSON bool, sources ...string) (int, error) {
 	if strings.TrimSpace(dir) == "" {
 		return 0, errors.New("coinglass archive directory is required")
 	}
@@ -95,6 +112,10 @@ func ImportArchive(ctx context.Context, dir string, sources ...string) (int, err
 		return 0, err
 	}
 	defer db.Close()
+	return importSources(ctx, db, removeJSON, sources...)
+}
+
+func importSources(ctx context.Context, db *sql.DB, removeJSON bool, sources ...string) (int, error) {
 	added := 0
 	var failures []error
 	for _, source := range sources {
@@ -107,10 +128,18 @@ func ImportArchive(ctx context.Context, dir string, sources ...string) (int, err
 			if err := ctx.Err(); err != nil {
 				return added, err
 			}
-			if entry.IsDir() || !isCaptureName(entry.Name()) {
+			name := entry.Name()
+			if entry.IsDir() || (!isCaptureName(name) && !(removeJSON && name == "latest.json")) {
 				continue
 			}
-			saved, err := archiveFile(ctx, db, filepath.Join(source, entry.Name()))
+			path := filepath.Join(source, name)
+			saved, err := archiveFile(ctx, db, path)
+			if err == nil && removeJSON {
+				err = os.Remove(path)
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
 			} else if saved {
@@ -135,6 +164,9 @@ func archiveFile(ctx context.Context, db *sql.DB, path string) (bool, error) {
 	if err := json.Unmarshal(raw, &capture); err != nil {
 		return false, err
 	}
+	if name == "latest.json" {
+		name = captureFilename(capture.CapturedAt)
+	}
 	return archiveCapture(ctx, db, name, capture)
 }
 
@@ -154,6 +186,15 @@ func archiveCapture(ctx context.Context, db *sql.DB, name string, capture Result
 	count, err := result.RowsAffected()
 	if err != nil || count == 0 {
 		return false, err
+	}
+	if capture.PageURL != "" || len(capture.Responses) > 0 {
+		responses, err := json.Marshal(capture.Responses)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO capture_metadata VALUES (?, ?, ?)", name, capture.PageURL, string(responses)); err != nil {
+			return false, err
+		}
 	}
 	for ordinal, item := range capture.Parsed {
 		id, mark, err := archivePayload(ctx, tx, item.Data)
@@ -237,24 +278,57 @@ func archivePayload(ctx context.Context, tx *sql.Tx, data json.RawMessage) (int6
 	return id, document.LastPrice, nil
 }
 
-// ArchiveAndPrune archives each aged file before maintenance can remove it,
-// including captures that could not be written to SQLite on their first try.
+// ArchiveAndPrune drains the legacy JSON directory before expiring old data.
 func (c *Capturer) ArchiveAndPrune(ctx context.Context, now time.Time, keep time.Duration) (int, error) {
-	var db *sql.DB
-	defer func() {
-		if db != nil {
-			db.Close()
+	if keep <= 0 {
+		return 0, errors.New("coinglass archive retention must be positive")
+	}
+	if strings.TrimSpace(c.dir) == "" {
+		return 0, nil
+	}
+	if _, err := os.Stat(c.dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
 		}
-	}()
-	return pruneCaptures(c.dir, now, keep, func(path string) error {
-		if db == nil {
-			var err error
-			db, err = openArchive(c.dir)
-			if err != nil {
-				return err
+		return 0, err
+	}
+	db, err := openArchive(c.dir)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	_, importErr := importSources(ctx, db, true, c.dir)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	cutoff := now.Add(-keep).UnixNano()
+	removed, err := tx.ExecContext(ctx, "DELETE FROM snapshot WHERE captured_at_ns < ?", cutoff)
+	if err != nil {
+		return 0, err
+	}
+	count, err := removed.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	for _, statement := range []string{
+		"DELETE FROM capture_metadata WHERE filename IN (SELECT filename FROM capture_file WHERE captured_at_ns < ?)",
+		"DELETE FROM capture_file WHERE captured_at_ns < ? AND NOT EXISTS (SELECT 1 FROM snapshot WHERE snapshot.filename = capture_file.filename)",
+	} {
+		if _, err := tx.ExecContext(ctx, statement, cutoff); err != nil {
+			return 0, err
+		}
+	}
+	if count > 0 {
+		for _, statement := range []string{
+			"DELETE FROM bin WHERE payload_id IN (SELECT id FROM payload WHERE NOT EXISTS (SELECT 1 FROM snapshot WHERE payload_id = payload.id))",
+			"DELETE FROM payload WHERE NOT EXISTS (SELECT 1 FROM snapshot WHERE payload_id = payload.id)",
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return 0, err
 			}
 		}
-		_, err := archiveFile(ctx, db, path)
-		return err
-	})
+	}
+	return int(count), errors.Join(importErr, tx.Commit())
 }
