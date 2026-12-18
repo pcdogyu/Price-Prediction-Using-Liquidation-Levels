@@ -18,6 +18,7 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/app"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/authmigration"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/authn"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/coinglass"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/dbcleanup"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
@@ -36,6 +37,19 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "import-coinglass" {
+		dir := config.Load().CoinGlassCaptureDir
+		sources := append([]string{dir}, os.Args[2:]...)
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		added, err := coinglass.ImportArchive(ctx, dir, sources...)
+		cancel()
+		fmt.Printf("CoinGlass archive: %d capture files imported\n", added)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "import CoinGlass captures: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "hash-password" {
 		hashPassword()
 		return

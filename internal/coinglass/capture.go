@@ -149,7 +149,7 @@ func (c *Capturer) capture(ctx context.Context, rawSymbols ...string) (Result, e
 	for index := range result.Parsed {
 		result.Parsed[index].CapturedAt = result.CapturedAt
 	}
-	result.File, err = c.save(result)
+	result.File, err = c.save(ctx, result)
 	if err != nil {
 		return Result{}, err
 	}
@@ -162,6 +162,10 @@ const capturePrefix = "coinglass-"
 // keep and reports how many went away. latest.json is the live pointer the map
 // page reads, so it is never touched, and a missing directory is not an error.
 func PruneCaptures(dir string, now time.Time, keep time.Duration) (int, error) {
+	return pruneCaptures(dir, now, keep, nil)
+}
+
+func pruneCaptures(dir string, now time.Time, keep time.Duration, beforeRemove func(string) error) (int, error) {
 	if strings.TrimSpace(dir) == "" {
 		return 0, nil
 	}
@@ -185,7 +189,16 @@ func PruneCaptures(dir string, now time.Time, keep time.Duration) (int, error) {
 		if infoErr != nil || info.ModTime().After(cutoff) {
 			continue
 		}
-		if removeErr := os.Remove(filepath.Join(dir, entry.Name())); removeErr != nil {
+		path := filepath.Join(dir, entry.Name())
+		if beforeRemove != nil {
+			if err := beforeRemove(path); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return removed, fmt.Errorf("archive coinglass capture %s: %w", entry.Name(), err)
+			}
+		}
+		if removeErr := os.Remove(path); removeErr != nil {
 			if errors.Is(removeErr, os.ErrNotExist) {
 				continue
 			}
@@ -666,7 +679,7 @@ func (c *Capturer) page(ctx context.Context) (target, error) {
 	return target{}, errors.New("no CoinGlass page is open in the persistent browser")
 }
 
-func (c *Capturer) save(result Result) (string, error) {
+func (c *Capturer) save(ctx context.Context, result Result) (string, error) {
 	if err := os.MkdirAll(c.dir, 0700); err != nil {
 		return "", fmt.Errorf("create capture directory: %w", err)
 	}
@@ -685,6 +698,18 @@ func (c *Capturer) save(result Result) (string, error) {
 	}
 	if err = atomicWrite(filepath.Join(c.dir, "latest.json"), data); err != nil {
 		return "", fmt.Errorf("write latest capture: %w", err)
+	}
+	// Keep persisting after a client disconnects. The timestamped JSON is
+	// available for retry by import or maintenance if the archive is offline.
+	archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	db, err := openArchive(c.dir)
+	if err != nil {
+		return "", fmt.Errorf("open CoinGlass archive: %w", err)
+	}
+	defer db.Close()
+	if _, err := archiveCapture(archiveCtx, db, name, result); err != nil {
+		return "", fmt.Errorf("save CoinGlass archive: %w", err)
 	}
 	return path, nil
 }

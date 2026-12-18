@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/coinglass"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/store"
@@ -36,8 +38,12 @@ func TestDailyMaintenanceBoundsCapturesAndGammaHistory(t *testing.T) {
 	expired := filepath.Join(captures, "coinglass-"+stamp(now.Add(-4*24*time.Hour))+".json")
 	current := filepath.Join(captures, "coinglass-"+stamp(now.Add(-time.Minute))+".json")
 	latest := filepath.Join(captures, "latest.json")
-	for _, path := range []string{expired, current, latest} {
-		if err = os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+	for path, at := range map[string]time.Time{expired: now.Add(-4 * 24 * time.Hour), current: now.Add(-time.Minute), latest: now.Add(-time.Minute)} {
+		data, err := json.Marshal(coinglass.Result{CapturedAt: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

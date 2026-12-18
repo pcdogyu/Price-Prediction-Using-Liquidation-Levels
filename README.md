@@ -261,6 +261,10 @@ systemctl start liquidation-predictor.service
 
 可选的 CoinGlass 人工登录窗口由服务器上的持久化 Chrome、Xvfb、x11vnc 和 noVNC 组成。相关 systemd 单元位于 `deploy/coinglass-*.service`；VNC、noVNC 和 Chrome CDP 分别只监听 `127.0.0.1:5900`、`127.0.0.1:6080` 和 `127.0.0.1:9222`。Nginx 的 `/liquidation/coinglass-login/` 必须通过应用的 `/api/v1/auth/check` 子请求鉴权，不能将这些端口直接暴露到公网。Chrome 登录状态保存在 `/var/lib/liquidation-predictor/coinglass-profile`，其权限应限制为服务用户可读写。登录后可由仪表盘的“抓取 CoinGlass”按钮调用 `POST /api/v1/coinglass/capture`；服务也会按照 `APP_COINGLASS_CAPTURE_INTERVAL`（默认 10 分钟）自动抓取 BTC/ETH。选择其它 Binance USDT 永续时，`/api/v1/map` 会按需请求对应的 CoinGlass Binance 图并合并到缓存；每个币对独立计算两小时有效期。每次结果保存由 CoinGlass 页面自身运行时解码得到 Binance/全交易所结构化 JSON；浏览器 Cookie 不会写入结果。清算墙按 10x/25x/50x/100x 分色显示，同时列出多头与空头清算强度 Top 3 价格。每次抓取还会以该快照现价分别汇总上下方清算金额：下方更大时显示绿色向上箭头，上方更大时显示红色向下箭头；金额相等时不显示方向箭头，方向仅随下一次 CoinGlass 抓取重新计算。该接口只提供两小时内的 CoinGlass 数据，过期或解析不可用时返回 503，不回退本地估算地图。原始抓取文件只保留最近 3 天，由每日维护窗口删除，`latest.json` 作为实时指针不参与清理，避免抓取目录无限增长。
 
+每次成功抓取也会写入抓取目录下独立的 `coinglass-history.sqlite`。库内长期保留 Binance 和全交易所的完整清算分布，维护窗口在确认原始快照入库后才清理过期 JSON。相同响应内容只保存一份，`snapshot` 仍记录每次出现的位置和币对自身的采集时间，`capture_file` 记录整份快照的采集时间。时间字段 `captured_at_ns` 使用 UTC Unix 纳秒。回测可从 `bin_rows` 查询 Binance 每档价位的原始杠杆和金额，或解压 `payload.json_gzip` 取得 Binance、全交易所的原始响应数据。
+
+补录历史快照时，从服务工作目录以服务用户运行 `./liquidation-predictor import-coinglass [额外快照目录...]`。命令总会读取当前 `APP_COINGLASS_CAPTURE_DIR`，指定额外目录时一并导入。重复执行会跳过已入库的文件。
+
 每天北京时间 03:30（服务启动后立即先执行一次）自动完成一次数据库与磁盘清理：按各自保留期分批删除 K 线、清算事件、盘口快照、墙事件、市场指标、报警与信号；Deribit 期权 Gamma 会先删除 3 天外数据，近 24 小时按 1 分钟时间槽去重，再把 24 小时外的数据只保留整点和半点值。随后删除超过 3 天的 CoinGlass 原始抓取文件，最后把 WAL 检查点回主库并更新查询计划器统计。只有当删除释放的空闲页累计达到 512 MB 时才执行一次 `VACUUM` 真正回收磁盘空间，避免每天重写整库。清理按每批最多 2000 行分批提交，不会长时间阻塞实时采集；任何一步失败只记录 WARN 日志，不影响服务运行。
 
 SQLite 在线备份示例：

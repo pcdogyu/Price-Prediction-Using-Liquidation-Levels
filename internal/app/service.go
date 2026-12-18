@@ -646,9 +646,7 @@ func (s *Service) runDailyMaintenanceCycle(ctx context.Context) error {
 			s.log.Info("tvbot retention cleanup", "trade_monitor_events_removed", tradeMonitorEvents, "analysis_cache_removed", analysisCache, "trade_monitor_retention_days", domain.TradeMonitorEventRetentionDays, "analysis_cache_retention_days", domain.AnalysisCacheRetentionDays)
 		}
 	}
-	// The captures the CoinGlass browser writes are only read through
-	// latest.json, so anything past the rolling window is pure disk pressure.
-	removed, err := coinglass.PruneCaptures(s.cfg.CoinGlassCaptureDir, started, domain.CoinGlassCaptureRetention)
+	removed, err := s.cg.ArchiveAndPrune(ctx, started, domain.CoinGlassCaptureRetention)
 	if err != nil && ctx.Err() == nil {
 		failed = true
 		s.log.Warn("coinglass capture cleanup failed", "error", err)
