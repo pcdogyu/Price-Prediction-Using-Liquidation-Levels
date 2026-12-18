@@ -211,7 +211,7 @@ func TestValueAreaBacktestUsesGammaAndRearmsAfterCloseOnlyCrossing(t *testing.T)
 	base := time.Date(2026, 10, 26, 3, 0, 0, 0, time.UTC)
 	val, vah := 100.0, 110.0
 	snapshots := []domain.VolumeProfileSnapshot{{
-		Symbol: "BTCUSDT", Time: base.Add(-time.Minute), SessionStart: base.Add(-time.Hour),
+		Symbol: "BTCUSDT", Time: base.Add(-time.Minute), SessionStart: base.Truncate(24 * time.Hour),
 		VAL: val, VAH: vah, Complete: true,
 	}}
 	negative, positive := -0.5, 0.5
@@ -235,7 +235,7 @@ func TestValueAreaBacktestAdaptiveModeRequiresTradesForNegativeGamma(t *testing.
 	base := time.Date(2026, 10, 26, 4, 0, 0, 0, time.UTC)
 	val, vah := 100.0, 110.0
 	snapshots := []domain.VolumeProfileSnapshot{{
-		Symbol: "BTCUSDT", Time: base.Add(-time.Minute), SessionStart: base.Add(-time.Hour),
+		Symbol: "BTCUSDT", Time: base.Add(-time.Minute), SessionStart: base.Truncate(24 * time.Hour),
 		VAL: val, VAH: vah, Complete: true,
 	}}
 
@@ -261,5 +261,23 @@ func TestValueAreaBacktestAdaptiveModeRequiresTradesForNegativeGamma(t *testing.
 	)
 	if len(negativeSignals) != 0 {
 		t.Fatalf("candle closes cannot confirm a negative Gamma crossing: %+v", negativeSignals)
+	}
+}
+
+func TestValueAreaBacktestDiscardsSnapshotAtSessionReset(t *testing.T) {
+	reset := time.Date(2026, 12, 18, 14, 30, 0, 0, time.UTC)
+	snapshots := []domain.VolumeProfileSnapshot{
+		{Symbol: "BTCUSDT", Time: reset.Add(-time.Minute), SessionStart: reset.Truncate(24 * time.Hour), VAL: 100, VAH: 110, Complete: true},
+		{Symbol: "BTCUSDT", Time: reset.Add(time.Minute), SessionStart: reset, VAL: 101, VAH: 109, Complete: true},
+	}
+	candles := []domain.Candle{
+		{Time: reset.Add(-time.Minute), Close: 105},
+		{Time: reset, Close: 111},
+		{Time: reset.Add(time.Minute), Close: 105},
+		{Time: reset.Add(2 * time.Minute), Close: 111},
+	}
+	signals := valueAreaBacktestSignalsWithWindow("BTCUSDT", candles, snapshots, nil, candles[0].Time, candles[3].Time, nil)
+	if len(signals) != 1 || !signals[0].CreatedAt.Equal(candles[3].Time) || signals[0].Side != "short" {
+		t.Fatalf("expected only a crossing against the new session: %+v", signals)
 	}
 }

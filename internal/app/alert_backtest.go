@@ -522,8 +522,7 @@ func valueAreaBacktestSignalsWithWindow(symbol string, candles []domain.Candle, 
 func valueAreaBacktestSignalsWithMode(symbol string, candles []domain.Candle, snapshots []domain.VolumeProfileSnapshot, gammaPoints []domain.OptionGammaPoint, from, to time.Time, window *valuearea.TradingWindow, mode valuearea.StrategyMode) []domain.TradeSignal {
 	engine := valuearea.New()
 	profileIndex, gammaIndex := 0, 0
-	var profile domain.VolumeProfile
-	var haveProfile bool
+	var snapshot domain.VolumeProfileSnapshot
 	gamma := domain.AlertGamma{AnchorSymbol: symbol, State: "unavailable"}
 	signals := []domain.TradeSignal{}
 	for _, candle := range candles {
@@ -534,8 +533,7 @@ func valueAreaBacktestSignalsWithMode(symbol string, candles []domain.Candle, sn
 			continue
 		}
 		for profileIndex < len(snapshots) && !snapshots[profileIndex].Time.After(candle.Time) {
-			profile = volumeProfileFromSnapshot(snapshots[profileIndex])
-			haveProfile = true
+			snapshot = snapshots[profileIndex]
 			profileIndex++
 		}
 		for gammaIndex < len(gammaPoints) && !gammaPoints[gammaIndex].Time.After(candle.Time) {
@@ -546,8 +544,9 @@ func valueAreaBacktestSignalsWithMode(symbol string, candles []domain.Candle, sn
 			}
 			gammaIndex++
 		}
-		if !haveProfile {
-			profile = domain.VolumeProfile{Symbol: symbol, State: "unavailable"}
+		profile := domain.VolumeProfile{Symbol: symbol, State: "unavailable"}
+		if replayValueAreaSnapshotUsable(snapshot, candle.Time) {
+			profile = volumeProfileFromSnapshot(snapshot)
 		}
 		tick := domain.PriceTick{TradeID: candle.Time.UnixMilli(), Symbol: symbol, Time: candle.Time, Price: candle.Close}
 		signal, ok := engine.ProcessWithMode(tick, profile, gamma, mode)

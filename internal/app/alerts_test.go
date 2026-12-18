@@ -13,6 +13,7 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/store"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/volumeprofile"
 )
 
 func alertTestService(t *testing.T, name string) (*Service, config.Config, *store.Store) {
@@ -51,7 +52,11 @@ func TestAdaptiveValueAreaPersistsShadowReplayWithoutOrders(t *testing.T) {
 	window := svc.alerts.valueAreaWindowSnapshot()
 	window.StartMinute, window.EndMinute = 0, 24*60
 	svc.alerts.setValueAreaWindow(window)
-	now := time.Now().UTC().Add(-time.Minute)
+	now := time.Now().UTC()
+	session, err := volumeprofile.SessionAt(now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gamma, val, vah := -0.5, 100.0, 110.0
 	if err := st.SaveOptionGamma(ctx, domain.OptionGammaPoint{
 		Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", Time: now, Gamma: &gamma, State: "ok", Contracts: 80,
@@ -60,7 +65,7 @@ func TestAdaptiveValueAreaPersistsShadowReplayWithoutOrders(t *testing.T) {
 	}
 	svc.volumeProfileCache = map[string]valueAreaProfileCache{
 		"BTCUSDT": {
-			profile: domain.VolumeProfile{Symbol: "BTCUSDT", State: "ok", VAL: &val, VAH: &vah, SessionStart: now.Add(-time.Hour)},
+			profile: domain.VolumeProfile{Symbol: "BTCUSDT", State: "ok", VAL: &val, VAH: &vah, SessionStart: session.Start, SessionEnd: session.End},
 			next:    time.Now().Add(time.Minute),
 		},
 	}

@@ -10,22 +10,21 @@ test('candle range uses 10% padding, flat-price minimum span and valid candles o
   assert.deepEqual(B.candleRange([{ low: NaN, high: 1 }, { low: 0, high: 0 }, { low: 2, high: 1 }]), null);
 });
 
-test('historical volume profile estimates visible-window totals from candle typical prices', () => {
-  const profile = B.buildWindowVolumeProfile([
-    { time: '2026-12-03T10:00:00Z', low: 98, high: 102, close: 100, volume_usd: 100 },
-    { time: '2026-12-03T10:01:00Z', low: 99, high: 103, close: 102, volume_usd: 250 },
-    { time: '2026-12-03T10:02:00Z', low: 100, high: 104, close: 103, volume_usd: 50 },
-    { time: '2026-12-03T10:03:00Z', low: 0, high: 0, close: 0, volume_usd: 999 }
-  ], 'ethusdt');
-  assert.equal(profile.source, 'binance_usdm_kline_estimate');
-  assert.equal(profile.state, 'estimated');
-  assert.equal(profile.symbol, 'ETHUSDT');
-  assert.equal(profile.bins.length, 24);
-  assert.equal(profile.total_volume_usd, 400);
-  assert.ok(Math.abs(profile.bins.reduce((total, bin) => total + bin.volume_usd, 0) - 400) < 1e-9);
-  assert.equal(profile.bins.find(bin => bin.volume_rank === 1).volume_usd, 250);
-  assert.ok(profile.val < profile.vah);
-  assert.equal(B.buildWindowVolumeProfile([{ time: 'invalid', low: 1, high: 2, close: 1.5, volume_usd: 10 }], 'ETHUSDT'), null);
+test('session volume accepts only the selected symbol and the current half-open time window', () => {
+  const start = Date.parse('2026-12-03T00:00:00Z');
+  const reset = Date.parse('2026-12-03T14:30:00Z');
+  const profile = {
+    symbol: 'ETHUSDT', session_start: new Date(start).toISOString(),
+    session_end: new Date(reset).toISOString(), next_reset: new Date(reset).toISOString(),
+    state: 'backfilling', total_volume_usd: 400
+  };
+  assert.equal(B.currentSessionVolume(profile, 'ETHUSDT', start), profile);
+  assert.equal(B.currentSessionVolume(profile, 'ETHUSDT', reset - 1), profile);
+  assert.equal(B.currentSessionVolume(profile, 'ETHUSDT', start - 1), null);
+  assert.equal(B.currentSessionVolume(profile, 'ETHUSDT', reset), null);
+  assert.equal(B.currentSessionVolume(profile, 'BTCUSDT', start), null);
+  assert.equal(B.currentSessionVolume({ ...profile, next_reset: 'invalid' }, 'ETHUSDT', start), null);
+  assert.equal(B.currentSessionVolume(null, 'ETHUSDT', start), null);
 });
 
 test('tiny events survive, IDs dedupe, symbols and invalid events cannot leak', () => {

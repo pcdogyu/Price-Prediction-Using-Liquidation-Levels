@@ -417,7 +417,8 @@ func (rtm *alertRuntime) processValueAreaTrades(ctx context.Context, symbol stri
 			TradeID: trade.ID, Symbol: trade.Symbol, Time: trade.Time.UTC(), Price: trade.Price,
 			Quantity: trade.Quantity, BuyerIsMaker: trade.BuyerIsMaker,
 		}
-		if mode == valuearea.StrategyModeAdaptive && !window.Contains(tick.Time) {
+		if tick.Time.Before(profile.SessionStart) || !tick.Time.Before(profile.SessionEnd) ||
+			(mode == valuearea.StrategyModeAdaptive && !window.Contains(tick.Time)) {
 			rtm.valueArea.Reset(symbol)
 			continue
 		}

@@ -976,7 +976,7 @@ func (s *Service) currentVolumeProfile(ctx context.Context, symbol string) (doma
 	symbol = strings.ToUpper(strings.TrimSpace(symbol))
 	now := time.Now().UTC()
 	s.volumeProfileCacheMu.Lock()
-	if cached, ok := s.volumeProfileCache[symbol]; ok && now.Before(cached.next) {
+	if cached, ok := s.volumeProfileCache[symbol]; ok && now.Before(cached.next) && now.Before(cached.profile.SessionEnd) {
 		profile := cached.profile
 		s.volumeProfileCacheMu.Unlock()
 		return profile, nil

@@ -224,19 +224,23 @@ func applyReplayValueArea(market alert.MarketContext, profiles []domain.VolumePr
 		return market
 	}
 	snapshot := profiles[index]
-	if !snapshot.Complete || snapshot.Time.IsZero() || at.Before(snapshot.Time) || at.Sub(snapshot.Time) > valueAreaProfileMaxAge ||
-		snapshot.VAL <= 0 || snapshot.VAH < snapshot.VAL || math.IsNaN(snapshot.VAL) || math.IsInf(snapshot.VAL, 0) ||
-		math.IsNaN(snapshot.VAH) || math.IsInf(snapshot.VAH, 0) {
-		return market
-	}
-	session, err := volumeprofile.SessionAt(at)
-	if err != nil || !snapshot.SessionStart.Equal(session.Start) {
+	if !replayValueAreaSnapshotUsable(snapshot, at) {
 		return market
 	}
 	market.ValueAreaVAL = snapshot.VAL
 	market.ValueAreaVAH = snapshot.VAH
 	market.ValueAreaReady = true
 	return market
+}
+
+func replayValueAreaSnapshotUsable(snapshot domain.VolumeProfileSnapshot, at time.Time) bool {
+	if !snapshot.Complete || snapshot.Time.IsZero() || at.Before(snapshot.Time) || at.Sub(snapshot.Time) > valueAreaProfileMaxAge ||
+		snapshot.VAL <= 0 || snapshot.VAH < snapshot.VAL || math.IsNaN(snapshot.VAL) || math.IsInf(snapshot.VAL, 0) ||
+		math.IsNaN(snapshot.VAH) || math.IsInf(snapshot.VAH, 0) {
+		return false
+	}
+	session, err := volumeprofile.SessionAt(at)
+	return err == nil && snapshot.SessionStart.Equal(session.Start) && !snapshot.Time.Before(session.Start)
 }
 
 type replayDonchianWindow struct {

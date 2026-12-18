@@ -8,6 +8,7 @@ import re
 import sys
 import time
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 sys.stdout.reconfigure(encoding="utf-8")
 if os.getenv("TEMP"):
@@ -17,6 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 base = sys.argv[1].rstrip("/")
 production = "--production" in sys.argv
 signal_preferences_only = "--signal-preferences-only" in sys.argv
+session_volume_only = "--session-volume-only" in sys.argv
 root = pathlib.Path(__file__).resolve().parents[2]
 artifacts = root / "build"
 artifacts.mkdir(exist_ok=True)
@@ -71,6 +73,25 @@ with sync_playwright() as playwright:
         page.locator("input[name=password]").fill(entry["password"])
         page.get_by_role("button", name="登录", exact=True).click()
         expect(page).to_have_url(re.compile(re.escape(base) + r"/(?:alerts|bubbles)$"))
+        if session_volume_only:
+            page.goto(base + "/bubbles", wait_until="domcontentloaded")
+            expect(page.locator('[data-volume-title]')).to_contain_text("当前时段成交量", timeout=30000)
+            page.wait_for_function("() => Boolean(BubbleChart.currentSessionVolume(cache.volume, symbol, Date.now()))", timeout=45000)
+            profile = page.evaluate("() => cache.volume")
+            now = dt.datetime.fromisoformat(profile["updated_at"])
+            china = dt.timezone(dt.timedelta(hours=8))
+            day = now.astimezone(china).date()
+            boundaries = sorted(
+                dt.datetime.combine(day + dt.timedelta(days=offset), clock, zone)
+                for offset in (-1, 0, 1)
+                for clock, zone in ((dt.time(8), china), (dt.time(9, 30), ZoneInfo("America/New_York")))
+            )
+            assert dt.datetime.fromisoformat(profile["session_start"]) == max(at for at in boundaries if at <= now)
+            assert dt.datetime.fromisoformat(profile["next_reset"]) == min(at for at in boundaries if at > now)
+            expect(page.locator("[data-volume-session]")).to_have_text(re.compile(r"\d{2}:\d{2}–.*\d{2}:\d{2}.*"))
+            assert not errors, errors
+            print(json.dumps({key: profile[key] for key in ("symbol", "session_start", "next_reset", "state", "total_volume_usd", "data_through")}))
+            sys.exit(0)
         if not signal_preferences_only:
             page.goto(base + "/tvbot?tab=analysis", wait_until="domcontentloaded")
             pair_link = page.locator('.analysis-symbol-stats-table a.analysis-symbol-link[href*="symbol=BTCUSDT"]').first
@@ -288,13 +309,18 @@ with sync_playwright() as playwright:
         elif parsed.path.endswith("/map"):
             factor = state["wall_factor"]
             route.fulfill(json={"data_source": "coinglass_binance_liqmap", "bins": [{"price": 2232.9 / factor, "total_usd": 10000, "long_usd": 10000, "leverage_usd": {"10": 2500, "25": 2500, "50": 2500, "100": 2500}}, {"price": 2492, "total_usd": 20000, "long_usd": 20000, "leverage_usd": {"10": 5000, "25": 5000, "50": 5000, "100": 5000}}, {"price": 2749.5 * factor, "total_usd": 30000, "short_usd": 30000, "leverage_usd": {"10": 7500, "25": 7500, "50": 7500, "100": 7500}}], "bin_width": 1, "mark_price": 2495, "captured_at": iso(state["anchor"]), "top_long_liquidations": [{"price": 2492, "amount_usd": 20000}, {"price": 2232.9, "amount_usd": 10000}], "top_short_liquidations": [{"price": 2498, "amount_usd": 25000}, {"price": 2749.5, "amount_usd": 30000}]})
-        elif parsed.path.endswith("/volume-profile"):
-            route.fulfill(json={"state": "ok", "val": 2490, "vah": 2500, "bins": [{"price_low": 2489, "price_high": 2490, "volume_usd": 10000, "volume_rank": 1}, {"price_low": 2499, "price_high": 2500, "volume_usd": 9000, "volume_rank": 2}]})
-        elif parsed.path.endswith("/volume-profile/backfill"):
-            if state["backfill_delay_once"]:
+        elif parsed.path.endswith(("/volume-profile", "/volume-profile/backfill")):
+            if parsed.path.endswith("/backfill") and state["backfill_delay_once"]:
                 state["backfill_delay_once"] = False
                 time.sleep(0.2)
-            route.fulfill(json={"state": "ok", "val": 2490, "vah": 2500, "bins": [{"price_low": 2489, "price_high": 2490, "volume_usd": 10000, "volume_rank": 1}, {"price_low": 2499, "price_high": 2500, "volume_usd": 9000, "volume_rank": 2}]})
+            reset = state.get("volume_reset", state["anchor"] + 3_600_000)
+            route.fulfill(json={
+                "symbol": parse_qs(parsed.query)["symbol"][0], "state": "ok",
+                "session_start": iso(state["anchor"] - 3_600_000), "session_end": iso(reset), "next_reset": iso(reset),
+                "total_volume_usd": 19000, "val": 2490, "vah": 2500,
+                "bins": [{"price_low": 2489, "price_high": 2490, "volume_usd": 10000, "volume_rank": 1},
+                         {"price_low": 2499, "price_high": 2500, "volume_usd": 9000, "volume_rank": 2}]
+            })
         elif parsed.path.endswith("/signals/latest"):
             route.fulfill(json={
                 "state": "data_insufficient", "mark_price": 2495, "atr": 10, "reason": "模型尚未完成首次训练",
@@ -351,6 +377,38 @@ with sync_playwright() as playwright:
     def idle():
         page.wait_for_function("() => window.__testActiveRequests === 0")
         page.wait_for_function("() => document.getElementById('chart-context').textContent.includes('窗口已补齐') || document.getElementById('chart-context').textContent.includes('补齐失败') || document.getElementById('chart-context').textContent.includes('等待有效K线')")
+
+    if session_volume_only:
+        reset = state["anchor"] + 60_000
+        state["volume_reset"] = reset
+        page.clock.install(time=dt.datetime.fromtimestamp(state["anchor"] / 1000, dt.timezone.utc))
+        page.goto(base + "/bubbles", wait_until="domcontentloaded")
+        expect(page.locator("[data-volume-bar]").first).to_be_visible(timeout=30000)
+        read_profile = "() => [cache.volume.total_volume_usd, cache.volume.bins, cache.volume.val, cache.volume.vah]"
+        profile = page.evaluate(read_profile)
+        assert profile[0] == 19000 and profile[2:] == [2490, 2500]
+        svg = page.locator("#market-chart").bounding_box()
+        x, y = svg["x"] + svg["width"] * .4, svg["y"] + svg["height"] * .4
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 140, y, steps=4)
+        page.mouse.up()
+        assert page.evaluate("() => !chart.atLatest")
+        page.mouse.wheel(0, -220)
+        expect(page.locator("[data-volume-title]")).to_contain_text("当前时段成交量")
+        assert page.evaluate(read_profile) == profile
+        for target in ("3m", "1h", "1m"):
+            with page.expect_response("**/api/v1/volume-profile?**"):
+                page.locator(f'button[data-interval="{target}"]').click()
+            idle()
+            assert page.evaluate(read_profile) == profile
+        with page.expect_response("**/api/v1/volume-profile?**"):
+            page.clock.fast_forward(max(0, reset - page.evaluate("Date.now()")) + 5)
+        expect(page.locator("[data-volume-session]")).to_have_text("等待数据")
+        expect(page.locator("[data-volume-bar], [data-value-area-line]")).to_have_count(0)
+        assert not errors, errors
+        print("Session volume is stable across intervals and expired responses cannot redraw the profile.")
+        sys.exit(0)
 
     def verify_chart_signal_preferences():
         toggles = page.locator("button[data-chart-preference-toggle]")
@@ -865,7 +923,7 @@ with sync_playwright() as playwright:
     page.locator('button[data-interval="1m"]').click()
     idle()
     profile_title_before_pan = page.locator("[data-volume-title]").inner_text()
-    assert profile_title_before_pan.startswith("可视窗口 K 线估算"), profile_title_before_pan
+    assert profile_title_before_pan.startswith("当前时段成交量"), profile_title_before_pan
     drag(12)
     assert page.evaluate("() => chart.atLatest") is False
     profile_title_after_pan = page.locator("[data-volume-title]").inner_text()
@@ -889,7 +947,7 @@ with sync_playwright() as playwright:
     chart_titles = page.evaluate("() => Array.from(document.querySelectorAll('#market-chart text')).map(item => item.textContent)")
     # Panel titles carry the live multiplier through zoomSuffix, which renders "×1.25".
     zoom_text = lambda value: "×" + (str(int(round(value * 100) / 100)) if round(value * 100) % 100 == 0 else str(round(value * 100) / 100))
-    assert any(title == "可视窗口 K 线估算 " + zoom_text(volume_zoomed["volume"]) for title in chart_titles), (chart_titles, volume_zoomed)
+    assert any(title == "当前时段成交量 " + zoom_text(volume_zoomed["volume"]) for title in chart_titles), (chart_titles, volume_zoomed)
     assert any("清算" in title and title.endswith(" " + zoom_text(wall_zoomed["liquidation"])) for title in chart_titles), (chart_titles, wall_zoomed)
 
     candle_zoomed = wheel("candle", -1, 2)

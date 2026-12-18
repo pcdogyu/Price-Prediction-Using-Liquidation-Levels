@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"sync"
 	"time"
 	_ "time/tzdata"
 
@@ -13,7 +14,7 @@ import (
 const (
 	Rows              = 24
 	ValueAreaFraction = .69
-	ArchiveStatus     = "complete_rows24_v1"
+	ArchiveStatus     = "complete_rows24_shanghai0800_v2"
 )
 
 type Session struct {
@@ -32,15 +33,20 @@ type boundary struct {
 	kind string
 }
 
-// SessionAt returns the interval bounded by midnight Asia/Shanghai and 09:30
+var (
+	shanghaiLocation = sync.OnceValues(func() (*time.Location, error) { return time.LoadLocation("Asia/Shanghai") })
+	newYorkLocation  = sync.OnceValues(func() (*time.Location, error) { return time.LoadLocation("America/New_York") })
+)
+
+// SessionAt returns the interval bounded by 08:00 Asia/Shanghai and 09:30
 // America/New_York. Both boundaries are applied every calendar day; the IANA
 // timezone database supplies the US daylight-saving transition automatically.
 func SessionAt(now time.Time) (Session, error) {
-	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	shanghai, err := shanghaiLocation()
 	if err != nil {
 		return Session{}, err
 	}
-	newYork, err := time.LoadLocation("America/New_York")
+	newYork, err := newYorkLocation()
 	if err != nil {
 		return Session{}, err
 	}
@@ -51,7 +57,7 @@ func SessionAt(now time.Time) (Session, error) {
 		date := local.AddDate(0, 0, offset)
 		y, m, d := date.Date()
 		candidates = append(candidates,
-			boundary{time.Date(y, m, d, 0, 0, 0, 0, shanghai).UTC(), "shanghai_0000"},
+			boundary{time.Date(y, m, d, 8, 0, 0, 0, shanghai).UTC(), "shanghai_0800"},
 			boundary{time.Date(y, m, d, 9, 30, 0, 0, newYork).UTC(), "new_york_0930"},
 		)
 	}
