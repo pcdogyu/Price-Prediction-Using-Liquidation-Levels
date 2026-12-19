@@ -51,8 +51,8 @@ type QuantGlassOrder struct {
 	NotionalUSD  float64
 }
 
-// PlanQuantGlassOrder makes one market order. With an opposing position, the
-// order can only reduce that position and its quantity is capped at its size.
+// PlanQuantGlassOrder makes one market order. With an opposing position, it
+// closes that entire position and never opens a reverse position in-place.
 func PlanQuantGlassOrder(info SymbolInfo, price, configuredNotional float64, hedge, upward bool, positions []Position) (QuantGlassOrder, error) {
 	var plan QuantGlassOrder
 	if !positiveQuantGlassNumber(price) || configuredNotional < 0 || math.IsNaN(configuredNotional) || math.IsInf(configuredNotional, 0) || info.Status != "TRADING" {
@@ -121,7 +121,7 @@ func PlanQuantGlassOrder(info SymbolInfo, price, configuredNotional float64, hed
 	step := filters.StepSizeForOrderType("MARKET")
 	wanted := math.Max(minQty, math.Max(minNotional, configuredNotional)/price)
 	quantity := formatStep(wanted, step, true)
-	if plan.Closing && compareDecimal(quantity, strconv.FormatFloat(opposingQuantity, 'f', -1, 64)) > 0 {
+	if plan.Closing {
 		quantity = formatStep(opposingQuantity, step, false)
 	}
 	qty, err := strconv.ParseFloat(quantity, 64)

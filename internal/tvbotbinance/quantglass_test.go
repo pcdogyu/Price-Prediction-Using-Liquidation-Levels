@@ -11,7 +11,7 @@ func TestQuantGlassHedgeCloseStaysOnOppositeSide(t *testing.T) {
 		{Symbol: "ETHUSDT", PositionSide: "LONG", PositionAmt: "2"},
 		{Symbol: "ETHUSDT", PositionSide: "SHORT", PositionAmt: "-1"},
 	})
-	if err != nil || !plan.Closing || plan.Request.Side != "BUY" || plan.Request.PositionSide != "SHORT" || plan.Request.ReduceOnly || plan.Request.Quantity != "0.13" {
+	if err != nil || !plan.Closing || plan.Request.Side != "BUY" || plan.Request.PositionSide != "SHORT" || plan.Request.ReduceOnly || plan.Request.Quantity != "1" {
 		t.Fatalf("hedge close = %+v, %v", plan, err)
 	}
 }

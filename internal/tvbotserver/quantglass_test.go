@@ -14,7 +14,7 @@ import (
 	config "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
 )
 
-func TestQuantGlassSubmitsOneMinimumOrPartialClosePerSlot(t *testing.T) {
+func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	srv := newTestServer(t)
 	var mu sync.Mutex
 	position := "0"
@@ -66,8 +66,8 @@ func TestQuantGlassSubmitsOneMinimumOrPartialClosePerSlot(t *testing.T) {
 	for i, step := range []struct{ position, direction, outcome string }{
 		{"0", "up", "submitted"},         // Open long at the rounded exchange minimum.
 		{"0.09", "up", "skipped"},        // A fresh slot cannot add to the same side.
-		{"0.18", "down", "submitted"},    // Reduce one lot, not the whole position.
-		{"0.02", "down", "submitted"},    // Cap the close at the remaining position.
+		{"0.18", "down", "submitted"},    // Close the entire opposing position.
+		{"0.02", "down", "submitted"},    // Close the entire remaining opposing position.
 		{"0", "down", "submitted"},       // A later slot can open short.
 		{"-0.09", "down", "skipped"},     // A short position also blocks a same-side add.
 		{"-0.09", "balanced", "skipped"}, // Balanced data cannot place an order.
@@ -97,7 +97,7 @@ func TestQuantGlassSubmitsOneMinimumOrPartialClosePerSlot(t *testing.T) {
 		t.Fatalf("expected four market orders, got %d", len(orders))
 	}
 	for i, expected := range []struct{ side, quantity, reduceOnly string }{
-		{"BUY", "0.09", ""}, {"SELL", "0.09", "true"}, {"SELL", "0.02", "true"}, {"SELL", "0.09", ""},
+		{"BUY", "0.09", ""}, {"SELL", "0.18", "true"}, {"SELL", "0.02", "true"}, {"SELL", "0.09", ""},
 	} {
 		order := orders[i]
 		if order.Get("type") != "MARKET" || order.Get("side") != expected.side || order.Get("quantity") != expected.quantity || order.Get("reduceOnly") != expected.reduceOnly || order.Get("newClientOrderId") == "" {

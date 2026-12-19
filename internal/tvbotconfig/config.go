@@ -111,8 +111,9 @@ type TradingConfig struct {
 	QuantGlass                QuantGlassConfig             `json:"quantglass"`
 }
 
-// QuantGlassConfig controls one Binance USDⓈ-M pair per tenant. A zero
-// notional uses the exchange minimum, rounded up to the market lot step.
+// QuantGlassConfig controls one Binance USDⓈ-M pair per tenant. NotionalUSD
+// sizes opening orders; zero uses the exchange minimum, rounded up to the
+// market lot step. Reverse signals close the full opposing position.
 type QuantGlassConfig struct {
 	Symbol       string  `json:"symbol"`
 	OpenEnabled  bool    `json:"open_enabled"`
