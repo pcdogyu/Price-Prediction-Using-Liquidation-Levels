@@ -12,6 +12,7 @@ import (
 
 	binance "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotbinance"
 	config "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
+	storage "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotstorage"
 	trading "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbottrading"
 )
 
@@ -126,6 +127,24 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 			}
 		}
 	}
+	// Use a strategy-specific side key so the general pyramid strategy has
+	// independent state. Reserve additions before submission: a timeout can
+	// otherwise allow more than five orders when the exchange did accept one.
+	var addState storage.PyramidState
+	if !plan.Closing {
+		stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-" + plan.PositionSide}
+		state, found, err := s.Orders.GetPyramidState(stateKey)
+		if err != nil {
+			return "failed", "could not read QuantGlass addition count"
+		}
+		if plan.Adding && found && state.Level >= 5 {
+			return "skipped", "QuantGlass maximum of five additions reached"
+		}
+		addState = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, UpdatedAt: s.now()}
+		if plan.Adding {
+			addState.Level = state.Level + 1
+		}
+	}
 	latest := s.ConfigStore.Get().Trading
 	if latest.QuantGlass != settings || latest.TargetExchange != initialTarget.TargetExchange || latest.TargetTradeEnv != initialTarget.TargetTradeEnv || latest.TargetAPIID != initialTarget.TargetAPIID || !configForTradeEnv(s.ConfigStore.Get(), env).BinanceLiveTradingAllowedByEnvironment() || ctx.Err() != nil {
 		return "skipped", "strategy or account changed before submission"
@@ -137,6 +156,12 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	}
 	if duplicate {
 		return "skipped", "slot already has an order"
+	}
+	if !plan.Closing {
+		if err := s.Orders.UpsertPyramidState(addState); err != nil {
+			_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not persist QuantGlass addition count"), s.now())
+			return "failed", "could not persist QuantGlass addition count"
+		}
 	}
 	orderHash := sha256.Sum256([]byte(s.TenantID + "|" + key))
 	plan.Request.NewClientOrderID = fmt.Sprintf("qg-%x", orderHash[:14])

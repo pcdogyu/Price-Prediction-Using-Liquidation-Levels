@@ -48,6 +48,7 @@ type QuantGlassOrder struct {
 	Request      PlaceOrderRequest
 	PositionSide string
 	Closing      bool
+	Adding       bool
 	NotionalUSD  float64
 }
 
@@ -115,9 +116,7 @@ func PlanQuantGlassOrder(info SymbolInfo, price, configuredNotional float64, hed
 		}
 		hasSameSidePosition = side == positionSide
 	}
-	if !plan.Closing && hasSameSidePosition {
-		return plan, errors.New("same-direction position already open")
-	}
+	plan.Adding = !plan.Closing && hasSameSidePosition
 	step := filters.StepSizeForOrderType("MARKET")
 	wanted := math.Max(minQty, math.Max(minNotional, configuredNotional)/price)
 	quantity := formatStep(wanted, step, true)
@@ -137,7 +136,7 @@ func PlanQuantGlassOrder(info SymbolInfo, price, configuredNotional float64, hed
 	} else {
 		req.ReduceOnly = plan.Closing
 	}
-	return QuantGlassOrder{Request: req, PositionSide: strings.ToLower(positionSide), Closing: plan.Closing, NotionalUSD: qty * price}, nil
+	return QuantGlassOrder{Request: req, PositionSide: strings.ToLower(positionSide), Closing: plan.Closing, Adding: plan.Adding, NotionalUSD: qty * price}, nil
 }
 
 func positiveQuantGlassNumber(value float64) bool {

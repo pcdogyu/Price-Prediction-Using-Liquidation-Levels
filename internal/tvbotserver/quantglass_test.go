@@ -64,13 +64,21 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	now := slot
 	srv.Now = func() time.Time { return now }
 	for i, step := range []struct{ position, direction, outcome string }{
-		{"0", "up", "submitted"},         // Open long at the rounded exchange minimum.
-		{"0.09", "up", "skipped"},        // A fresh slot cannot add to the same side.
+		{"0", "up", "submitted"},    // Open long at the rounded exchange minimum.
+		{"0.09", "up", "submitted"}, // A fresh slot can add to the same side.
+		{"0.18", "up", "submitted"},
+		{"0.27", "up", "submitted"},
+		{"0.36", "up", "submitted"},
+		{"0.45", "up", "submitted"},
+		{"0.54", "up", "skipped"},        // The sixth addition exceeds the limit.
 		{"0.18", "down", "submitted"},    // Close the entire opposing position.
 		{"0.02", "down", "submitted"},    // Close the entire remaining opposing position.
 		{"0", "down", "submitted"},       // A later slot can open short.
-		{"-0.09", "down", "skipped"},     // A short position also blocks a same-side add.
+		{"-0.09", "down", "submitted"},   // Short positions can also be increased.
 		{"-0.09", "balanced", "skipped"}, // Balanced data cannot place an order.
+		{"-0.18", "up", "submitted"},     // Close short before reversing.
+		{"0", "up", "submitted"},         // A new long resets its earlier count.
+		{"0.09", "up", "submitted"},      // The new long can add again.
 	} {
 		mu.Lock()
 		position = step.position
@@ -93,11 +101,11 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(orders) != 4 {
-		t.Fatalf("expected four market orders, got %d", len(orders))
+	if len(orders) != 13 {
+		t.Fatalf("expected thirteen market orders, got %d", len(orders))
 	}
 	for i, expected := range []struct{ side, quantity, reduceOnly string }{
-		{"BUY", "0.09", ""}, {"SELL", "0.18", "true"}, {"SELL", "0.02", "true"}, {"SELL", "0.09", ""},
+		{"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"SELL", "0.18", "true"}, {"SELL", "0.02", "true"}, {"SELL", "0.09", ""}, {"SELL", "0.09", ""}, {"BUY", "0.18", "true"}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""},
 	} {
 		order := orders[i]
 		if order.Get("type") != "MARKET" || order.Get("side") != expected.side || order.Get("quantity") != expected.quantity || order.Get("reduceOnly") != expected.reduceOnly || order.Get("newClientOrderId") == "" {
