@@ -90,7 +90,7 @@ func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result c
 	for _, account := range accounts {
 		settings := account.Config.Trading.QuantGlass
 		m, ok := maps[settings.Symbol]
-		if !ok || (!settings.OpenEnabled && !settings.CloseEnabled) || (m.LiquidationDirection != "up" && m.LiquidationDirection != "down") {
+		if !ok || m.QuantGlass == nil || (!settings.OpenEnabled && !settings.CloseEnabled) {
 			continue
 		}
 		scope, err := b.Tenants.ForUserScope(account.Username)
@@ -115,13 +115,17 @@ func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result c
 		if !claimed || err != nil {
 			continue
 		}
-		scoped := b.Handler.WithUserScope(scope)
-		runCtx, cancel := context.WithDeadline(ctx, slot.Add(2*time.Minute))
-		status, message := scoped.ExecuteQuantGlass(runCtx, settings, m.LiquidationDirection, slot)
-		cancel()
+		status, message := "skipped", m.QuantGlass.Reason
+		if m.QuantGlass.Direction == "up" || m.QuantGlass.Direction == "down" {
+			scoped := b.Handler.WithUserScope(scope)
+			runCtx, cancel := context.WithDeadline(ctx, slot.Add(2*time.Minute))
+			status, message = scoped.ExecuteQuantGlass(runCtx, settings, m.QuantGlass.Direction, m.MarkPrice, slot)
+			cancel()
+		}
 		if err := scope.Orders.FinishScheduledRun(context.WithoutCancel(ctx), key, stamp, status, message, b.schedulerNow()); err != nil {
 			b.logDailyPositionClose("QuantGlass slot outcome could not be saved", "slot", stamp, "error", err)
 		}
-		b.logDailyPositionClose("QuantGlass slot processed", "slot", stamp, "symbol", settings.Symbol, "status", status, "result", message)
+		b.logDailyPositionClose("QuantGlass slot processed", "slot", stamp, "symbol", settings.Symbol, "status", status, "result", message,
+			"reference_price", m.MarkPrice, "direction", m.QuantGlass.Direction, "imbalance", m.QuantGlass.Imbalance)
 	}
 }

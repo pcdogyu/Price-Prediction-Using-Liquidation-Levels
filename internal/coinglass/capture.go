@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -269,8 +271,13 @@ func liquidationMapFromParsed(symbol string, selected ParsedResponse, maxAge tim
 		return engine.MapResult{}, fmt.Errorf("latest CoinGlass capture is stale: %s", capturedAt.Format(time.RFC3339))
 	}
 	var data struct {
-		LastPrice float64            `json:"lastPrice"`
-		LiqMapV2  map[string][][]any `json:"liqMapV2"`
+		LastPrice  float64            `json:"lastPrice"`
+		LiqMapV2   map[string][][]any `json:"liqMapV2"`
+		Instrument struct {
+			Exchange string `json:"exName"`
+			Base     string `json:"baseAsset"`
+			Quote    string `json:"quoteAsset"`
+		} `json:"instrument"`
 	}
 	if err := json.Unmarshal(selected.Data, &data); err != nil {
 		return engine.MapResult{}, fmt.Errorf("decode CoinGlass %s liquidation map: %w", symbol, err)
@@ -278,26 +285,39 @@ func liquidationMapFromParsed(symbol string, selected ParsedResponse, maxAge tim
 	if data.LastPrice <= 0 || len(data.LiqMapV2) == 0 {
 		return engine.MapResult{}, fmt.Errorf("CoinGlass %s liquidation map is empty", symbol)
 	}
-	allowed := map[int]bool{10: true, 25: true, 50: true, 100: true}
+	const rangeFraction = 0.02
+	priceBand := data.LastPrice * rangeFraction
+	bias := engine.CoinGlassBias{RangeFraction: rangeFraction, Direction: "balanced"}
+	// Older captures may lack instrument metadata. Keep them readable in the
+	// chart, but require a confirmed Binance USDT pair for an order signal.
+	base := strings.TrimSuffix(strings.ToUpper(symbol), "USDT")
+	confirmedPair := strings.EqualFold(data.Instrument.Exchange, "Binance") &&
+		strings.EqualFold(data.Instrument.Base, base) && strings.EqualFold(data.Instrument.Quote, "USDT")
 	bins := make([]domain.MapBin, 0, len(data.LiqMapV2))
-	for priceText, rows := range data.LiqMapV2 {
+	for _, priceText := range slices.Sorted(maps.Keys(data.LiqMapV2)) {
 		price, parseErr := strconv.ParseFloat(priceText, 64)
-		if parseErr != nil || price <= 0 {
+		if parseErr != nil || !positiveFinite(price) {
 			continue
 		}
 		bin := domain.MapBin{Price: price, LeverageUSD: make(map[string]float64)}
-		for _, row := range rows {
-			if len(row) < 3 {
-				continue
-			}
-			amount, amountOK := row[1].(float64)
-			leverageValue, leverageOK := row[2].(float64)
-			leverage := int(leverageValue)
-			if !amountOK || !leverageOK || amount <= 0 || !allowed[leverage] {
+		for _, row := range data.LiqMapV2[priceText] {
+			amount, leverage := liquidationRowStrength(row)
+			if amount == 0 {
 				continue
 			}
 			bin.TotalUSD += amount
 			bin.LeverageUSD[strconv.Itoa(leverage)] += amount
+			pointPrice, _ := row[0].(float64)
+			distance := pointPrice - data.LastPrice
+			if confirmedPair && positiveFinite(pointPrice) && distance != 0 && math.Abs(distance) < priceBand {
+				// Weight the individual liquidation price, which can differ from the chart bucket.
+				strength := amount * (1 - math.Abs(distance)/priceBand)
+				if distance > 0 {
+					bias.Above += strength
+				} else {
+					bias.Below += strength
+				}
+			}
 		}
 		if bin.TotalUSD <= 0 {
 			continue
@@ -325,6 +345,24 @@ func liquidationMapFromParsed(symbol string, selected ParsedResponse, maxAge tim
 		binWidth = widths[len(widths)/2]
 	}
 	aboveUSD, belowUSD, direction := liquidationDirection(bins, data.LastPrice)
+	const minimumImbalance = 0.15
+	switch {
+	case !confirmedPair:
+		bias.Reason = "instrument_unverified"
+	case !positiveFinite(bias.Above) || !positiveFinite(bias.Below) || !positiveFinite(bias.Above+bias.Below):
+		bias.Reason = "insufficient_levels"
+	default:
+		bias.Imbalance = (bias.Below - bias.Above) / (bias.Above + bias.Below)
+		// Preserve the strategy's contrarian direction and require a material imbalance.
+		switch {
+		case bias.Imbalance >= minimumImbalance:
+			bias.Direction = "up"
+		case bias.Imbalance <= -minimumImbalance:
+			bias.Direction = "down"
+		default:
+			bias.Reason = "weak_imbalance"
+		}
+	}
 	return engine.MapResult{
 		DataSource:           "coinglass_binance_liqmap",
 		Leverages:            []float64{10, 25, 50, 100},
@@ -337,6 +375,7 @@ func liquidationMapFromParsed(symbol string, selected ParsedResponse, maxAge tim
 		LiquidationAboveUSD:  aboveUSD,
 		LiquidationBelowUSD:  belowUSD,
 		LiquidationDirection: direction,
+		QuantGlass:           &bias,
 	}, nil
 }
 
@@ -351,23 +390,36 @@ func parsedMapSucceeded(item ParsedResponse) bool {
 	if json.Unmarshal(item.Data, &data) != nil || data.LastPrice <= 0 {
 		return false
 	}
-	allowed := map[int]bool{10: true, 25: true, 50: true, 100: true}
 	for price, rows := range data.LiqMapV2 {
-		if parsedPrice, err := strconv.ParseFloat(price, 64); err != nil || parsedPrice <= 0 {
+		if parsedPrice, err := strconv.ParseFloat(price, 64); err != nil || !positiveFinite(parsedPrice) {
 			continue
 		}
 		for _, row := range rows {
-			if len(row) < 3 {
-				continue
-			}
-			amount, amountOK := row[1].(float64)
-			leverage, leverageOK := row[2].(float64)
-			if amountOK && amount > 0 && leverageOK && allowed[int(leverage)] {
+			if amount, _ := liquidationRowStrength(row); amount > 0 {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func liquidationRowStrength(row []any) (float64, int) {
+	if len(row) < 3 {
+		return 0, 0
+	}
+	amount, _ := row[1].(float64)
+	leverage, _ := row[2].(float64)
+	if positiveFinite(amount) {
+		switch leverage {
+		case 10, 25, 50, 100:
+			return amount, int(leverage)
+		}
+	}
+	return 0, 0
+}
+
+func positiveFinite(value float64) bool {
+	return value > 0 && !math.IsInf(value, 0)
 }
 
 func liquidationDirection(bins []domain.MapBin, markPrice float64) (aboveUSD, belowUSD float64, direction string) {
@@ -501,12 +553,16 @@ func decodeMapResponses(conn *websocket.Conn, id int, symbols []string) ([]Parse
 		const common={merge:true,interval:1,limit:1500};
 		const symbols=%s;
 		const jobs=symbols.flatMap(symbol=>[
-			[symbol,'binance',binanceMap({...common,symbol:'Binance_'+symbol+'USDT'})],
-			[symbol,'aggregate',aggregateMap({...common,symbol})]
+			[symbol,'binance',()=>binanceMap({...common,symbol:'Binance_'+symbol+'USDT'})],
+			[symbol,'aggregate',()=>aggregateMap({...common,symbol})]
 		]);
-		const values=await Promise.all(jobs.map(async([symbol,scope,promise])=>{
-			const value=await promise;
-			return {symbol,scope,code:String(value?.code??''),success:Boolean(value?.success),data:value?.data??null};
+		const values=await Promise.all(jobs.map(async([symbol,scope,fetchMap])=>{
+			try {
+				const value=await fetchMap();
+				return {symbol,scope,code:String(value?.code??''),success:Boolean(value?.success),data:value?.data??null};
+			} catch {
+				return {symbol,scope,code:'request_failed',success:false,data:null};
+			}
 		}));
 		return JSON.stringify(values);
 	})()`, string(symbolJSON))

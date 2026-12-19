@@ -1281,9 +1281,18 @@ function renderLiquidationTop3(map, range) {
     const span = document.createElement('span');
     span.className = className;
     span.textContent = label + (map.stale ? '（旧快照）' : '') + '：' + (peaks.length ? peaks.map((peak, index) => (index + 1) + ') ' + money(peak.price) + (range && peak.price > range[1] ? ' ↑视野外' : range && peak.price < range[0] ? ' ↓视野外' : '')).join(' / ') : '—');
-    span.title = (map.captured_at ? '抓取时间 ' + when(map.captured_at) + '\n' : '') + peaks.map((peak, index) => (index + 1) + ') ' + money(peak.price) + ' · $' + compact(peak.amount_usd)).join('\n');
+    span.title = (map.captured_at ? '抓取时间 ' + when(map.captured_at) + '\n' : '') + peaks.map((peak, index) => (index + 1) + ') ' + money(peak.price) + ' · 模型强度 ' + compact(peak.amount_usd)).join('\n');
     container.appendChild(span);
   });
+  const bias = map.quantglass;
+  if (!map.stale && bias && chartSignalPreferences.coinglass_signals !== false) {
+    const labels = { instrument_unverified: '合约未核实', insufficient_levels: '附近档位不足', weak_imbalance: '两侧强度接近' };
+    const direction = bias.direction === 'up' ? '偏多' : bias.direction === 'down' ? '偏空' : labels[bias.reason] || '观望';
+    const summary = document.createElement('span');
+    summary.textContent = 'QuantGlass ' + direction;
+    summary.title = quantGlassSnapshotTip(map);
+    container.appendChild(summary);
+  }
 }
 
 function liquidationMapAtCurrentPrice(map, currentPrice) {
@@ -1297,16 +1306,11 @@ function liquidationMapAtCurrentPrice(map, currentPrice) {
   });
   const topLong = (map.top_long_liquidations || []).filter(peak => finite(peak.price) && peak.price < currentPrice);
   const topShort = (map.top_short_liquidations || []).filter(peak => finite(peak.price) && peak.price > currentPrice);
-  const aboveUSD = bins.reduce((total, bin) => total + (bin.price > currentPrice ? bin.total_usd : 0), 0);
-  const belowUSD = bins.reduce((total, bin) => total + (bin.price < currentPrice ? bin.total_usd : 0), 0);
   return {
     ...map,
     bins,
     top_long_liquidations: topLong,
     top_short_liquidations: topShort,
-    liquidation_above_usd: aboveUSD,
-    liquidation_below_usd: belowUSD,
-    liquidation_direction: belowUSD > aboveUSD ? 'up' : aboveUSD > belowUSD ? 'down' : 'balanced',
     display_mark_price: currentPrice
   };
 }
@@ -1519,13 +1523,16 @@ function positionCenteredLiquidationArrow(svg, arrow, layout) {
   arrow.setAttribute('transform', `translate(${x} ${y}) scale(${size / scaleX} ${size / scaleY})`);
 }
 
+function quantGlassSnapshotTip(map) {
+  const bias = map.quantglass;
+  return '抓取参考价 ' + money(map.mark_price) + ' · 取值范围 ±' + (bias.range_fraction * 100).toFixed(1) + '%\n上方加权强度 ' + compact(bias.above) + '\n下方加权强度 ' + compact(bias.below) + '\n方向差 ' + (bias.imbalance * 100).toFixed(1) + '%\n数据时间 ' + when(map.captured_at);
+}
+
 function drawLiquidationBiasArrow(svg, plot, map, currentPrice, y, low, high, layout) {
   if (map?.data_source !== 'coinglass_binance_liqmap' || map.stale || !finite(currentPrice) || currentPrice < low || currentPrice > high) return;
-  const aboveUSD = Number(map.liquidation_above_usd);
-  const belowUSD = Number(map.liquidation_below_usd);
-  if (!Number.isFinite(aboveUSD) || !Number.isFinite(belowUSD) || map.liquidation_direction === 'balanced') return;
-  const upward = map.liquidation_direction === 'up';
-  if (!upward && map.liquidation_direction !== 'down') return;
+  const bias = map.quantglass;
+  if (!bias || (bias.direction !== 'up' && bias.direction !== 'down')) return;
+  const upward = bias.direction === 'up';
   const color = upward ? '#22c55e' : '#ef4444';
   {
     const arrow = svgNode('path', {
@@ -1544,7 +1551,7 @@ function drawLiquidationBiasArrow(svg, plot, map, currentPrice, y, low, high, la
   const tipY = currentY + (upward ? -28 : 28);
   const shaftEndY = currentY + (upward ? -17 : 17);
   const shaftStartY = currentY + (upward ? 13 : -13);
-  const tip = 'CoinGlass 10分钟快照清算方向\n抓取时现价 ' + money(map.mark_price) + '\n现价上方合计 $' + compact(aboveUSD) + '\n现价下方合计 $' + compact(belowUSD) + '\n判断：' + (upward ? '下方金额更大，向上清算' : '上方金额更大，向下清算') + '\n数据时间 ' + when(map.captured_at);
+  const tip = 'QuantGlass 快照方向：' + (upward ? '偏多' : '偏空') + '\n' + quantGlassSnapshotTip(map);
   const group = svgNode('g', { 'data-tip': tip });
   group.appendChild(svgNode('line', { x1: x, y1: shaftStartY, x2: x, y2: shaftEndY, stroke: color, 'stroke-width': 6, 'stroke-linecap': 'round' }));
   group.appendChild(svgNode('path', { d: upward ? 'M ' + x + ' ' + tipY + ' L ' + (x - 10) + ' ' + (tipY + 13) + ' L ' + (x + 10) + ' ' + (tipY + 13) + ' Z' : 'M ' + x + ' ' + tipY + ' L ' + (x - 10) + ' ' + (tipY - 13) + ' L ' + (x + 10) + ' ' + (tipY - 13) + ' Z', fill: color, stroke: '#07141d', 'stroke-width': 1.2 }));
@@ -1744,8 +1751,8 @@ function draw(view, map, signal, volume) {
       const color = bin.price < (map.display_mark_price || map.mark_price || signal?.mark_price) ? '#fb7185' : '#2dd4bf';
       const leverageRows = Object.entries(bin.leverage_usd || {}).filter(([, amount]) => amount > 0).sort((a, b) => Number(a[0]) - Number(b[0]));
       const visibleLeverageRows = leverageRows.filter(([leverage]) => chartSignalPreferences['leverage_' + leverage + 'x'] !== false);
-      const leverageTip = visibleLeverageRows.map(([leverage, amount]) => '\n' + leverage + 'x $' + compact(amount)).join('');
-      const tip = liquidationName + zoomSuffix(chart.liquidationZoom) + '\n价格 ' + money(bin.price) + '\n总清算强度 $' + compact(bin.total_usd) + leverageTip + '\n多仓 $' + compact(bin.long_usd) + '\n空仓 $' + compact(bin.short_usd);
+      const leverageTip = visibleLeverageRows.map(([leverage, strength]) => '\n' + leverage + 'x ' + compact(strength)).join('');
+      const tip = liquidationName + zoomSuffix(chart.liquidationZoom) + '\n价格 ' + money(bin.price) + '\n模型清算强度 ' + compact(bin.total_usd) + leverageTip + '\n多仓强度 ' + compact(bin.long_usd) + '\n空仓强度 ' + compact(bin.short_usd);
       if (leverageRows.length) {
         let cursor = liquidationLeft;
         visibleLeverageRows.forEach(([leverage, amount]) => {

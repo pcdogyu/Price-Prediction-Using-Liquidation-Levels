@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,7 @@ const quantGlassStrategy = "quantglass"
 
 // ExecuteQuantGlass receives a claimed ten-minute slot from the in-process
 // scheduler. It submits at most one market order and never reverses in-place.
-func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGlassConfig, direction string, slot time.Time) (string, string) {
+func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGlassConfig, direction string, referencePrice float64, slot time.Time) (string, string) {
 	if s.ConfigStore == nil || s.Orders == nil {
 		return "failed", "strategy storage unavailable"
 	}
@@ -29,6 +30,9 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	}
 	if direction != "up" && direction != "down" || settings.Symbol != "BTCUSDT" && settings.Symbol != "ETHUSDT" {
 		return "skipped", "no supported directional signal"
+	}
+	if !(referencePrice > 0) || math.IsInf(referencePrice, 0) {
+		return "skipped", "CoinGlass reference price is unavailable"
 	}
 	env := trading.NormalizeTradeEnv(initialTarget.TargetTradeEnv)
 	if env != trading.TradeEnvDemo && env != trading.TradeEnvLive || trading.NormalizeExchange(initialTarget.TargetExchange) != trading.ExchangeBinance || strings.TrimSpace(initialTarget.TargetAPIID) == "" {
@@ -42,10 +46,19 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	if err != nil {
 		return "failed", "Binance trading account is unavailable"
 	}
+	releaseAdmission := acquireOrderAdmissionLock(strings.Join([]string{s.TenantID, trading.ExchangeBinance, env, apiID}, "|"))
+	defer releaseAdmission()
+	if ctx.Err() != nil {
+		return "skipped", "QuantGlass slot expired before evaluation"
+	}
 	symbol := settings.Symbol
 	info, price, hedge, err := client.QuantGlassMarketState(ctx, symbol)
 	if err != nil {
 		return "failed", "could not read exchange filters, mark price or position mode"
+	}
+	const maximumMarkPriceDrift = 0.0025
+	if math.Abs(price-referencePrice) > referencePrice*maximumMarkPriceDrift {
+		return "skipped", "Binance mark price moved more than 0.25% from the CoinGlass snapshot"
 	}
 	pending, err := client.OpenOrders(ctx, symbol)
 	if err != nil {
@@ -84,6 +97,13 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		PositionSide: plan.PositionSide, SentAt: slot.UTC().Format(time.RFC3339),
 	}
 	if !plan.Closing {
+		localOpenings, err := s.activeLocalEntrySymbols(signal, apiID, s.now())
+		if err != nil {
+			return "failed", "could not read locally pending orders"
+		}
+		if _, pending := localOpenings[symbol]; pending {
+			return "skipped", "same-symbol opening order awaiting exchange visibility"
+		}
 		if _, allowed := coinpairWhitelistMatch(cfg, signal); !allowed {
 			return "skipped", "symbol is outside the order allowlist"
 		}

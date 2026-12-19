@@ -82,6 +82,7 @@ func PlanQuantGlassOrder(info SymbolInfo, price, configuredNotional float64, hed
 	req := PlaceOrderRequest{Symbol: info.Symbol, Type: "MARKET", Side: "BUY"}
 	positionSide, opposite := "LONG", "SHORT"
 	opposingQuantity := 0.0
+	hasSameSidePosition := false
 	if !upward {
 		req.Side, positionSide, opposite = "SELL", "SHORT", "LONG"
 	}
@@ -112,6 +113,10 @@ func PlanQuantGlassOrder(info SymbolInfo, price, configuredNotional float64, hed
 			opposingQuantity = math.Abs(qty)
 			break
 		}
+		hasSameSidePosition = side == positionSide
+	}
+	if !plan.Closing && hasSameSidePosition {
+		return plan, errors.New("same-direction position already open")
 	}
 	step := filters.StepSizeForOrderType("MARKET")
 	wanted := math.Max(minQty, math.Max(minNotional, configuredNotional)/price)

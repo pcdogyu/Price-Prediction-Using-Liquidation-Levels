@@ -252,6 +252,34 @@ func TestLiquidationDirectionComparesSnapshotSides(t *testing.T) {
 	}
 }
 
+func TestQuantGlassBiasUsesNearbyBinancePoints(t *testing.T) {
+	const instrument = `"instrument":{"exName":"Binance","baseAsset":"ETH","quoteAsset":"USDT"},`
+	tests := []struct {
+		name, metadata, levels string
+		direction, reason      string
+	}{
+		{"far walls and invalid leverage ignored", instrument, `"75":[[75,100000,25]],"100":[[99,400,25],[101,1200,50],[99,5000,25.5],[100,2000,50]],"123":[[123,100000,25]]`, "down", ""},
+		{"nearer price receives more weight", instrument, `"99":[[99.75,400,25]],"101":[[101.75,400,25]]`, "up", ""},
+		{"weak directional difference", instrument, `"99":[[99,400,25]],"101":[[101,440,25]]`, "balanced", "weak_imbalance"},
+		{"one side outside the price band", instrument, `"99":[[99,400,25]],"104":[[104,400,25]]`, "balanced", "insufficient_levels"},
+		{"wrong quote asset", `"instrument":{"exName":"Binance","baseAsset":"ETH","quoteAsset":"USDC"},`, `"99":[[99,900,25]],"101":[[101,100,25]]`, "balanced", "instrument_unverified"},
+		{"legacy payload", "", `"99":[[99,900,25]],"101":[[101,100,25]]`, "balanced", "instrument_unverified"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			capture := ParsedResponse{Symbol: "ETH", Scope: "binance", Code: "0", Success: true,
+				Data: json.RawMessage(`{"lastPrice":100,` + test.metadata + `"liqMapV2":{` + test.levels + `}}`)}
+			m, err := liquidationMapFromParsed("ETHUSDT", capture, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.QuantGlass == nil || m.QuantGlass.Direction != test.direction || m.QuantGlass.Reason != test.reason {
+				t.Fatalf("bias=%+v, want %s / %s", m.QuantGlass, test.direction, test.reason)
+			}
+		})
+	}
+}
+
 func TestStrongestLiquidationsReturnsTopThreeByAmount(t *testing.T) {
 	bins := []domain.MapBin{
 		{Price: 90, LongUSD: 100},

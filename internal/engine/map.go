@@ -38,6 +38,16 @@ type MapResult struct {
 	LiquidationAboveUSD  float64                  `json:"liquidation_above_usd"`
 	LiquidationBelowUSD  float64                  `json:"liquidation_below_usd"`
 	LiquidationDirection string                   `json:"liquidation_direction,omitempty"`
+	QuantGlass           *CoinGlassBias           `json:"quantglass,omitempty"`
+}
+
+type CoinGlassBias struct {
+	RangeFraction float64 `json:"range_fraction"`
+	Above         float64 `json:"above"`
+	Below         float64 `json:"below"`
+	Imbalance     float64 `json:"imbalance"`
+	Direction     string  `json:"direction"`
+	Reason        string  `json:"reason,omitempty"`
 }
 
 // ErrLocalMapDisabled makes the old Binance-candle liquidation-map path

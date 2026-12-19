@@ -61,36 +61,43 @@ func TestQuantGlassSubmitsOneMinimumOrPartialClosePerSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	slot := time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)
+	now := slot
+	srv.Now = func() time.Time { return now }
 	for i, step := range []struct{ position, direction, outcome string }{
 		{"0", "up", "submitted"},         // Open long at the rounded exchange minimum.
-		{"0.09", "up", "submitted"},      // Add one lot in the same direction.
+		{"0.09", "up", "skipped"},        // A fresh slot cannot add to the same side.
 		{"0.18", "down", "submitted"},    // Reduce one lot, not the whole position.
 		{"0.02", "down", "submitted"},    // Cap the close at the remaining position.
 		{"0", "down", "submitted"},       // A later slot can open short.
+		{"-0.09", "down", "skipped"},     // A short position also blocks a same-side add.
 		{"-0.09", "balanced", "skipped"}, // Balanced data cannot place an order.
 	} {
 		mu.Lock()
 		position = step.position
 		mu.Unlock()
 		slotTime := slot.Add(time.Duration(i) * 10 * time.Minute)
-		status, reason := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, slotTime)
+		now = slotTime
+		status, reason := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime)
 		if status != step.outcome {
 			t.Fatalf("slot %d: %s: %s", i, status, reason)
 		}
 		if status == "submitted" {
-			status, _ = srv.ExecuteQuantGlass(context.Background(), settings, step.direction, slotTime)
+			status, _ = srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime)
 			if status != "skipped" {
 				t.Fatalf("duplicate slot %d: %s", i, status)
 			}
 		}
 	}
+	if status, reason := srv.ExecuteQuantGlass(context.Background(), settings, "up", 119, slot.Add(2*time.Hour)); status != "skipped" || reason != "Binance mark price moved more than 0.25% from the CoinGlass snapshot" {
+		t.Fatalf("excessive price drift: %s: %s", status, reason)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(orders) != 5 {
-		t.Fatalf("expected five market orders, got %d", len(orders))
+	if len(orders) != 4 {
+		t.Fatalf("expected four market orders, got %d", len(orders))
 	}
 	for i, expected := range []struct{ side, quantity, reduceOnly string }{
-		{"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"SELL", "0.09", "true"}, {"SELL", "0.02", "true"}, {"SELL", "0.09", ""},
+		{"BUY", "0.09", ""}, {"SELL", "0.09", "true"}, {"SELL", "0.02", "true"}, {"SELL", "0.09", ""},
 	} {
 		order := orders[i]
 		if order.Get("type") != "MARKET" || order.Get("side") != expected.side || order.Get("quantity") != expected.quantity || order.Get("reduceOnly") != expected.reduceOnly || order.Get("newClientOrderId") == "" {
