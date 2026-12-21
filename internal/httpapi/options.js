@@ -19,7 +19,7 @@
     if (refreshTimer) clearInterval(refreshTimer.id);
     refreshTimer = {ms: next, id: setInterval(() => { if (!document.hidden) load(); }, next)};
   }
-  let hoverPoints = [], hoverWidth = 0, hoverX = null;
+  let hoverPoints = [], hoverWidth = 0, hoverX = null, chartPlot = null, chartView = null, drag = null;
 
   function draw(data) {
     const canvas = $('options-chart'), bounds = canvas.getBoundingClientRect(), dpr = devicePixelRatio || 1;
@@ -34,7 +34,18 @@
     // On a new installation show the actual collected span, without fabricating earlier history.
     const start = points.length ? Math.max(Date.parse(data.from), Math.min(...points.map(point => Date.parse(point.time)))-30000) : Date.parse(data.from);
     const end = Math.max(start+60000, Date.parse(data.to));
-    const x = at => plot.left+(at-start)/(end-start)*(plot.right-plot.left);
+    if (!chartView || chartView.hours !== data.hours) chartView = {hours:data.hours, start, end, interacted:false};
+    chartView.baseStart = start; chartView.baseEnd = end;
+    if (!chartView.interacted) {chartView.start=start;chartView.end=end;}
+    const fullSpan = Math.max(60000, end-start), minSpan = Math.min(fullSpan, 60*60000);
+    const clampView = () => {
+      const span = Math.min(fullSpan, Math.max(minSpan, chartView.end-chartView.start));
+      chartView.start = Math.max(start, Math.min(end-span, chartView.start)); chartView.end = chartView.start+span;
+    };
+    clampView();
+    chartPlot = plot;
+    const viewStart = chartView.start, viewEnd = chartView.end;
+    const x = at => plot.left+(at-viewStart)/(viewEnd-viewStart)*(plot.right-plot.left);
     const y = value => plot.top+(maximum-value)/(2*maximum)*(plot.bottom-plot.top);
     ctx.strokeStyle=color('chart-grid'); ctx.fillStyle=color('muted');
     for (let i=0;i<5;i++) {
@@ -44,9 +55,9 @@
     }
     const ticks=width<500?3:7;
     for (let i=0;i<ticks;i++) {
-      const at=start+(end-start)*i/(ticks-1), xx=x(at);
+      const at=viewStart+(viewEnd-viewStart)*i/(ticks-1), xx=x(at);
       ctx.strokeStyle=color('chart-grid'); ctx.beginPath(); ctx.moveTo(xx,plot.top); ctx.lineTo(xx,plot.bottom); ctx.stroke();
-      const date=new Date(at), span=end-start;
+      const date=new Date(at), span=viewEnd-viewStart;
       const text=span>48*3600000?date.toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit'}):span>24*3600000?date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):date.toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false});
       ctx.fillText(text,Math.max(plot.left,Math.min(plot.right-ctx.measureText(text).width,xx-ctx.measureText(text).width/2)),height-12);
     }
@@ -66,14 +77,14 @@
         const maxGap=previous&&previous.time<denseCutoff?(data.archive_minutes||30)*90000:data.refresh_seconds*2500;
         if (previous && at-previous.time<=maxGap) ctx.lineTo(px,py); else ctx.moveTo(px,py);
         previous={time:at};
-        hoverPoints.push({x:px,y:py,point,series});
+        if (px>=plot.left && px<=plot.right) hoverPoints.push({x:px,y:py,point,series});
       }
       ctx.stroke();
       for (const point of hoverPoints.filter(point=>point.series===series)) {ctx.beginPath();ctx.arc(point.x,point.y,2.3,0,Math.PI*2);ctx.fill();}
     }
     ctx.restore();
     if (!points.length) {ctx.fillStyle=color('muted');ctx.fillText('等待 Deribit Gamma 采集 · 历史从本服务采集起累计',plot.left+8,plot.top+25);}
-    canvas.dataset.points=points.length; canvas.dataset.rangeStart=new Date(start).toISOString(); canvas.dataset.rangeEnd=new Date(end).toISOString();
+    canvas.dataset.points=points.length; canvas.dataset.rangeStart=new Date(viewStart).toISOString(); canvas.dataset.rangeEnd=new Date(viewEnd).toISOString();
   }
 
   function render(packet) {
@@ -116,9 +127,20 @@
 
   $('options-filters').addEventListener('submit',event=>{event.preventDefault();load();});
   $('options-hours').addEventListener('change',load);
+  $('options-chart').addEventListener('pointerdown',event=>{
+    if (event.button!==0 || !chartView || !chartPlot) return;
+    const rect=event.currentTarget.getBoundingClientRect(), px=(event.clientX-rect.left)*hoverWidth/rect.width;
+    if (px<chartPlot.left || px>chartPlot.right) return;
+    drag={x:px,start:chartView.start,end:chartView.end}; chartView.interacted=true;
+    event.currentTarget.classList.add('is-panning'); event.currentTarget.setPointerCapture?.(event.pointerId); event.preventDefault();
+  });
   $('options-chart').addEventListener('pointermove',event=>{
-    if (!hoverPoints.length) return;
+    if (!hoverPoints.length && !drag) return;
     const rect=event.currentTarget.getBoundingClientRect(),px=(event.clientX-rect.left)*hoverWidth/rect.width;
+    if (drag && chartView && chartPlot) {
+      const shift=-(px-drag.x)/(chartPlot.right-chartPlot.left)*(drag.end-drag.start);
+      chartView.start=drag.start+shift; chartView.end=drag.end+shift; draw(latest.data); return;
+    }
     hoverX=px;
     const closest=hoverPoints.reduce((best,point)=>Math.abs(point.x-hoverX)<Math.abs(best.x-hoverX)?point:best,hoverPoints[0]);
     const nearby=latest.data.series.map(series=>hoverPoints.filter(point=>point.series===series).reduce((best,point)=>!best||Math.abs(point.x-px)<Math.abs(best.x-px)?point:best,null)).filter(Boolean);
@@ -126,7 +148,19 @@
     tooltip.textContent=when(closest.point.time)+'\n'+nearby.map(point=>point.series.symbol+' '+gamma(point.point.gamma)+' · '+when(point.point.time)).join('\n');
     tooltip.hidden=false; tooltip.style.left=Math.max(8,Math.min(rect.width-tooltip.offsetWidth-8,px+12))+'px'; tooltip.style.top='12px';
   });
-  $('options-chart').addEventListener('pointerleave',()=>{$('options-tooltip').hidden=true;});
+  const endDrag=event=>{drag=null;$('options-chart').classList.remove('is-panning');try{$('options-chart').releasePointerCapture?.(event.pointerId);}catch{}};
+  $('options-chart').addEventListener('pointerup',endDrag); $('options-chart').addEventListener('pointercancel',endDrag);
+  $('options-chart').addEventListener('wheel',event=>{
+    if (!chartView || !chartPlot || !latest) return;
+    const rect=event.currentTarget.getBoundingClientRect(), px=(event.clientX-rect.left)*hoverWidth/rect.width;
+    if (px<chartPlot.left || px>chartPlot.right) return;
+    event.preventDefault(); chartView.interacted=true;
+    const ratio=(px-chartPlot.left)/(chartPlot.right-chartPlot.left), span=chartView.end-chartView.start;
+    const anchor=chartView.start+ratio*span, next=Math.min(chartView.baseEnd-chartView.baseStart,Math.max(Math.min(60*60000,chartView.baseEnd-chartView.baseStart),span*(event.deltaY<0?.8:1.25)));
+    chartView.start=anchor-ratio*next; chartView.end=chartView.start+next; draw(latest.data);
+  },{passive:false});
+  $('options-chart').addEventListener('dblclick',event=>{event.preventDefault();if(!chartView)return;chartView.interacted=false;draw(latest.data);});
+  $('options-chart').addEventListener('pointerleave',()=>{if(!drag)$('options-tooltip').hidden=true;});
   const repaint=()=>{if(latest)draw(latest.data);};
   window.addEventListener('resize',repaint); window.addEventListener('themechange',repaint);
   scheduleRefresh(); load();
