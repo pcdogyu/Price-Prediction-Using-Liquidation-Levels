@@ -141,6 +141,7 @@ func main() {
 		log.Error("initialize trading dashboard failed", "error", err)
 		os.Exit(1)
 	}
+	bridge.Handler.QuantGlassPOCProvider = svc.QuantGlassPOC
 	svc.SetTVBotRetentionPruner(func(ctx context.Context, tradeMonitorBefore, analysisCacheBefore time.Time) (int64, int64, error) {
 		return bridge.PruneTVBotRetention(ctx, tradeMonitorBefore, analysisCacheBefore)
 	})

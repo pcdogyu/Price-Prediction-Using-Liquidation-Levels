@@ -969,6 +969,31 @@ func (s *Service) VolumeProfile(ctx context.Context, symbol string) (domain.Volu
 
 const currentVolumeProfileCacheDuration = 2 * time.Second
 
+// QuantGlassPOC uses the current Binance aggregate-trade volume profile. The
+// profile is unavailable until its session replay is complete and fresh.
+func (s *Service) QuantGlassPOC(ctx context.Context, symbol string) (float64, bool, error) {
+	if err := s.EnsureVolumeProfile(ctx, symbol, false); err != nil {
+		return 0, false, err
+	}
+	profile, err := s.currentVolumeProfile(ctx, symbol)
+	if err != nil {
+		return 0, false, err
+	}
+	return quantGlassPOCFromProfile(profile, time.Now().UTC())
+}
+
+func quantGlassPOCFromProfile(profile domain.VolumeProfile, now time.Time) (float64, bool, error) {
+	if profile.Source != domain.DataSourceBinanceUSDM || profile.State != "ok" || now.Before(profile.SessionStart) || !now.Before(profile.SessionEnd) || profile.DataThrough.IsZero() || now.Sub(profile.DataThrough) > 30*time.Second || profile.DataThrough.After(now.Add(5*time.Second)) {
+		return 0, false, nil
+	}
+	for _, bin := range profile.Bins {
+		if bin.VolumeRank == 1 && bin.VolumeUSD > 0 && bin.PriceLow > 0 && bin.PriceHigh >= bin.PriceLow {
+			return bin.PriceLow + (bin.PriceHigh-bin.PriceLow)/2, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
 // currentVolumeProfile shares the current-session profile between the value-area
 // strategy and the liquidation radar. A short cache avoids rebuilding hundreds
 // of price levels for every liquidation tick while keeping live VAL/VAH fresh.

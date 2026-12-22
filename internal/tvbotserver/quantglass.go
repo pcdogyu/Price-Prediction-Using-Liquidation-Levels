@@ -150,6 +150,18 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 				return "skipped", fmt.Sprintf("QuantGlass reverse confirmation %d/%d", next.Count, settings.EffectiveConfirmationCount())
 			}
 		}
+		if s.QuantGlassPOCProvider != nil {
+			poc, available, pocErr := s.QuantGlassPOCProvider(ctx, symbol)
+			if pocErr == nil && available && poc > 0 && !math.IsNaN(poc) && !math.IsInf(poc, 0) {
+				if plan.PositionSide == "long" && price <= poc || plan.PositionSide == "short" && price >= poc {
+					return "skipped", "QuantGlass close blocked by Binance volume POC"
+				}
+			} else if s.Logger != nil {
+				s.Logger.Warn("QuantGlass POC unavailable; preserving reverse close", "symbol", symbol, "error", pocErr)
+			}
+		} else if s.Logger != nil {
+			s.Logger.Warn("QuantGlass POC provider unavailable; preserving reverse close", "symbol", symbol)
+		}
 		effect = trading.PositionEffectClose
 	} else if !settings.OpenEnabled {
 		return "skipped", "opening is disabled"

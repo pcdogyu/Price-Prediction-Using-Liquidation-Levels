@@ -2897,6 +2897,7 @@ const tvbotHTML = `<!doctype html>
         <label class="check"><input id="qg-close" type="checkbox">启用反向平仓</label>
       </div>
       <p class="muted">同方向信号达到入场确认次数后开仓或加仓，提交入场后重新计数；反向或中性信号、缺失或无法执行的信号会中断连续计数。开仓或加仓还须在最近 10 分钟内出现同币对、同持仓方向的单笔至少 200,000 USDT 币安爆仓；采样数据缺失时跳过入场。间隔和爆仓条件均不限制平仓；交易所报告持仓更新后重新开始平仓确认。</p>
+      <p class="muted">反向平仓还要求币安标记价：平多高于、平空低于当前成交量 POC（最高成交量区间的中点）。POC 使用当前成交量分布时段；数据缺失或过期时仍按原反向信号平仓。</p>
       <span id="qg-status" role="status" aria-live="polite"></span>
       <div class="grid order-settings-grid">
         <label>下单金额模式<select id="order-amount-mode"><option value="fixed_usdt">固定 USDT</option><option value="equity_pct">总权益百分比</option></select></label>

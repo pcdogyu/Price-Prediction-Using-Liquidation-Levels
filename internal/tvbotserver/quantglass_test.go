@@ -115,6 +115,27 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 		if i == 7 || i == 8 || i == 12 {
 			srv.QuantGlassLiquidationProvider = nil // Closing must not depend on liquidation availability.
 		}
+		if i == 7 || i == 12 {
+			// Equal POC is insufficient, and the comparison uses the position
+			// being closed rather than the new signal direction.
+			srv.QuantGlassPOCProvider = func(context.Context, string) (float64, bool, error) { return 120, true, nil }
+			if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime); status != "skipped" {
+				t.Fatalf("equal POC must block close: %s", status)
+			}
+			wrong, right := 121.0, 119.0
+			if i == 12 {
+				wrong, right = right, wrong
+			}
+			srv.QuantGlassPOCProvider = func(context.Context, string) (float64, bool, error) { return wrong, true, nil }
+			if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime); status != "skipped" {
+				t.Fatalf("wrong side of POC must block close: %s", status)
+			}
+			srv.QuantGlassPOCProvider = func(context.Context, string) (float64, bool, error) { return right, true, nil }
+		} else if i == 8 {
+			srv.QuantGlassPOCProvider = func(context.Context, string) (float64, bool, error) { return 0, false, fmt.Errorf("offline") }
+		} else {
+			srv.QuantGlassPOCProvider = nil
+		}
 		status, reason := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime)
 		if status != step.outcome {
 			t.Fatalf("slot %d: %s: %s", i, status, reason)

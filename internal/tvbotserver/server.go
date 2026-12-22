@@ -64,6 +64,7 @@ type Server struct {
 	GammaFlipProvider             GammaFlipSnapshotProvider
 	GammaFlipHistoryProvider      GammaFlipHistoryProvider
 	QuantGlassLiquidationProvider func(context.Context, string, string, time.Time) (bool, error)
+	QuantGlassPOCProvider         func(context.Context, string) (float64, bool, error)
 	// valueAreaOpenConflictChecker is injectable for deterministic webhook
 	// tests. Production uses the exchange-backed checker in
 	// value_area_order_gate.go when this is nil.
