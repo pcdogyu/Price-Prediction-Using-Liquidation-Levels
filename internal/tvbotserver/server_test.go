@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4168,9 +4169,9 @@ func TestTVBotPositionsRequiresAdminAndReturnsCurrentPositions(t *testing.T) {
 
 func TestTVBotBinancePositionsPendingOrdersAndBalanceOverview(t *testing.T) {
 	srv := newTestServer(t)
-	seen := map[string]bool{}
-	positionRiskCalls := 0
-	userTradesCalls := 0
+	var seen sync.Map
+	var positionRiskCalls atomic.Int32
+	var userTradesCalls atomic.Int32
 	entryTradeTime := srv.now().Add(-2 * time.Hour)
 	reduceTradeTime := srv.now().Add(-time.Hour)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -4178,10 +4179,10 @@ func TestTVBotBinancePositionsPendingOrdersAndBalanceOverview(t *testing.T) {
 		if r.URL.Path != "/fapi/v1/exchangeInfo" && r.URL.Path != "/fapi/v1/ticker/bookTicker" && r.Header.Get("X-MBX-APIKEY") != "binance-key" {
 			t.Fatalf("missing Binance API key for %s", r.URL.Path)
 		}
-		seen[r.URL.Path] = true
+		seen.Store(r.URL.Path, true)
 		switch r.URL.Path {
 		case "/fapi/v3/positionRisk":
-			positionRiskCalls++
+			positionRiskCalls.Add(1)
 			_, _ = w.Write([]byte(`[
 				{"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":"0.2","entryPrice":"50000","markPrice":"50100","unRealizedProfit":"20","liquidationPrice":"40000","isolatedMargin":"1000","notional":"10020","marginAsset":"USDT","leverage":"10","marginType":"isolated","updateTime":1784880000000},
 				{"symbol":"ETHUSDT","positionSide":"BOTH","positionAmt":"0","entryPrice":"3000","markPrice":"3000","unRealizedProfit":"0","notional":"0","marginAsset":"USDT","updateTime":1784880000000}
@@ -4197,7 +4198,7 @@ func TestTVBotBinancePositionsPendingOrdersAndBalanceOverview(t *testing.T) {
 				{"symbol":"ETHUSDT","algoId":901,"clientAlgoId":"sl-901","algoType":"CONDITIONAL","orderType":"STOP_MARKET","side":"BUY","positionSide":"BOTH","quantity":"0.2","algoStatus":"NEW","reduceOnly":true,"triggerPrice":"2900"}
 			]`))
 		case "/fapi/v1/userTrades":
-			userTradesCalls++
+			userTradesCalls.Add(1)
 			if r.URL.Query().Get("symbol") != "BTCUSDT" || r.URL.Query().Get("limit") != "1000" {
 				t.Fatalf("bad user trades query: %s", r.URL.RawQuery)
 			}
@@ -4213,7 +4214,7 @@ func TestTVBotBinancePositionsPendingOrdersAndBalanceOverview(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"symbol":"BTCUSDT","bidPrice":"49999.9","bidQty":"1","askPrice":"50000.1","askQty":"2","time":1784880000000}`))
 		case "/fapi/v3/account":
-			seen[r.URL.Path] = true
+			seen.Store(r.URL.Path, true)
 			_, _ = w.Write([]byte(`{"totalWalletBalance":"2000.5","totalMarginBalance":"2020.5","availableBalance":"1500.25","updateTime":1784886000000,"assets":[{"asset":"USDT","walletBalance":"2000.5","marginBalance":"2020.5","availableBalance":"1500.25","updateTime":1784886000000}]}`))
 		default:
 			t.Fatalf("unexpected path %s", r.URL.Path)
@@ -4255,8 +4256,8 @@ func TestTVBotBinancePositionsPendingOrdersAndBalanceOverview(t *testing.T) {
 	if positions.Positions[0].PricePrecision == nil || *positions.Positions[0].PricePrecision != 2 || positions.Positions[0].QuantityPrecision == nil || *positions.Positions[0].QuantityPrecision != 3 {
 		t.Fatalf("bad Binance position precision: %#v", positions.Positions[0])
 	}
-	if userTradesCalls != 1 {
-		t.Fatalf("expected Binance user trades call, calls=%d", userTradesCalls)
+	if userTradesCalls.Load() != 1 {
+		t.Fatalf("expected Binance user trades call, calls=%d", userTradesCalls.Load())
 	}
 
 	cachedPositionsReq := httptest.NewRequest(http.MethodGet, "/tvbot/positions?exchange=binance", nil)
@@ -4266,8 +4267,8 @@ func TestTVBotBinancePositionsPendingOrdersAndBalanceOverview(t *testing.T) {
 	if cachedPositionsRR.Code != http.StatusOK {
 		t.Fatalf("cached Binance positions status=%d body=%s", cachedPositionsRR.Code, cachedPositionsRR.Body.String())
 	}
-	if userTradesCalls != 1 {
-		t.Fatalf("expected cached Binance positions request to reuse user trades, calls=%d", userTradesCalls)
+	if userTradesCalls.Load() != 1 {
+		t.Fatalf("expected cached Binance positions request to reuse user trades, calls=%d", userTradesCalls.Load())
 	}
 
 	refreshPositionsReq := httptest.NewRequest(http.MethodGet, "/tvbot/positions?exchange=binance&refresh=true", nil)
@@ -4277,11 +4278,11 @@ func TestTVBotBinancePositionsPendingOrdersAndBalanceOverview(t *testing.T) {
 	if refreshPositionsRR.Code != http.StatusOK {
 		t.Fatalf("refresh Binance positions status=%d body=%s", refreshPositionsRR.Code, refreshPositionsRR.Body.String())
 	}
-	if userTradesCalls != 2 {
-		t.Fatalf("expected refresh=true to reload Binance user trades, calls=%d", userTradesCalls)
+	if userTradesCalls.Load() != 2 {
+		t.Fatalf("expected refresh=true to reload Binance user trades, calls=%d", userTradesCalls.Load())
 	}
-	if positionRiskCalls != 2 {
-		t.Fatalf("expected refresh=true to bypass the cached Binance user stream snapshot, calls=%d", positionRiskCalls)
+	if positionRiskCalls.Load() != 2 {
+		t.Fatalf("expected refresh=true to bypass the cached Binance user stream snapshot, calls=%d", positionRiskCalls.Load())
 	}
 
 	pendingReq := httptest.NewRequest(http.MethodGet, "/tvbot/pending-orders?exchange=binance", nil)
@@ -4329,8 +4330,8 @@ func TestTVBotBinancePositionsPendingOrdersAndBalanceOverview(t *testing.T) {
 		t.Fatalf("bad Binance overview: %#v", overview)
 	}
 	for _, path := range []string{"/fapi/v3/positionRisk", "/fapi/v1/userTrades", "/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders", "/fapi/v1/exchangeInfo", "/fapi/v1/ticker/bookTicker", "/fapi/v3/account"} {
-		if !seen[path] {
-			t.Fatalf("expected %s to be called, seen=%#v", path, seen)
+		if _, ok := seen.Load(path); !ok {
+			t.Fatalf("expected %s to be called", path)
 		}
 	}
 }

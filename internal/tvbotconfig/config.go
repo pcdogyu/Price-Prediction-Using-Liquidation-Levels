@@ -128,6 +128,16 @@ type QuantGlassConfig struct {
 	EntryConfirmationRevision int64   `json:"entry_confirmation_revision"`
 }
 
+// ValidQuantGlassSymbol lists the Binance perpetual pairs supported by the strategy.
+func ValidQuantGlassSymbol(symbol string) bool {
+	switch symbol {
+	case "BTCUSDT", "ETHUSDT", "SOLUSDT":
+		return true
+	default:
+		return false
+	}
+}
+
 // Effective values preserve the behavior of configurations saved before these
 // settings existed: one reverse signal, no entry delay, and six total entries.
 func (q QuantGlassConfig) EffectiveConfirmationCount() int {

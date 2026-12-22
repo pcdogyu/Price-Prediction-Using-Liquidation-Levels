@@ -53,6 +53,15 @@ func TestQuantGlassSettingsAreStoredByTenantAndDefaultOff(t *testing.T) {
 	if err != nil || got.ConfirmationMode != "cumulative" || got.ConfirmationCount != 6 || got.EntryConfirmationCount != 3 || got.EntryIntervalMinutes != 30 || got.MaxEntries != 3 || got.ConfirmationRevision != saved.ConfirmationRevision || got.EntryConfirmationRevision != saved.EntryConfirmationRevision {
 		t.Fatalf("legacy save lost settings: %+v, %v", got, err)
 	}
+	legacy.Symbol = "solusdt"
+	got, err = bridge.QuantGlassSettings("alice", &legacy)
+	if err != nil || got.Symbol != "SOLUSDT" || got.EntryConfirmationCount != 3 {
+		t.Fatalf("SOL settings = %+v, %v", got, err)
+	}
+	legacy.Symbol = "DOGEUSDT"
+	if _, err := bridge.QuantGlassSettings("alice", &legacy); err == nil {
+		t.Fatal("unsupported QuantGlass symbol accepted")
+	}
 }
 
 func TestTenantManagerSeparatesConfigAndOrderData(t *testing.T) {

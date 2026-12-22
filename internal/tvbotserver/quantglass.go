@@ -29,7 +29,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	if initialTarget.QuantGlass != settings || (!settings.OpenEnabled && !settings.CloseEnabled) {
 		return "skipped", "strategy configuration changed"
 	}
-	if direction != "up" && direction != "down" || settings.Symbol != "BTCUSDT" && settings.Symbol != "ETHUSDT" {
+	if direction != "up" && direction != "down" || !config.ValidQuantGlassSymbol(settings.Symbol) {
 		return "skipped", "no supported directional signal"
 	}
 	if !(referencePrice > 0) || math.IsInf(referencePrice, 0) {

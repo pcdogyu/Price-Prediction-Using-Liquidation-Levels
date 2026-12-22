@@ -2886,7 +2886,7 @@ const tvbotHTML = `<!doctype html>
       </div>
       <div class="section-head" style="margin-top:18px"><h3>CoinGlass 下单设置</h3><button class="btn primary" type="button" id="save-quantglass-settings">保存 CoinGlass 设置</button></div>
       <div class="grid order-settings-grid">
-        <label>币对<select id="qg-symbol"><option value="ETHUSDT">ETHUSDT</option><option value="BTCUSDT">BTCUSDT</option></select></label>
+        <label>币对<select id="qg-symbol"><option value="ETHUSDT">ETHUSDT</option><option value="BTCUSDT">BTCUSDT</option><option value="SOLUSDT">SOLUSDT</option></select></label>
         <label>单笔名义金额 USDT<input id="qg-amount" type="number" min="0" step="any" required></label>
         <label>平仓确认方式<select id="qg-mode"><option value="consecutive">连续反向信号</option><option value="cumulative">累计反向信号</option></select></label>
         <label>反向信号确认次数<input id="qg-count" type="number" min="1" max="144" step="1" required></label>

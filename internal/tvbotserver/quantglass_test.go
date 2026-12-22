@@ -192,14 +192,15 @@ func TestQuantGlassConfirmationPositionChange(t *testing.T) {
 	}
 }
 
-func TestQuantGlassEntryIntervalAndLimit(t *testing.T) {
+func TestQuantGlassSOLEntryIntervalAndLimit(t *testing.T) {
 	srv := newTestServer(t)
 	position := "0"
 	var submissions int
+	var requests []url.Values
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/fapi/v1/exchangeInfo":
-			fmt.Fprint(w, `{"symbols":[{"symbol":"BTCUSDT","status":"TRADING","filters":[{"filterType":"LOT_SIZE","minQty":"0.001","stepSize":"0.001"},{"filterType":"MARKET_LOT_SIZE","minQty":"0.01","stepSize":"0.01","maxQty":"10"},{"filterType":"MIN_NOTIONAL","notional":"10"}]}]}`)
+			fmt.Fprint(w, `{"symbols":[{"symbol":"SOLUSDT","status":"TRADING","filters":[{"filterType":"LOT_SIZE","minQty":"0.001","stepSize":"0.001"},{"filterType":"MARKET_LOT_SIZE","minQty":"0.01","stepSize":"0.01","maxQty":"10"},{"filterType":"MIN_NOTIONAL","notional":"10"}]}]}`)
 		case "/fapi/v1/premiumIndex":
 			fmt.Fprint(w, `{"markPrice":"120"}`)
 		case "/fapi/v1/positionSide/dual":
@@ -207,8 +208,14 @@ func TestQuantGlassEntryIntervalAndLimit(t *testing.T) {
 		case "/fapi/v1/openOrders":
 			fmt.Fprint(w, `[]`)
 		case "/fapi/v3/positionRisk":
-			fmt.Fprintf(w, `[{"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":%q}]`, position)
+			fmt.Fprintf(w, `[{"symbol":"SOLUSDT","positionSide":"BOTH","positionAmt":%q}]`, position)
 		case "/fapi/v1/order":
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			requests = append(requests, cloneValues(r.Form))
 			submissions++
 			fmt.Fprintf(w, `{"orderId":%d,"status":"FILLED"}`, submissions)
 		default:
@@ -217,7 +224,7 @@ func TestQuantGlassEntryIntervalAndLimit(t *testing.T) {
 		}
 	}))
 	defer broker.Close()
-	settings := config.QuantGlassConfig{Symbol: "BTCUSDT", OpenEnabled: true, CloseEnabled: true, MaxEntries: 2, EntryIntervalMinutes: 20}
+	settings := config.QuantGlassConfig{Symbol: "SOLUSDT", OpenEnabled: true, CloseEnabled: true, MaxEntries: 2, EntryIntervalMinutes: 20}
 	cfg := srv.ConfigStore.Get()
 	cfg.Trading.QuantGlass = settings
 	cfg.Trading.TargetExchange, cfg.Trading.TargetTradeEnv, cfg.Trading.TargetAPIID = "binance", "demo", "main"
@@ -250,6 +257,14 @@ func TestQuantGlassEntryIntervalAndLimit(t *testing.T) {
 	check("up", "skipped")
 	if submissions != 3 {
 		t.Fatalf("submissions = %d", submissions)
+	}
+	for i, req := range requests {
+		if req.Get("symbol") != "SOLUSDT" || req.Get("type") != "MARKET" {
+			t.Fatalf("unexpected SOL order %d", i)
+		}
+		if i == 2 && (req.Get("side") != "SELL" || req.Get("reduceOnly") != "true" || req.Get("quantity") != "0.18") {
+			t.Fatal("SOL long close did not reduce the full position")
+		}
 	}
 }
 

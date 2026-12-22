@@ -43,8 +43,8 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 	}
 	input := *in
 	input.Symbol = strings.ToUpper(strings.TrimSpace(input.Symbol))
-	if input.Symbol != "BTCUSDT" && input.Symbol != "ETHUSDT" {
-		return input, errors.New("请选择 BTCUSDT 或 ETHUSDT")
+	if !tvbotconfig.ValidQuantGlassSymbol(input.Symbol) {
+		return input, errors.New("请选择 BTCUSDT、ETHUSDT 或 SOLUSDT")
 	}
 	if input.NotionalUSD < 0 || math.IsNaN(input.NotionalUSD) || math.IsInf(input.NotionalUSD, 0) {
 		return input, errors.New("单笔名义金额必须是非负数")
