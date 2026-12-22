@@ -31,38 +31,39 @@ import (
 )
 
 type Server struct {
-	ConfigStore              *config.Store
-	Orders                   *storage.OrderStore
-	Token                    security.TokenService
-	Executor                 trading.Executor
-	OKXCredentials           *okx.CredentialStore
-	OKXLiveCredentials       *okx.CredentialStore
-	BinanceCredentials       *binance.CredentialStore
-	BinanceLiveCredentials   *binance.CredentialStore
-	GateCredentials          *gate.CredentialStore
-	GateLiveCredentials      *gate.CredentialStore
-	OKXHTTPClient            *http.Client
-	BinanceHTTPClient        *http.Client
-	GateHTTPClient           *http.Client
-	AdminToken               string
-	AdminUser                string
-	AdminPass                string
-	Logger                   *slog.Logger
-	Now                      func() time.Time
-	Upgrade                  *upgrade.Manager
-	BuildInfo                BuildInfo
-	RequireUnifiedUser       func(http.ResponseWriter, *http.Request) bool
-	RequireUnifiedAdmin      func(http.ResponseWriter, *http.Request) bool
-	CurrentUser              func(*http.Request) (string, bool)
-	UserCredentialResolver   UserCredentialResolver
-	TenantID                 string
-	TenantRouter             TenantRouter
-	RedirectUnifiedLogin     func(http.ResponseWriter, *http.Request)
-	LogoutUnified            func(http.ResponseWriter, *http.Request)
-	TopMenuProvider          func(*http.Request) []TopMenuItem
-	GammaProvider            GammaProvider
-	GammaFlipProvider        GammaFlipSnapshotProvider
-	GammaFlipHistoryProvider GammaFlipHistoryProvider
+	ConfigStore                   *config.Store
+	Orders                        *storage.OrderStore
+	Token                         security.TokenService
+	Executor                      trading.Executor
+	OKXCredentials                *okx.CredentialStore
+	OKXLiveCredentials            *okx.CredentialStore
+	BinanceCredentials            *binance.CredentialStore
+	BinanceLiveCredentials        *binance.CredentialStore
+	GateCredentials               *gate.CredentialStore
+	GateLiveCredentials           *gate.CredentialStore
+	OKXHTTPClient                 *http.Client
+	BinanceHTTPClient             *http.Client
+	GateHTTPClient                *http.Client
+	AdminToken                    string
+	AdminUser                     string
+	AdminPass                     string
+	Logger                        *slog.Logger
+	Now                           func() time.Time
+	Upgrade                       *upgrade.Manager
+	BuildInfo                     BuildInfo
+	RequireUnifiedUser            func(http.ResponseWriter, *http.Request) bool
+	RequireUnifiedAdmin           func(http.ResponseWriter, *http.Request) bool
+	CurrentUser                   func(*http.Request) (string, bool)
+	UserCredentialResolver        UserCredentialResolver
+	TenantID                      string
+	TenantRouter                  TenantRouter
+	RedirectUnifiedLogin          func(http.ResponseWriter, *http.Request)
+	LogoutUnified                 func(http.ResponseWriter, *http.Request)
+	TopMenuProvider               func(*http.Request) []TopMenuItem
+	GammaProvider                 GammaProvider
+	GammaFlipProvider             GammaFlipSnapshotProvider
+	GammaFlipHistoryProvider      GammaFlipHistoryProvider
+	QuantGlassLiquidationProvider func(context.Context, string, string, time.Time) (bool, error)
 	// valueAreaOpenConflictChecker is injectable for deterministic webhook
 	// tests. Production uses the exchange-backed checker in
 	// value_area_order_gate.go when this is nil.

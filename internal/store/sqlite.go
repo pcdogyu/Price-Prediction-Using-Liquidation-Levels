@@ -1172,6 +1172,16 @@ func (s *Store) LiquidationDelta(ctx context.Context, symbol string, from, to ti
 	return points, nil
 }
 
+// HasQuantGlassLiquidation tests a single observed Binance liquidation as of at.
+func (s *Store) HasQuantGlassLiquidation(ctx context.Context, symbol, side string, at time.Time) (bool, error) {
+	var found bool
+	err := s.market().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM liquidations
+		WHERE exchange='binance' AND symbol=? AND position_side=? AND event_ts>=? AND event_ts<=?
+		AND received_ts<=? AND notional_usd>=200000 LIMIT 1)`, symbol, side,
+		at.Add(-10*time.Minute).UnixMilli(), at.UnixMilli(), at.UnixMilli()).Scan(&found)
+	return found, err
+}
+
 func (s *Store) Liquidations(ctx context.Context, symbol string, from, before time.Time, limit int, minimumUSD float64) ([]domain.LiquidationEvent, bool, error) {
 	if limit < 1 || limit > 5000 {
 		limit = 5000

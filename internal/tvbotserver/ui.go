@@ -2896,7 +2896,7 @@ const tvbotHTML = `<!doctype html>
         <label class="check"><input id="qg-open" type="checkbox">启用按方向开仓</label>
         <label class="check"><input id="qg-close" type="checkbox">启用反向平仓</label>
       </div>
-      <p class="muted">同方向信号达到入场确认次数后开仓或加仓，提交入场后重新计数；反向或中性信号、缺失或无法执行的信号会中断连续计数。间隔仅限制开仓和加仓；交易所报告持仓更新后重新开始平仓确认。</p>
+      <p class="muted">同方向信号达到入场确认次数后开仓或加仓，提交入场后重新计数；反向或中性信号、缺失或无法执行的信号会中断连续计数。开仓或加仓还须在最近 10 分钟内出现同币对、同持仓方向的单笔至少 200,000 USDT 币安爆仓；采样数据缺失时跳过入场。间隔和爆仓条件均不限制平仓；交易所报告持仓更新后重新开始平仓确认。</p>
       <span id="qg-status" role="status" aria-live="polite"></span>
       <div class="grid order-settings-grid">
         <label>下单金额模式<select id="order-amount-mode"><option value="fixed_usdt">固定 USDT</option><option value="equity_pct">总权益百分比</option></select></label>

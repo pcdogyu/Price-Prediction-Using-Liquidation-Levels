@@ -18,6 +18,7 @@ import (
 
 func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	srv := newTestServer(t)
+	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	var mu sync.Mutex
 	position := "0"
 	var orders []url.Values
@@ -65,6 +66,20 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	slot := time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)
 	now := slot
 	srv.Now = func() time.Time { return now }
+	srv.QuantGlassLiquidationProvider = nil
+	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, "up", 120, slot); status != "failed" {
+		t.Fatalf("missing liquidation source: %s", status)
+	}
+	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) {
+		return false, fmt.Errorf("database unavailable")
+	}
+	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, "up", 120, slot); status != "failed" {
+		t.Fatalf("liquidation source failure: %s", status)
+	}
+	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return false, nil }
+	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, "up", 120, slot); status != "skipped" {
+		t.Fatalf("missing qualifying liquidation: %s", status)
+	}
 	for i, step := range []struct{ position, direction, outcome string }{
 		{"0", "up", "submitted"},    // Open long at the rounded exchange minimum.
 		{"0.09", "up", "submitted"}, // A fresh slot can add to the same side.
@@ -87,6 +102,19 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 		mu.Unlock()
 		slotTime := slot.Add(time.Duration(i) * 10 * time.Minute)
 		now = slotTime
+		srv.QuantGlassLiquidationProvider = func(_ context.Context, symbol, side string, at time.Time) (bool, error) {
+			expected := "long"
+			if step.direction == "down" {
+				expected = "short"
+			}
+			if symbol != "BTCUSDT" || side != expected || !at.Equal(now) {
+				t.Fatalf("wrong liquidation query: %s %s %v", symbol, side, at)
+			}
+			return true, nil
+		}
+		if i == 7 || i == 8 || i == 12 {
+			srv.QuantGlassLiquidationProvider = nil // Closing must not depend on liquidation availability.
+		}
 		status, reason := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime)
 		if status != step.outcome {
 			t.Fatalf("slot %d: %s: %s", i, status, reason)
@@ -118,6 +146,7 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 
 func TestQuantGlassConfirmationPositionChange(t *testing.T) {
 	srv := newTestServer(t)
+	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	dbPath := filepath.Join(t.TempDir(), "orders.db")
 	store, err := storage.NewSQLiteOrderStore(dbPath, "")
 	if err != nil {
@@ -194,6 +223,7 @@ func TestQuantGlassConfirmationPositionChange(t *testing.T) {
 
 func TestQuantGlassSOLEntryIntervalAndLimit(t *testing.T) {
 	srv := newTestServer(t)
+	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	position := "0"
 	var submissions int
 	var requests []url.Values
@@ -270,6 +300,7 @@ func TestQuantGlassSOLEntryIntervalAndLimit(t *testing.T) {
 
 func TestQuantGlassEntryConfirmationPersistsAndResets(t *testing.T) {
 	srv := newTestServer(t)
+	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	dbPath := filepath.Join(t.TempDir(), "entries.db")
 	store, err := storage.NewSQLiteOrderStore(dbPath, "")
 	if err != nil {

@@ -165,6 +165,16 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		if settings.EffectiveEntryConfirmationCount() > 1 && entryConfirmation.Level < settings.EffectiveEntryConfirmationCount() {
 			return "skipped", fmt.Sprintf("QuantGlass entry confirmation %d/%d", entryConfirmation.Level, settings.EffectiveEntryConfirmationCount())
 		}
+		if s.QuantGlassLiquidationProvider == nil {
+			return "failed", "QuantGlass liquidation data unavailable"
+		}
+		matched, err := s.QuantGlassLiquidationProvider(ctx, symbol, plan.PositionSide, s.now())
+		if err != nil {
+			return "failed", "could not read QuantGlass liquidation data"
+		}
+		if !matched {
+			return "skipped", "QuantGlass requires a same-side liquidation of at least 200000 USDT in the last 10 minutes"
+		}
 		localOpenings, err := s.activeLocalEntrySymbols(signal, apiID, s.now())
 		if err != nil {
 			return "failed", "could not read locally pending orders"
