@@ -86,6 +86,47 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		if !settings.CloseEnabled {
 			return "skipped", "reverse close is disabled"
 		}
+		if settings.EffectiveConfirmationCount() > 1 {
+			var positionVersion int64
+			for _, position := range positions {
+				amount, parseErr := strconv.ParseFloat(position.PositionAmt, 64)
+				if parseErr != nil {
+					return "failed", "invalid position amount"
+				}
+				side := strings.ToLower(position.PositionSide)
+				if side == "both" {
+					if amount > 0 {
+						side = "long"
+					} else if amount < 0 {
+						side = "short"
+					}
+				}
+				if position.Symbol == symbol && side == plan.PositionSide && amount != 0 {
+					positionVersion = position.UpdateTime
+					break
+				}
+			}
+			if positionVersion <= 0 {
+				return "skipped", "QuantGlass position identity unavailable"
+			}
+			stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: fmt.Sprintf("quantglass-confirm-%s-%d-%d", plan.PositionSide, settings.ConfirmationRevision, positionVersion)}
+			state, found, err := s.Orders.GetPyramidState(stateKey)
+			if err != nil {
+				return "failed", "could not read QuantGlass confirmation"
+			}
+			previous := quantGlassConfirmation{}
+			if found {
+				previous = quantGlassConfirmation{Count: state.Level, LastSlot: state.UpdatedAt}
+			}
+			next := advanceQuantGlassConfirmation(previous, slot, true, settings.EffectiveConfirmationMode())
+			state = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, Level: next.Count, UpdatedAt: next.LastSlot}
+			if err := s.Orders.UpsertPyramidState(state); err != nil {
+				return "failed", "could not save QuantGlass confirmation"
+			}
+			if next.Count < settings.EffectiveConfirmationCount() {
+				return "skipped", fmt.Sprintf("QuantGlass reverse confirmation %d/%d", next.Count, settings.EffectiveConfirmationCount())
+			}
+		}
 		effect = trading.PositionEffectClose
 	} else if !settings.OpenEnabled {
 		return "skipped", "opening is disabled"
@@ -137,8 +178,28 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		if err != nil {
 			return "failed", "could not read QuantGlass addition count"
 		}
-		if plan.Adding && found && state.Level >= 5 {
+		if plan.Adding && ((found && state.Level >= settings.EffectiveMaxEntries()-1) || (!found && settings.EffectiveMaxEntries() <= 1)) {
 			return "skipped", "QuantGlass maximum of five additions reached"
+		}
+		intervalKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-entry-interval"}
+		last, hasLast, err := s.Orders.GetPyramidState(intervalKey)
+		if err != nil {
+			return "failed", "could not read QuantGlass entry interval"
+		}
+		if !hasLast && settings.EntryIntervalMinutes > 0 {
+			for _, side := range []string{"long", "short"} {
+				legacyKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-" + side}
+				legacy, exists, readErr := s.Orders.GetPyramidState(legacyKey)
+				if readErr != nil {
+					return "failed", "could not read QuantGlass prior entry"
+				}
+				if exists && (!hasLast || legacy.UpdatedAt.After(last.UpdatedAt)) {
+					last, hasLast = legacy, true
+				}
+			}
+		}
+		if hasLast && settings.EntryIntervalMinutes > 0 && s.now().Before(last.UpdatedAt.Add(time.Duration(settings.EntryIntervalMinutes)*time.Minute)) {
+			return "skipped", "QuantGlass entry interval has not elapsed"
 		}
 		addState = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, UpdatedAt: s.now()}
 		if plan.Adding {
@@ -161,6 +222,11 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		if err := s.Orders.UpsertPyramidState(addState); err != nil {
 			_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not persist QuantGlass addition count"), s.now())
 			return "failed", "could not persist QuantGlass addition count"
+		}
+		intervalState := storage.PyramidState{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-entry-interval", UpdatedAt: s.now()}
+		if err := s.Orders.UpsertPyramidState(intervalState); err != nil {
+			_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not persist QuantGlass interval"), s.now())
+			return "failed", "could not persist QuantGlass interval"
 		}
 	}
 	orderHash := sha256.Sum256([]byte(s.TenantID + "|" + key))

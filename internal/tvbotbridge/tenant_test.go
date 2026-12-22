@@ -39,6 +39,19 @@ func TestQuantGlassSettingsAreStoredByTenantAndDefaultOff(t *testing.T) {
 	if got, err := bridge.QuantGlassSettings("bob", nil); err != nil || got.Symbol != "ETHUSDT" || got.OpenEnabled || got.CloseEnabled || got.NotionalUSD != 0 {
 		t.Fatalf("Bob defaults = %+v, %v", got, err)
 	}
+	advanced := input
+	advanced.ConfirmationMode, advanced.ConfirmationCount = "cumulative", 6
+	advanced.EntryIntervalMinutes, advanced.MaxEntries = 30, 3
+	saved, err := bridge.QuantGlassSettings("alice", &advanced)
+	if err != nil || saved.ConfirmationRevision == 0 {
+		t.Fatalf("save advanced: %+v, %v", saved, err)
+	}
+	legacy := input
+	legacy.NotionalUSD = 25
+	got, err := bridge.QuantGlassSettings("alice", &legacy)
+	if err != nil || got.ConfirmationMode != "cumulative" || got.ConfirmationCount != 6 || got.EntryIntervalMinutes != 30 || got.MaxEntries != 3 || got.ConfirmationRevision != saved.ConfirmationRevision {
+		t.Fatalf("legacy save lost settings: %+v, %v", got, err)
+	}
 }
 
 func TestTenantManagerSeparatesConfigAndOrderData(t *testing.T) {

@@ -49,6 +49,12 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 	if input.NotionalUSD < 0 || math.IsNaN(input.NotionalUSD) || math.IsInf(input.NotionalUSD, 0) {
 		return input, errors.New("单笔名义金额必须是非负数")
 	}
+	if input.ConfirmationMode != "" && input.ConfirmationMode != "consecutive" && input.ConfirmationMode != "cumulative" {
+		return input, errors.New("请选择连续计数或累计计数")
+	}
+	if input.ConfirmationCount < 0 || input.ConfirmationCount > 144 || input.EntryIntervalMinutes < 0 || input.EntryIntervalMinutes > 10080 || input.MaxEntries < 0 || input.MaxEntries > 100 {
+		return input, errors.New("确认次数、下单间隔或下单次数超出范围")
+	}
 	scope, err := b.Tenants.ForUserScope(username)
 	if err != nil {
 		return input, err
@@ -57,6 +63,17 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 		return input, errors.New("交易设置不可用")
 	}
 	cfg, err := scope.ConfigStore.UpdateSettings(func(cfg *tvbotconfig.Config) error {
+		old := cfg.Trading.QuantGlass
+		if input.ConfirmationMode == "" && input.ConfirmationCount == 0 {
+			input.ConfirmationMode = old.ConfirmationMode
+			input.ConfirmationCount = old.ConfirmationCount
+			input.EntryIntervalMinutes = old.EntryIntervalMinutes
+			input.MaxEntries = old.MaxEntries
+		}
+		input.ConfirmationRevision = old.ConfirmationRevision
+		if (old.EffectiveConfirmationCount() > 1 || input.EffectiveConfirmationCount() > 1) && (old.EffectiveConfirmationMode() != input.EffectiveConfirmationMode() || old.EffectiveConfirmationCount() != input.EffectiveConfirmationCount() || old.CloseEnabled != input.CloseEnabled || old.Symbol != input.Symbol) {
+			input.ConfirmationRevision = time.Now().UnixNano()
+		}
 		if input.OpenEnabled || input.CloseEnabled {
 			env := tvbottrading.NormalizeTradeEnv(cfg.Trading.TargetTradeEnv)
 			if tvbottrading.NormalizeExchange(cfg.Trading.TargetExchange) != tvbottrading.ExchangeBinance || strings.TrimSpace(cfg.Trading.TargetAPIID) == "" || (env != tvbottrading.TradeEnvDemo && env != tvbottrading.TradeEnvLive) {
