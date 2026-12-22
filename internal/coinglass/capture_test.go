@@ -76,9 +76,11 @@ func TestCaptureStoresMapResponses(t *testing.T) {
 			Expression string `json:"expression"`
 		}
 		_ = json.Unmarshal(decodeCommand.Params, &params)
-		symbols := []string{"BTC", "ETH"}
+		symbols := []string{"BTC", "ETH", "SOL"}
 		if strings.Contains(params.Expression, `["SOL"]`) {
 			symbols = []string{"SOL"}
+		} else if !strings.Contains(params.Expression, `["BTC","ETH","SOL"]`) {
+			t.Errorf("scheduled capture did not request BTC, ETH and SOL")
 		}
 		maps := make([]map[string]any, 0, len(symbols)*2)
 		for _, symbol := range symbols {
@@ -101,15 +103,29 @@ func TestCaptureStoresMapResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Responses) != 0 || len(result.Parsed) != 4 || result.File == "" {
+	if len(result.Responses) != 0 || len(result.Parsed) != 6 || result.File == "" {
 		t.Fatalf("result=%+v", result)
 	}
 	if entries, err := filepath.Glob(filepath.Join(dir, "*.json")); err != nil || len(entries) != 0 {
 		t.Fatalf("committed capture left raw JSON: %v, %v", entries, err)
 	}
 	latest, err := New(server.URL, dir).Latest()
-	if err != nil || len(latest.Parsed) != 4 || latest.File != result.File {
+	if err != nil || len(latest.Parsed) != 6 || latest.File != result.File {
 		t.Fatalf("latest=%+v error=%v", latest, err)
+	}
+	for _, scope := range []string{"binance", "aggregate"} {
+		found := false
+		for _, item := range latest.Parsed {
+			if item.Symbol == "SOL" && item.Scope == scope && item.Success && item.CapturedAt.Equal(result.CapturedAt) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("scheduled SOL %s snapshot was not archived", scope)
+		}
+	}
+	if _, ok := result.FreshBinanceMaps()["SOLUSDT"]; !ok {
+		t.Fatal("scheduled SOL Binance map was not fresh")
 	}
 	liquidationMap, err := New(server.URL, dir).LiquidationMap("BTCUSDT", time.Hour)
 	if err != nil {

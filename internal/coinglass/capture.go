@@ -94,7 +94,7 @@ func New(debugURL, dir string) *Capturer {
 }
 
 func (c *Capturer) Capture(ctx context.Context) (Result, error) {
-	return c.capture(ctx, "BTCUSDT", "ETHUSDT")
+	return c.capture(ctx, "BTCUSDT", "ETHUSDT", "SOLUSDT")
 }
 
 // FreshBinanceMaps exposes only maps returned by this capture. The dashboard
@@ -114,8 +114,8 @@ func (r Result) FreshBinanceMaps() map[string]engine.MapResult {
 }
 
 // CaptureSymbol refreshes one Binance perpetual pair on demand. Scheduled
-// captures keep the common BTC/ETH data warm, while arbitrary dashboard pairs
-// such as SOLUSDT are fetched only when a user opens them.
+// captures keep BTC, ETH, and SOL data warm, while other dashboard pairs are
+// fetched when a user opens them.
 func (c *Capturer) CaptureSymbol(ctx context.Context, symbol string) (Result, error) {
 	return c.capture(ctx, symbol)
 }
