@@ -252,3 +252,84 @@ func TestQuantGlassEntryIntervalAndLimit(t *testing.T) {
 		t.Fatalf("submissions = %d", submissions)
 	}
 }
+
+func TestQuantGlassEntryConfirmationPersistsAndResets(t *testing.T) {
+	srv := newTestServer(t)
+	dbPath := filepath.Join(t.TempDir(), "entries.db")
+	store, err := storage.NewSQLiteOrderStore(dbPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Orders = store
+	t.Cleanup(func() { _ = srv.Orders.Close() })
+	position := "0"
+	submissions := 0
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fapi/v1/exchangeInfo":
+			fmt.Fprint(w, `{"symbols":[{"symbol":"BTCUSDT","status":"TRADING","filters":[{"filterType":"LOT_SIZE","minQty":"0.001","stepSize":"0.001"},{"filterType":"MARKET_LOT_SIZE","minQty":"0.01","stepSize":"0.01","maxQty":"10"},{"filterType":"MIN_NOTIONAL","notional":"10"}]}]}`)
+		case "/fapi/v1/premiumIndex":
+			fmt.Fprint(w, `{"markPrice":"120"}`)
+		case "/fapi/v1/positionSide/dual":
+			fmt.Fprint(w, `{"dualSidePosition":false}`)
+		case "/fapi/v1/openOrders":
+			fmt.Fprint(w, `[]`)
+		case "/fapi/v3/positionRisk":
+			fmt.Fprintf(w, `[{"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":%q}]`, position)
+		case "/fapi/v1/order":
+			submissions++
+			fmt.Fprintf(w, `{"orderId":%d,"status":"FILLED"}`, submissions)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer broker.Close()
+	settings := config.QuantGlassConfig{Symbol: "BTCUSDT", OpenEnabled: true, CloseEnabled: true, EntryConfirmationCount: 3}
+	cfg := srv.ConfigStore.Get()
+	cfg.Trading.QuantGlass = settings
+	cfg.Trading.TargetExchange, cfg.Trading.TargetTradeEnv, cfg.Trading.TargetAPIID = "binance", "demo", "main"
+	cfg.Trading.BinanceDemoBaseURL = broker.URL
+	cfg.Trading.MaxOpenCoinpairs = 0
+	srv.ConfigStore = config.NewStore("", cfg)
+	srv.BinanceHTTPClient = broker.Client()
+	if _, err := srv.BinanceCredentials.UpdateAccount(binance.CredentialAccountUpdate{ID: "main", Active: true, Credentials: binance.Credentials{APIKey: "test-key", SecretKey: "test-only"}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)
+	srv.Now = func() time.Time { return now }
+	check := func(direction, want string) {
+		t.Helper()
+		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, direction, 120, now)
+		if got != want {
+			t.Fatalf("%s: got %s (%s), want %s", now, got, reason, want)
+		}
+	}
+	check("up", "skipped")
+	if err := srv.Orders.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv.Orders, err = storage.NewSQLiteOrderStore(dbPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * time.Minute)
+	check("up", "skipped")
+	now = now.Add(10 * time.Minute)
+	check("up", "submitted")
+	position = "0.09"
+	now = now.Add(10 * time.Minute)
+	check("up", "skipped")
+	now = now.Add(20 * time.Minute)
+	check("up", "skipped") // missing slot breaks the sequence
+	now = now.Add(10 * time.Minute)
+	check("down", "submitted") // close is immediate
+	position = "0"
+	now = now.Add(10 * time.Minute)
+	check("down", "skipped")
+	now = now.Add(10 * time.Minute)
+	check("down", "submitted") // close signal was first confirmation
+	if submissions != 3 {
+		t.Fatalf("submissions = %d", submissions)
+	}
+}

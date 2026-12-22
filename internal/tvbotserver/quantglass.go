@@ -78,6 +78,29 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	if err != nil {
 		return "skipped", err.Error()
 	}
+	// Track the signal even when it first closes an opposing position. A close
+	// remains independent of entry confirmation and can never reverse in-place.
+	var entryConfirmation storage.PyramidState
+	if settings.OpenEnabled && settings.EffectiveEntryConfirmationCount() > 1 {
+		entrySide := "long"
+		if direction == "down" {
+			entrySide = "short"
+		}
+		stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: fmt.Sprintf("quantglass-entry-confirm-%s-%d", entrySide, settings.EntryConfirmationRevision)}
+		state, found, readErr := s.Orders.GetPyramidState(stateKey)
+		if readErr != nil {
+			return "failed", "could not read QuantGlass entry confirmation"
+		}
+		previous := quantGlassConfirmation{}
+		if found {
+			previous = quantGlassConfirmation{Count: state.Level, LastSlot: state.UpdatedAt}
+		}
+		next := advanceQuantGlassConfirmation(previous, slot, true, "consecutive")
+		entryConfirmation = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, Level: next.Count, UpdatedAt: next.LastSlot}
+		if err := s.Orders.UpsertPyramidState(entryConfirmation); err != nil {
+			return "failed", "could not save QuantGlass entry confirmation"
+		}
+	}
 	action, effect := trading.ActionLong, trading.PositionEffectOpen
 	if direction == "down" {
 		action = trading.ActionShort
@@ -139,6 +162,9 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		PositionSide: plan.PositionSide, SentAt: slot.UTC().Format(time.RFC3339),
 	}
 	if !plan.Closing {
+		if settings.EffectiveEntryConfirmationCount() > 1 && entryConfirmation.Level < settings.EffectiveEntryConfirmationCount() {
+			return "skipped", fmt.Sprintf("QuantGlass entry confirmation %d/%d", entryConfirmation.Level, settings.EffectiveEntryConfirmationCount())
+		}
 		localOpenings, err := s.activeLocalEntrySymbols(signal, apiID, s.now())
 		if err != nil {
 			return "failed", "could not read locally pending orders"
@@ -219,6 +245,13 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		return "skipped", "slot already has an order"
 	}
 	if !plan.Closing {
+		if settings.EffectiveEntryConfirmationCount() > 1 {
+			entryConfirmation.Level = 0
+			if err := s.Orders.UpsertPyramidState(entryConfirmation); err != nil {
+				_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not reset QuantGlass entry confirmation"), s.now())
+				return "failed", "could not reset QuantGlass entry confirmation"
+			}
+		}
 		if err := s.Orders.UpsertPyramidState(addState); err != nil {
 			_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not persist QuantGlass addition count"), s.now())
 			return "failed", "could not persist QuantGlass addition count"

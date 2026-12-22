@@ -115,15 +115,17 @@ type TradingConfig struct {
 // sizes opening orders; zero uses the exchange minimum, rounded up to the
 // market lot step. Reverse signals close the full opposing position.
 type QuantGlassConfig struct {
-	Symbol               string  `json:"symbol"`
-	OpenEnabled          bool    `json:"open_enabled"`
-	CloseEnabled         bool    `json:"close_enabled"`
-	NotionalUSD          float64 `json:"notional_usd"`
-	ConfirmationMode     string  `json:"confirmation_mode"`
-	ConfirmationCount    int     `json:"confirmation_count"`
-	EntryIntervalMinutes int     `json:"entry_interval_minutes"`
-	MaxEntries           int     `json:"max_entries"`
-	ConfirmationRevision int64   `json:"confirmation_revision"`
+	Symbol                    string  `json:"symbol"`
+	OpenEnabled               bool    `json:"open_enabled"`
+	CloseEnabled              bool    `json:"close_enabled"`
+	NotionalUSD               float64 `json:"notional_usd"`
+	ConfirmationMode          string  `json:"confirmation_mode"`
+	ConfirmationCount         int     `json:"confirmation_count"`
+	EntryIntervalMinutes      int     `json:"entry_interval_minutes"`
+	MaxEntries                int     `json:"max_entries"`
+	ConfirmationRevision      int64   `json:"confirmation_revision"`
+	EntryConfirmationCount    int     `json:"entry_confirmation_count"`
+	EntryConfirmationRevision int64   `json:"entry_confirmation_revision"`
 }
 
 // Effective values preserve the behavior of configurations saved before these
@@ -147,6 +149,13 @@ func (q QuantGlassConfig) EffectiveMaxEntries() int {
 		return 6
 	}
 	return q.MaxEntries
+}
+
+func (q QuantGlassConfig) EffectiveEntryConfirmationCount() int {
+	if q.EntryConfirmationCount == 0 {
+		return 1
+	}
+	return q.EntryConfirmationCount
 }
 
 // LossCooldownConfig controls the automatic block applied after a confirmed
@@ -723,7 +732,7 @@ func (c Config) Validate() error {
 // replacing the symbol map still uses the strict validation path.
 func (c Config) validate(validateSymbols bool) error {
 	q := c.Trading.QuantGlass
-	if (q.ConfirmationMode != "" && q.ConfirmationMode != "consecutive" && q.ConfirmationMode != "cumulative") || q.ConfirmationCount < 0 || q.ConfirmationCount > 144 || q.EntryIntervalMinutes < 0 || q.EntryIntervalMinutes > 10080 || q.MaxEntries < 0 || q.MaxEntries > 100 {
+	if (q.ConfirmationMode != "" && q.ConfirmationMode != "consecutive" && q.ConfirmationMode != "cumulative") || q.ConfirmationCount < 0 || q.ConfirmationCount > 144 || q.EntryConfirmationCount < 0 || q.EntryConfirmationCount > 144 || q.EntryIntervalMinutes < 0 || q.EntryIntervalMinutes > 10080 || q.MaxEntries < 0 || q.MaxEntries > 100 {
 		return fmt.Errorf("invalid QuantGlass confirmation or entry settings")
 	}
 	switch c.Trading.Env {

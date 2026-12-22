@@ -52,7 +52,7 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 	if input.ConfirmationMode != "" && input.ConfirmationMode != "consecutive" && input.ConfirmationMode != "cumulative" {
 		return input, errors.New("请选择连续计数或累计计数")
 	}
-	if input.ConfirmationCount < 0 || input.ConfirmationCount > 144 || input.EntryIntervalMinutes < 0 || input.EntryIntervalMinutes > 10080 || input.MaxEntries < 0 || input.MaxEntries > 100 {
+	if input.ConfirmationCount < 0 || input.ConfirmationCount > 144 || input.EntryConfirmationCount < 0 || input.EntryConfirmationCount > 144 || input.EntryIntervalMinutes < 0 || input.EntryIntervalMinutes > 10080 || input.MaxEntries < 0 || input.MaxEntries > 100 {
 		return input, errors.New("确认次数、下单间隔或下单次数超出范围")
 	}
 	scope, err := b.Tenants.ForUserScope(username)
@@ -64,6 +64,9 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 	}
 	cfg, err := scope.ConfigStore.UpdateSettings(func(cfg *tvbotconfig.Config) error {
 		old := cfg.Trading.QuantGlass
+		if input.EntryConfirmationCount == 0 {
+			input.EntryConfirmationCount = old.EntryConfirmationCount
+		}
 		if input.ConfirmationMode == "" && input.ConfirmationCount == 0 {
 			input.ConfirmationMode = old.ConfirmationMode
 			input.ConfirmationCount = old.ConfirmationCount
@@ -71,6 +74,10 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 			input.MaxEntries = old.MaxEntries
 		}
 		input.ConfirmationRevision = old.ConfirmationRevision
+		input.EntryConfirmationRevision = old.EntryConfirmationRevision
+		if (old.EffectiveEntryConfirmationCount() > 1 || input.EffectiveEntryConfirmationCount() > 1) && (old.EffectiveEntryConfirmationCount() != input.EffectiveEntryConfirmationCount() || old.Symbol != input.Symbol || old.OpenEnabled != input.OpenEnabled) {
+			input.EntryConfirmationRevision = time.Now().UnixNano()
+		}
 		if (old.EffectiveConfirmationCount() > 1 || input.EffectiveConfirmationCount() > 1) && (old.EffectiveConfirmationMode() != input.EffectiveConfirmationMode() || old.EffectiveConfirmationCount() != input.EffectiveConfirmationCount() || old.CloseEnabled != input.CloseEnabled || old.Symbol != input.Symbol) {
 			input.ConfirmationRevision = time.Now().UnixNano()
 		}

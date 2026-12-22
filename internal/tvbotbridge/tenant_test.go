@@ -42,14 +42,15 @@ func TestQuantGlassSettingsAreStoredByTenantAndDefaultOff(t *testing.T) {
 	advanced := input
 	advanced.ConfirmationMode, advanced.ConfirmationCount = "cumulative", 6
 	advanced.EntryIntervalMinutes, advanced.MaxEntries = 30, 3
+	advanced.EntryConfirmationCount = 3
 	saved, err := bridge.QuantGlassSettings("alice", &advanced)
-	if err != nil || saved.ConfirmationRevision == 0 {
+	if err != nil || saved.ConfirmationRevision == 0 || saved.EntryConfirmationRevision == 0 {
 		t.Fatalf("save advanced: %+v, %v", saved, err)
 	}
 	legacy := input
 	legacy.NotionalUSD = 25
 	got, err := bridge.QuantGlassSettings("alice", &legacy)
-	if err != nil || got.ConfirmationMode != "cumulative" || got.ConfirmationCount != 6 || got.EntryIntervalMinutes != 30 || got.MaxEntries != 3 || got.ConfirmationRevision != saved.ConfirmationRevision {
+	if err != nil || got.ConfirmationMode != "cumulative" || got.ConfirmationCount != 6 || got.EntryConfirmationCount != 3 || got.EntryIntervalMinutes != 30 || got.MaxEntries != 3 || got.ConfirmationRevision != saved.ConfirmationRevision || got.EntryConfirmationRevision != saved.EntryConfirmationRevision {
 		t.Fatalf("legacy save lost settings: %+v, %v", got, err)
 	}
 }
