@@ -305,22 +305,19 @@
       return kind + (marker.operation === 'close' ? '平' : '') + side;
     }
     if (marker && marker.actual_order === true && (marker.phase === 'entry' || marker.phase === 'exit')) {
-      const action = String(marker.action || '').toLowerCase();
-      if (action === 'buy' || action === 'sell') {
-        if (marker.phase === 'entry') return action.toUpperCase();
-        const operations = Array.isArray(marker.collapsed_operations)
-          ? marker.collapsed_operations
-          : [String(marker.operation || 'close').toLowerCase()];
-        const reasons = new Set(operations.map(operation => {
-          switch (String(operation || 'close').toLowerCase()) {
-            case 'take_profit': return 'TP';
-            case 'stop_loss': return 'SL';
-            default: return 'CLOSE';
-          }
-        }));
-        const reason = ['TP', 'SL', 'CLOSE'].filter(label => reasons.has(label)).join('/');
-        return reason && reason !== 'CLOSE' ? action.toUpperCase() + ' ' + reason : action.toUpperCase();
-      }
+      if (marker.phase === 'entry') return 'Entry ' + englishSide;
+      const operations = Array.isArray(marker.collapsed_operations)
+        ? marker.collapsed_operations
+        : [String(marker.operation || 'close').toLowerCase()];
+      const reasons = new Set(operations.map(operation => {
+        switch (String(operation || 'close').toLowerCase()) {
+          case 'take_profit': return 'TP';
+          case 'stop_loss': return 'SL';
+          default: return 'CLOSE';
+        }
+      }));
+      const reason = ['TP', 'SL', 'CLOSE'].filter(label => reasons.has(label)).join('/');
+      return 'Close ' + englishSide + (reason && reason !== 'CLOSE' ? ' ' + reason : '');
     }
     if (!marker || marker.phase !== 'exit') {
       return marker && marker.phase === 'entry' && marker.actual_order === true ? englishSide : '开' + side;

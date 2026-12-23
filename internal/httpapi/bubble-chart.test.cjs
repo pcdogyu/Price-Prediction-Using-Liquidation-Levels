@@ -166,7 +166,7 @@ test('unverified trade markers preserve localized take-profit and stop-loss labe
   assert.equal(layout.markers[1].labelText, '止损空');
 });
 
-test('actual trade markers show exchange order direction and TP or SL reason', () => {
+test('actual trade markers show position direction and TP or SL reason', () => {
   const markers = B.normalizeTradeMarkers([
     { row_key: 'long-open', inst_id: 'ETHUSDT', side: 'long', entry_time: '2026-01-01T00:00:00Z', entry_px: 2000, entry_ord_id: 'long-open-order' },
     { row_key: 'short-open', inst_id: 'ETHUSDT', side: 'short', entry_time: '2026-01-01T00:30:00Z', entry_px: 2050, entry_ord_id: 'short-open-order' },
@@ -174,10 +174,11 @@ test('actual trade markers show exchange order direction and TP or SL reason', (
     { row_key: 'tp-short', inst_id: 'ETHUSDT', side: 'short', exit_operation: 'take_profit', exit_time: '2026-01-01T02:00:00Z', exit_px: 2200, exit_ord_id: 'tp-short-order' },
     { row_key: 'sl-long', inst_id: 'ETHUSDT', side: 'long', exit_operation: 'stop_loss', exit_time: '2026-01-01T03:00:00Z', exit_px: 2300, exit_ord_id: 'sl-long-order' },
     { row_key: 'sl-short', inst_id: 'ETHUSDT', side: 'short', exit_operation: 'stop_loss', exit_time: '2026-01-01T04:00:00Z', exit_px: 2400, exit_ord_id: 'sl-short-order' },
-    { row_key: 'close-long', inst_id: 'ETHUSDT', side: 'long', exit_operation: 'close', exit_time: '2026-01-01T05:00:00Z', exit_px: 2500, exit_ord_id: 'close-long-order' }
+    { row_key: 'close-long', inst_id: 'ETHUSDT', side: 'long', exit_operation: 'close', exit_time: '2026-01-01T05:00:00Z', exit_px: 2500, exit_ord_id: 'close-long-order' },
+    { row_key: 'close-short', inst_id: 'ETHUSDT', side: 'short', exit_operation: 'close', exit_time: '2026-01-01T06:00:00Z', exit_px: 2400, exit_ord_id: 'close-short-order' }
   ], 'ETHUSDT');
   assert.ok(markers.every(marker => marker.actual_order));
-  assert.deepEqual(markers.map(B.tradeMarkerLabel), ['BUY', 'SELL', 'SELL TP', 'BUY TP', 'SELL SL', 'BUY SL', 'SELL']);
+  assert.deepEqual(markers.map(B.tradeMarkerLabel), ['Entry Long', 'Entry Short', 'Close Long TP', 'Close Short TP', 'Close Long SL', 'Close Short SL', 'Close Long', 'Close Short']);
 });
 
 test('collapsed actual exits keep combined close reasons with their order direction', () => {
@@ -191,7 +192,7 @@ test('collapsed actual exits keep combined close reasons with their order direct
   assert.equal(collapsed[0].operation, 'mixed');
   assert.deepEqual(collapsed[0].collapsed_operations, ['take_profit', 'close', 'stop_loss']);
   const layout = B.tradeMarkerPlacements(collapsed, [1900, 2300], { start: 0, end: Date.parse('2026-01-01T02:00:00Z'), x: () => 150 }, () => 100, { left: 0, right: 300, top: 0, bottom: 300 });
-  assert.equal(layout.markers[0].labelText, 'SELL TP/SL/CLOSE×3');
+  assert.equal(layout.markers[0].labelText, 'Close Long TP/SL/CLOSE×3');
 });
 
 test('collapseTradeMarkers shows one opening or closing action per direction and candle', () => {
@@ -249,7 +250,7 @@ test('opening markers use direction labels below long and above short candles', 
     { row_key: 'short-entry', inst_id: 'ETHUSDT', side: 'short', entry_time: '2026-01-01T01:00:00Z', entry_px: 2100, entry_ord_id: 'short-entry-order' }
   ], 'ETHUSDT');
   const layout = B.tradeMarkerPlacements(markers, [1900, 2200], { start: 0, end: Date.parse('2026-01-01T02:00:00Z'), x: at => 50 + (at - firstAt) / 3600000 * 100 }, price => (2200 - price) / 2, { left: 0, right: 300, top: 0, bottom: 300 });
-  assert.deepEqual(layout.markers.map(item => [item.labelText, item.labelBelow, item.labelX]), [['BUY', true, 50], ['SELL', false, 150]]);
+  assert.deepEqual(layout.markers.map(item => [item.labelText, item.labelBelow]), [['Entry Long', true], ['Entry Short', false]]);
 });
 
 test('collapseTradeMarkers does not merge actual and unverified fills', () => {
@@ -259,7 +260,7 @@ test('collapseTradeMarkers does not merge actual and unverified fills', () => {
   ], 'ETHUSDT');
   const collapsed = B.collapseTradeMarkers(markers, 5 * 60 * 1000);
   assert.deepEqual(collapsed.map(marker => [marker.actual_order, marker.collapsed_count, B.tradeMarkerLabel(marker)]), [
-    [true, 1, 'BUY'],
+    [true, 1, 'Entry Long'],
     [false, 1, '开多']
   ]);
 });

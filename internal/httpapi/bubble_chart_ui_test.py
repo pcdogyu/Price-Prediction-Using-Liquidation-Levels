@@ -631,7 +631,10 @@ with sync_playwright() as playwright:
       signalLegendHidden: document.getElementById('historical-signal-legend').classList.contains('hidden'),
       error: document.getElementById('api-errors').textContent
     })""")
-    assert set(trade_view_status["labels"]).issubset({"BUY", "SELL", "BUY TP", "SELL TP", "BUY SL", "SELL SL", "BUY TP/SL/CLOSE", "SELL TP/SL/CLOSE", "开多", "开空", "平多", "平空", "止盈多", "止盈空", "止损多", "止损空"}), trade_view_status
+    assert all(
+        re.fullmatch(r"(?:Entry (?:Long|Short)|Close (?:Long|Short)(?: (?:TP|SL|CLOSE)(?:/(?:TP|SL|CLOSE))*)?|开多|开空|平多|平空|止盈多|止盈空|止损多|止损空)(?:×\d+)?", label)
+        for label in trade_view_status["labels"]
+    ), trade_view_status
     assert "历史开平点" in trade_view_status["context"] or "历史交易点" in trade_view_status["error"], trade_view_status
     if trade_view_status["count"]:
         assert not trade_view_status["legendHidden"], trade_view_status
