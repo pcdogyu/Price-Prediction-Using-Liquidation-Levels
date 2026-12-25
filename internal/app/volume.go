@@ -300,7 +300,7 @@ func (s *Service) scheduleVolumeBackfillRetry(ctx context.Context, symbol string
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.enqueueVolumeProfileBackfillPriority(ctx, symbol, false, false, true); err != nil {
+		if err := s.queueVolumeProfileBackfill(ctx, symbol, volumeBackfillOptions{priority: true, refreshStale: true}); err != nil {
 			if errors.Is(err, errVolumeBackfillQueueFull) {
 				s.scheduleVolumeBackfillRetry(ctx, symbol, volumeProfileBackfillRetryDelay)
 				return
@@ -383,8 +383,14 @@ func normalizeVolumeSymbol(symbol string) string {
 // volume session for aggregate-trade synchronization. The queue is idempotent;
 // force only retries an incomplete or failed session.
 func (s *Service) EnsureVolumeProfile(ctx context.Context, symbol string, force bool) error {
+	return s.ensureVolumeProfile(ctx, symbol, volumeBackfillOptions{
+		priority: true, refreshStale: true, refreshCompleted: force, bypassRetry: force,
+	})
+}
+
+func (s *Service) ensureVolumeProfile(ctx context.Context, symbol string, options volumeBackfillOptions) error {
 	symbol = normalizeVolumeSymbol(symbol)
-	if err := s.enqueueVolumeProfileBackfillPriority(ctx, symbol, force, force, true); err != nil {
+	if err := s.queueVolumeProfileBackfill(ctx, symbol, options); err != nil {
 		return err
 	}
 	// A requested profile needs live trades as soon as its replay is queued so
@@ -411,10 +417,17 @@ func (s *Service) EnsureVolumeProfile(ctx context.Context, symbol string, force 
 // the cursor was previously marked complete. bypassRetry is reserved for an
 // explicit force request and the worker's immediate incomplete-session retry.
 func (s *Service) enqueueVolumeProfileBackfill(ctx context.Context, symbol string, refreshCompleted, bypassRetry bool) error {
-	return s.enqueueVolumeProfileBackfillPriority(ctx, symbol, refreshCompleted, bypassRetry, false)
+	return s.queueVolumeProfileBackfill(ctx, symbol, volumeBackfillOptions{refreshCompleted: refreshCompleted, bypassRetry: bypassRetry})
 }
 
-func (s *Service) enqueueVolumeProfileBackfillPriority(ctx context.Context, symbol string, refreshCompleted, bypassRetry, priority bool) error {
+type volumeBackfillOptions struct {
+	priority         bool
+	refreshStale     bool
+	refreshCompleted bool
+	bypassRetry      bool
+}
+
+func (s *Service) queueVolumeProfileBackfill(ctx context.Context, symbol string, options volumeBackfillOptions) error {
 	symbol = normalizeVolumeSymbol(symbol)
 	if symbol == "" {
 		return fmt.Errorf("symbol must be a Binance USDT perpetual")
@@ -431,10 +444,10 @@ func (s *Service) enqueueVolumeProfileBackfillPriority(ctx context.Context, symb
 		return err
 	}
 	// A previously complete cursor may have stopped receiving trades while the
-	// symbol was not subscribed. A chart request must repair stale data too.
+	// symbol was not subscribed.
 	s.volumeMu.Lock()
-	if priority && complete && s.volumeContext != nil && (through.IsZero() || time.Since(through) > valueAreaProfileMaxAge) {
-		refreshCompleted = true
+	if options.refreshStale && complete && s.volumeContext != nil && (through.IsZero() || time.Since(through) > valueAreaProfileMaxAge) {
+		options.refreshCompleted = true
 	}
 	if s.volumeRequested == nil {
 		s.volumeRequested = make(map[string]struct{})
@@ -449,7 +462,7 @@ func (s *Service) enqueueVolumeProfileBackfillPriority(ctx context.Context, symb
 		s.volumeBackfillRetryAt = make(map[string]time.Time)
 	}
 	s.volumeRequested[symbol] = struct{}{}
-	if complete && !refreshCompleted {
+	if complete && !options.refreshCompleted {
 		delete(s.volumeBackfillTimeouts, symbol)
 		s.volumeMu.Unlock()
 		return nil
@@ -460,7 +473,7 @@ func (s *Service) enqueueVolumeProfileBackfillPriority(ctx context.Context, symb
 	}
 	if _, pending := s.volumePending[symbol]; pending {
 		_, active := s.volumeActive[symbol]
-		if priority && !active && s.volumePriorityQueue != nil {
+		if options.priority && !active && s.volumePriorityQueue != nil {
 			if s.volumePriorityPending == nil {
 				s.volumePriorityPending = make(map[string]struct{})
 			}
@@ -475,7 +488,7 @@ func (s *Service) enqueueVolumeProfileBackfillPriority(ctx context.Context, symb
 		s.volumeMu.Unlock()
 		return nil
 	}
-	if !bypassRetry && time.Now().Before(s.volumeBackfillRetryAt[symbol]) {
+	if !options.bypassRetry && time.Now().Before(s.volumeBackfillRetryAt[symbol]) {
 		s.volumeMu.Unlock()
 		return nil
 	}
@@ -486,7 +499,7 @@ func (s *Service) enqueueVolumeProfileBackfillPriority(ctx context.Context, symb
 	}
 	s.volumeBackfillRetryAt[symbol] = time.Now().Add(volumeProfileBackfillRetryDelay)
 	queue := s.volumeBackfillQueue
-	if priority && s.volumePriorityQueue != nil {
+	if options.priority && s.volumePriorityQueue != nil {
 		queue = s.volumePriorityQueue
 		if s.volumePriorityPending == nil {
 			s.volumePriorityPending = make(map[string]struct{})

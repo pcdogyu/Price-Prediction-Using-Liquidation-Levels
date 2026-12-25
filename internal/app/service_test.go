@@ -278,7 +278,7 @@ func TestRankedOrderScopeChangeQueuesCurrentRankedBackfills(t *testing.T) {
 	}, true)
 	for _, want := range []string{"ETHUSDT", "BNBUSDT"} {
 		select {
-		case symbol := <-svc.volumePriorityQueue:
+		case symbol := <-svc.volumeBackfillQueue:
 			if symbol != want {
 				t.Fatalf("backfilled symbol=%q, want %s", symbol, want)
 			}
@@ -286,8 +286,19 @@ func TestRankedOrderScopeChangeQueuesCurrentRankedBackfills(t *testing.T) {
 			t.Fatalf("ranked symbol %s was not queued for VAL/VAH backfill", want)
 		}
 	}
-	if len(svc.volumePriorityQueue) != 0 {
-		t.Fatalf("removed rank member was still queued: %d", len(svc.volumePriorityQueue))
+	if len(svc.volumeBackfillQueue) != 0 || len(svc.volumePriorityQueue) != 0 {
+		t.Fatal("ranked backfill queued an unexpected task")
+	}
+	if err := svc.EnsureVolumeProfile(ctx, "BNBUSDT", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case symbol := <-svc.volumePriorityQueue:
+		if symbol != "BNBUSDT" {
+			t.Fatalf("prioritized symbol=%q, want BNBUSDT", symbol)
+		}
+	default:
+		t.Fatal("chart request did not prioritize the queued ranked symbol")
 	}
 }
 

@@ -210,7 +210,8 @@ func (s *Service) enqueueRankedVolumeBackfills(symbols []string) {
 	go func() {
 		for _, symbol := range symbols {
 			for ctx.Err() == nil {
-				err := s.EnsureVolumeProfile(ctx, symbol, false)
+				// Leave the priority queue available for on-demand requests.
+				err := s.ensureVolumeProfile(ctx, symbol, volumeBackfillOptions{refreshStale: true})
 				if err == nil {
 					break
 				}

@@ -819,7 +819,7 @@ func TestNightlyRankedBackfillQueuesIncompleteVolumeProfiles(t *testing.T) {
 	}
 	svc.enqueueNightlyVolumeBackfills()
 	select {
-	case symbol := <-svc.volumePriorityQueue:
+	case symbol := <-svc.volumeBackfillQueue:
 		if symbol != "BNBUSDT" {
 			t.Fatalf("nightly queued symbol=%q, want BNBUSDT", symbol)
 		}
