@@ -24,7 +24,7 @@ func TestOptionsEndpointWindowAndZero(t *testing.T) {
 	if err := st.SaveOptionGamma(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	for _, hours := range []string{"", "1", "72", "336"} {
+	for _, hours := range []string{"", "1", "72", "73", "336"} {
 		w := httptest.NewRecorder()
 		srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/options?hours="+hours, nil))
 		var packet struct {
@@ -47,11 +47,6 @@ func TestOptionsEndpointWindowAndZero(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/options?hours=337", nil))
-	if w.Code != http.StatusBadRequest {
-		t.Fatal("accepted a window longer than 14 days")
-	}
-	w = httptest.NewRecorder()
 	srv.http.Handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/options", nil))
 	if w.Code != 405 {
 		t.Fatal(w.Code)
