@@ -21,6 +21,24 @@
   }
   let hoverPoints = [], hoverWidth = 0, hoverX = null, chartPlot = null, chartView = null, drag = null;
 
+  // Only fill bounded gaps in the chart's half-hour archive. Never modify API samples.
+  function chartSeries(series, cutoff, step) {
+    const points = [];
+    let previous = null;
+    for (const point of series.points) {
+      const at = Date.parse(point.time);
+      if (previous && at < cutoff && valid(point.gamma) && step > 0) {
+        for (let t = previous.at + step; t < at; t += step) {
+          const ratio = (t - previous.at) / (at - previous.at);
+          points.push({time:new Date(t).toISOString(), gamma:previous.gamma + ratio * (point.gamma - previous.gamma), estimated:true});
+        }
+      }
+      points.push(point);
+      previous = valid(point.gamma) && Number.isFinite(at) ? {at, gamma:point.gamma} : null;
+    }
+    return {...series, points};
+  }
+
   function draw(data) {
     const canvas = $('options-chart'), bounds = canvas.getBoundingClientRect(), dpr = devicePixelRatio || 1;
     const width = Math.max(1, bounds.width), height = Math.max(1, bounds.height);
@@ -67,32 +85,43 @@
     for (const series of data.series) {
       const lineColor=color(series.underlying==='BTC'?'options-btc':'options-eth');
       ctx.strokeStyle=lineColor; ctx.fillStyle=lineColor; ctx.lineWidth=2;
-      let previous=null;
+      let previous=null, dashed=false;
+      const denseCutoff=Date.parse(data.to)-(data.dense_hours||24)*3600000;
       ctx.beginPath();
       for (const point of series.points) {
         const at=Date.parse(point.time);
         if (!valid(point.gamma) || !Number.isFinite(at)) {previous=null;continue;}
         const px=x(at),py=y(point.gamma);
-        const denseCutoff=Date.parse(data.to)-(data.dense_hours||24)*3600000;
         const maxGap=previous&&previous.time<denseCutoff?(data.archive_minutes||30)*90000:data.refresh_seconds*2500;
+        const estimate=Boolean(previous?.estimated || point.estimated);
+        if (estimate!==dashed) {
+          ctx.stroke(); ctx.beginPath(); ctx.setLineDash(estimate?[6,5]:[]);
+          if (previous) ctx.moveTo(previous.x,previous.y);
+          dashed=estimate;
+        }
         if (previous && at-previous.time<=maxGap) ctx.lineTo(px,py); else ctx.moveTo(px,py);
-        previous={time:at};
+        previous={time:at,x:px,y:py,estimated:point.estimated};
         if (px>=plot.left && px<=plot.right) hoverPoints.push({x:px,y:py,point,series});
       }
-      ctx.stroke();
-      for (const point of hoverPoints.filter(point=>point.series===series)) {ctx.beginPath();ctx.arc(point.x,point.y,2.3,0,Math.PI*2);ctx.fill();}
+      ctx.stroke(); ctx.setLineDash([]);
+      for (const point of hoverPoints.filter(point=>point.series===series && !point.point.estimated)) {ctx.beginPath();ctx.arc(point.x,point.y,2.3,0,Math.PI*2);ctx.fill();}
     }
     ctx.restore();
     if (!points.length) {ctx.fillStyle=color('muted');ctx.fillText('等待 Deribit Gamma 采集 · 历史从本服务采集起累计',plot.left+8,plot.top+25);}
     canvas.dataset.points=points.length; canvas.dataset.rangeStart=new Date(viewStart).toISOString(); canvas.dataset.rangeEnd=new Date(viewEnd).toISOString();
   }
 
-  function render(packet) {
-    const data=packet.data;
+  function render(raw) {
+    const cutoff=Date.parse(raw.to)-raw.dense_hours*3600000;
+    const data={...raw,series:raw.series.map(series=>chartSeries(series,cutoff,raw.archive_minutes*60000))};
+    latest={data};
     if (Number.isFinite(data.refresh_seconds)&&data.refresh_seconds>0) cadenceSeconds=data.refresh_seconds;
     scheduleRefresh();
     $('options-method').textContent=data.method;
-    $('options-status').textContent='已加载 '+data.series.reduce((sum,series)=>sum+series.points.length,0)+' 个点 · '+cadence(data.refresh_seconds);
+    const measured=raw.series.reduce((sum,series)=>sum+series.points.length,0);
+    const estimated=data.series.reduce((sum,series)=>sum+series.points.length,0)-measured;
+    $('options-estimate').hidden=!estimated;
+    $('options-status').textContent='已加载 '+measured+' 个点'+(estimated?' · 线性估算 '+estimated+' 个点':'')+' · '+cadence(data.refresh_seconds);
     $('options-window').textContent='窗口 '+data.hours+' 小时 · 近 '+data.dense_hours+' 小时保留完整采样，更早每 '+data.archive_minutes+' 分钟一个值 · 查询截止 '+when(data.to)+' · 历史起始 '+when(data.available_from);
     $('options-rows').innerHTML=data.series.map(series=>{
       const point=series.latest;
@@ -108,6 +137,7 @@
     controller?.abort(); controller=new AbortController();
     const current=++sequence;
     const signal=controller.signal;
+    $('options-refresh').setAttribute('aria-busy','true');
     $('options-status').textContent='正在读取 Deribit Gamma…';
     try {
       const response=await fetch(base+'api/v1/options?'+new URLSearchParams({hours:$('options-hours').value}),{signal,cache:'no-store',credentials:'same-origin'});
@@ -116,12 +146,14 @@
       if (!response.ok) throw new Error(packet.detail||'HTTP '+response.status);
       if (current!==sequence) return;
       if (!Array.isArray(packet?.data?.series) || packet.data.series.length!==2) throw new Error('期权数据响应无效');
-      latest=packet; $('options-error').hidden=true; render(packet);
+      $('options-error').hidden=true; render(packet.data);
     } catch(error) {
       if(signal.aborted||current!==sequence) return;
       $('options-error').textContent='期权更新失败：'+error.message;
       $('options-error').hidden=false;
       $('options-status').textContent='更新失败 · '+(latest?'保留上次 '+latest.data.hours+' 小时窗口数据':'等待有效数据');
+    } finally {
+      if (current===sequence) $('options-refresh').removeAttribute('aria-busy');
     }
   }
 
@@ -145,7 +177,7 @@
     const closest=hoverPoints.reduce((best,point)=>Math.abs(point.x-hoverX)<Math.abs(best.x-hoverX)?point:best,hoverPoints[0]);
     const nearby=latest.data.series.map(series=>hoverPoints.filter(point=>point.series===series).reduce((best,point)=>!best||Math.abs(point.x-px)<Math.abs(best.x-px)?point:best,null)).filter(Boolean);
     const tooltip=$('options-tooltip');
-    tooltip.textContent=when(closest.point.time)+'\n'+nearby.map(point=>point.series.symbol+' '+gamma(point.point.gamma)+' · '+when(point.point.time)).join('\n');
+    tooltip.textContent=when(closest.point.time)+'\n'+nearby.map(point=>point.series.symbol+' '+gamma(point.point.gamma)+(point.point.estimated?'（线性估算）':'')+' · '+when(point.point.time)).join('\n');
     tooltip.hidden=false; tooltip.style.left=Math.max(8,Math.min(rect.width-tooltip.offsetWidth-8,px+12))+'px'; tooltip.style.top='12px';
   });
   const endDrag=event=>{drag=null;$('options-chart').classList.remove('is-panning');try{$('options-chart').releasePointerCapture?.(event.pointerId);}catch{}};

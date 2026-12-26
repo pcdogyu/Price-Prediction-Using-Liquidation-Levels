@@ -32,6 +32,7 @@ with sync_playwright() as playwright:
       window.__testActiveRequests = 0;
       const originalFetch = window.fetch;
       window.fetch = async (...args) => {
+        if (!String(args[0]).includes('/api/v1/options?')) return originalFetch(...args);
         window.__testActiveRequests++;
         try {
           const response = await originalFetch(...args);
@@ -44,20 +45,20 @@ with sync_playwright() as playwright:
     page = context.new_page()
     page.on("pageerror", lambda error: errors.append(str(error)))
     if production:
-        entries = json.loads((root / "pem" / "password.json").read_text(encoding="utf-8"))
-        entry = next(e for e in entries if e["username"] == "pcdog")
-        page.goto(base + "/", wait_until="domcontentloaded")
-        page.locator("input[name=username]").fill(entry["username"])
-        page.locator("input[name=password]").fill(entry["password"])
-        page.get_by_role("button", name="登录", exact=True).click()
-        expect(page).to_have_url(base + "/bubbles")
+        if base != "https://tvbot.lmitis.com/liquidation":
+            raise ValueError("Unexpected production URL")
+        entry = json.loads((root / "pem" / "admin_login.json").read_text(encoding="utf-8-sig"))
+        login = context.request.post(base + "/auth/login", max_redirects=0,
+                                     form={key: entry[key] for key in ("username", "password")})
+        assert login.status in (302, 303)
+        page.route("**/api/v1/user/theme", lambda route: route.fulfill(json={"theme": "light"}))
 
     response = context.request.get(base + "/api/v1/options")
     assert response.status == 200
     baseline = response.json()
     assert baseline["data"]["hours"] == 24
-    assert baseline["data"]["refresh_seconds"] == 180
-    assert baseline["data"]["retention_days"] == 3
+    assert baseline["data"]["refresh_seconds"] == 60
+    assert baseline["data"]["retention_days"] == 14
     assert baseline["data"]["dense_hours"] == 24
     assert baseline["data"]["archive_minutes"] == 30
     assert [s["symbol"] for s in baseline["data"]["series"]] == ["BTCUSDT", "ETHUSDT"]
@@ -89,11 +90,7 @@ with sync_playwright() as playwright:
         page.locator("#options-refresh").click()
         loaded()
 
-    if production:
-        page.goto(base + "/market-info", wait_until="domcontentloaded")
-        page.get_by_role("link", name="期权", exact=True).click()
-    else:
-        page.goto(base + "/options", wait_until="domcontentloaded")
+    page.goto(base + "/options", wait_until="domcontentloaded")
     loaded()
     expect(page.locator('.app-links a[aria-current=page]')).to_have_text("期权")
     assert page.locator("#options-hours").input_value() == "24"
@@ -101,14 +98,14 @@ with sync_playwright() as playwright:
     rendered = int(page.locator("#options-chart").get_attribute("data-points"))
     expected = sum(len(s["points"]) for s in baseline["data"]["series"])
     assert rendered >= expected if production else rendered == expected
-    assert page.evaluate("() => window.__testIntervals.some(item => item.ms === 180000)")
-    assert page.locator("#options-hours").get_attribute("max") == "72"
-    expect(page.locator("#options-status")).to_contain_text("每 3 分钟更新")
+    assert page.evaluate("() => window.__testIntervals.some(item => item.ms === 60000)")
+    assert page.locator("#options-hours").get_attribute("max") == "336"
+    expect(page.locator("#options-status")).to_contain_text("每 1 分钟更新")
     if production:
         now = datetime.datetime.now(datetime.timezone.utc)
         for series in baseline["data"]["series"]:
             point = series["latest"]
-            assert series["state"] == "ok", series
+            assert series["state"] == "ok", series["state"]
             assert point and point["contracts"] == point["selected_contracts"] == 80
             assert abs((point["call_gamma"] - point["put_gamma"]) / (point["call_gamma"] + point["put_gamma"]) - point["gamma"]) < 1e-12
             at = datetime.datetime.fromisoformat(point["time"].replace("Z", "+00:00"))
@@ -121,11 +118,28 @@ with sync_playwright() as playwright:
         canvas.hover(position={"x": 400, "y": 120})
         expect(page.locator("#options-tooltip")).to_contain_text("BTCUSDT")
         expect(page.locator("#options-tooltip")).to_contain_text("ETHUSDT")
-        for hours in (1, 72):
+        for hours in (1, 72, 336):
             page.locator("#options-hours").fill(str(hours))
             page.locator("#options-hours").dispatch_event("change")
             loaded()
             expect(page.locator("#options-window")).to_contain_text(f"窗口 {hours} 小时")
+        # Two real samples per symbol bracket 24 missing half-hour archive slots.
+        gap = copy.deepcopy(baseline)
+        gap["data"].update({"from": "2026-12-25T00:00:00Z", "to": "2026-12-27T00:00:00Z"})
+        for series, sign in zip(gap["data"]["series"], (1, -1)):
+            series["points"] = [{"time": "2026-12-25T00:00:00Z", "gamma": 0},
+                                {"time": "2026-12-25T12:30:00Z", "gamma": sign * 0.25}]
+        state["custom"] = gap
+        refresh()
+        expect(canvas).to_have_attribute("data-points", "52")
+        expect(page.locator("#options-estimate")).to_be_visible()
+        expect(page.locator("#options-status")).to_contain_text("线性估算 48 个点")
+        canvas.hover(position={"x": 66 + (canvas.bounding_box()["width"] - 84) / 8, "y": 120})
+        expect(page.locator("#options-tooltip")).to_contain_text("BTCUSDT 0.120000（线性估算）")
+        expect(page.locator("#options-tooltip")).to_contain_text("ETHUSDT -0.120000（线性估算）")
+        state["custom"] = None
+        refresh()
+        expect(page.locator("#options-estimate")).to_be_hidden()
         # Failed updates preserve both the chart and table; the button retries.
         before = page.locator("#options-rows").inner_text()
         state["failure"] = True
@@ -181,6 +195,12 @@ with sync_playwright() as playwright:
         refresh()
 
     # Both themes and narrow viewports must retain the legend, readable text, and contained table.
+    if production:
+        page.locator("#options-hours").fill("336")
+        page.locator("#options-hours").dispatch_event("change")
+        loaded()
+        expect(page.locator("#options-window")).to_contain_text("窗口 336 小时")
+        print(page.locator("#options-status").inner_text())
     mode = "live" if production else "fixture"
     for width in (1440, 390):
         page.set_viewport_size({"width": width, "height": 1100})
@@ -190,7 +210,7 @@ with sync_playwright() as playwright:
             assert page.locator("#options-chart").bounding_box()["width"] <= width
             for name in ("BTCUSDT Deribit", "ETHUSDT Deribit", "0 轴"):
                 expect(page.locator(".options-legend")).to_contain_text(name)
-            page.screenshot(path=str(artifacts / f"options-{mode}-{width}-{theme}.png"), full_page=True)
+            page.locator("main").screenshot(path=str(artifacts / f"options-{mode}-{width}-{theme}.png"))
     assert not errors, errors
     print(json.dumps({"status": "passed", "mode": mode, "screenshots": 4, "requests": records}, ensure_ascii=False))
     browser.close()

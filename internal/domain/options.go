@@ -8,7 +8,7 @@ const (
 	OptionGammaRefreshSeconds = 60
 	// OptionGammaDenseMinutes caps stored density independently of collection cadence.
 	OptionGammaDenseMinutes   = 1
-	OptionGammaRetentionDays  = 3
+	OptionGammaRetentionDays  = 14
 	OptionGammaMaxHours       = OptionGammaRetentionDays * 24
 	OptionGammaDenseHours     = 24
 	OptionGammaArchiveMinutes = 30

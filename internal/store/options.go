@@ -101,7 +101,7 @@ type OptionGammaCleanupReport struct {
 
 // CleanupOptionGamma applies the two storage tiers in bounded transactions:
 // at most one point per minute for 24 hours, then only exact wall-clock :00/:30
-// samples through day 3. The time slots are UTC, which has the same minute
+// samples through day 14. The time slots are UTC, which has the same minute
 // boundaries as Beijing time.
 func (s *Store) CleanupOptionGamma(ctx context.Context, now time.Time) (OptionGammaCleanupReport, error) {
 	report := OptionGammaCleanupReport{}

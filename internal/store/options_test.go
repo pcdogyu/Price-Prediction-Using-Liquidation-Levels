@@ -63,13 +63,13 @@ func TestOptionGammaPersistenceBoundsZeroAndRetention(t *testing.T) {
 	if err != nil || len(points) != 6 || !points[0].Time.Equal(at.Add(-25*time.Hour)) {
 		t.Fatal(points, err)
 	}
-	// A single archive slot can span several delete batches within the 3-day window.
-	p.Time = at.Add(-48 * time.Hour)
+	// A single archive slot can span several delete batches at the inclusive 14-day cutoff.
+	p.Time = at.Add(-14 * 24 * time.Hour)
 	if err = s.SaveOptionGamma(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 2001; i++ {
-		p.Time = at.Add(-48*time.Hour + time.Duration(i)*time.Millisecond)
+		p.Time = cutoff.Add(time.Duration(i)*time.Millisecond)
 		if err = s.SaveOptionGamma(ctx, p); err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestOptionGammaPersistenceBoundsZeroAndRetention(t *testing.T) {
 		t.Fatalf("cleanup report=%+v", report)
 	}
 	start, err := s.OptionGammaAvailableFrom(ctx, cutoff)
-	if err != nil || start == nil || !start.Equal(at.Add(-48*time.Hour)) {
+	if err != nil || start == nil || !start.Equal(cutoff) {
 		t.Fatal(start, err)
 	}
 	points, err = s.OptionGammaHistory(ctx, "BTCUSDT", at.AddDate(0, 0, -200), at.Add(time.Millisecond))

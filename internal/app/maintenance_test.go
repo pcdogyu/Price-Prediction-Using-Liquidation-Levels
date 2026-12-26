@@ -53,11 +53,11 @@ func TestDailyMaintenanceBoundsCapturesAndGammaHistory(t *testing.T) {
 	}
 
 	value := 0.4
-	expiredPoint := domain.OptionGammaPoint{Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", Time: now.Add(-4 * 24 * time.Hour), Gamma: &value, Contracts: 80, SelectedContracts: 80, EligibleContracts: 100, State: "ok"}
+	expiredPoint := domain.OptionGammaPoint{Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", Time: now.Add(-15 * 24 * time.Hour), Gamma: &value, Contracts: 80, SelectedContracts: 80, EligibleContracts: 100, State: "ok"}
 	currentPoint := expiredPoint
 	currentPoint.Time = now.Add(-time.Minute)
 	archivePoint := expiredPoint
-	archivePoint.Time = now.Add(-48 * time.Hour).Truncate(30 * time.Minute)
+	archivePoint.Time = now.Add(-13 * 24 * time.Hour).Truncate(30 * time.Minute)
 	redundantArchivePoint := archivePoint
 	redundantArchivePoint.Time = archivePoint.Time.Add(5 * time.Minute)
 	for _, point := range []domain.OptionGammaPoint{expiredPoint, archivePoint, redundantArchivePoint, currentPoint} {
