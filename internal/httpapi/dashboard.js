@@ -718,9 +718,22 @@ function captureCountdown(value) {
   return hours ? String(hours).padStart(2, '0') + ':' + clock : clock;
 }
 
+function coinGlassLoginHint() {
+  return $('coinglass-button').disabled
+    ? 'CoinGlass 返回 40000，页面提示登录解锁。请联系主管理员在服务器浏览器完成登录。'
+    : 'CoinGlass 返回 40000，页面提示登录解锁。点击「登录 CoinGlass」，登录后选择「已登录，重新抓取」。';
+}
+
 function updateCoinGlassCountdown() {
   if (Date.now() < captureStateHoldUntil) return;
   const schedule = cache.schedule;
+  if (schedule?.login_prompt) {
+    const state = $('coinglass-capture-state');
+    state.classList.add('error');
+    const hint = coinGlassLoginHint();
+    if (state.textContent !== hint) state.textContent = hint;
+    return;
+  }
   const intervalSeconds = Number(schedule?.interval_seconds);
   const nextAt = new Date(schedule?.next_capture_at).getTime();
   const serverAt = new Date(schedule?.server_time).getTime();
@@ -2807,7 +2820,9 @@ function closeCoinGlass() {
 async function captureCoinGlass() {
   const button = $('coinglass-capture');
   const state = $('coinglass-capture-state');
+  if (button.disabled) return;
   button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
   captureStateHoldUntil = Number.POSITIVE_INFINITY;
   state.classList.remove('error');
   state.textContent = '正在刷新清算地图并读取响应…';
@@ -2819,15 +2834,24 @@ async function captureCoinGlass() {
       location.reload();
       return;
     }
+    if (body?.login_prompt) {
+      cache.schedule = { ...cache.schedule, login_prompt: true };
+      throw new Error(coinGlassLoginHint());
+    }
     if (!response.ok) throw new Error(body?.detail || ('HTTP ' + response.status));
-    const bytes = (body.parsed || []).reduce((sum, item) => sum + (item.bytes || 0), 0);
-    state.textContent = '抓取成功：' + (body.parsed || []).length + ' 组结构化 JSON，' + compact(bytes) + 'B · ' + when(body.captured_at);
+    if (cache.schedule) cache.schedule.login_prompt = false;
+    const fresh = Number(body.fresh_binance_maps);
+    if (!(fresh > 0)) throw new Error('未获取到新的 Binance 清算地图');
+    state.classList.toggle('error', fresh < 3);
+    state.textContent = (fresh < 3 ? '部分成功' : '抓取成功') + '：Binance 清算地图 ' + fresh + '/3 · ' + when(body.captured_at);
+    if (!refreshing) void refresh(false);
     captureStateHoldUntil = Date.now() + 5000;
   } catch (error) {
     state.classList.add('error');
     state.textContent = '抓取失败：' + error.message;
     captureStateHoldUntil = Date.now() + 8000;
   } finally {
+    button.removeAttribute('aria-busy');
     button.disabled = false;
   }
 }
@@ -2922,6 +2946,11 @@ $('log-button').addEventListener('click', openLogs);
 $('coinglass-button').addEventListener('click', openCoinGlass);
 $('coinglass-capture').addEventListener('click', captureCoinGlass);
 $('coinglass-json').addEventListener('click', () => window.open(api('coinglass/latest'), '_blank', 'noopener'));
+$('browser-retry').addEventListener('click', () => {
+  closeCoinGlass();
+  $('coinglass-button').focus();
+  void captureCoinGlass();
+});
 $('browser-close').addEventListener('click', closeCoinGlass);
 $('browser-backdrop').addEventListener('click', event => { if (event.target === $('browser-backdrop')) closeCoinGlass(); });
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('browser-backdrop').classList.contains('hidden')) closeCoinGlass(); });

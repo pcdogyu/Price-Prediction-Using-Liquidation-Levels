@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -27,8 +28,9 @@ import (
 const mapURL = "https://www.coinglass.com/pro/futures/LiquidationMap"
 
 var (
-	ErrBusy       = errors.New("a CoinGlass capture is already running")
-	requestTimout = 45 * time.Second
+	ErrLoginPrompt = errors.New("CoinGlass 返回 40000，服务器页面提示登录解锁。请主管理员在气泡图中点击「登录 CoinGlass」，完成登录后重新抓取")
+	ErrBusy        = errors.New("a CoinGlass capture is already running")
+	requestTimout  = 45 * time.Second
 )
 
 type Capturer struct {
@@ -36,6 +38,7 @@ type Capturer struct {
 	dir                 string
 	client              *http.Client
 	mu                  sync.Mutex
+	loginPrompt         atomic.Bool
 	latestMu            sync.Mutex
 	latestInfo          os.FileInfo
 	latestResult        Result
@@ -60,13 +63,14 @@ type Result struct {
 }
 
 type ParsedResponse struct {
-	Symbol     string          `json:"symbol"`
-	Scope      string          `json:"scope"`
-	Code       string          `json:"code"`
-	Success    bool            `json:"success"`
-	Bytes      int             `json:"bytes"`
-	CapturedAt time.Time       `json:"captured_at,omitempty"`
-	Data       json.RawMessage `json:"data"`
+	Symbol      string          `json:"symbol"`
+	Scope       string          `json:"scope"`
+	LoginPrompt bool            `json:"login_prompt,omitempty"`
+	Code        string          `json:"code"`
+	Success     bool            `json:"success"`
+	Bytes       int             `json:"bytes"`
+	CapturedAt  time.Time       `json:"captured_at,omitempty"`
+	Data        json.RawMessage `json:"data"`
 }
 
 type target struct {
@@ -91,6 +95,12 @@ func New(debugURL, dir string) *Capturer {
 		dir:      dir,
 		client:   &http.Client{Timeout: 5 * time.Second},
 	}
+}
+
+// LoginPrompt reports the last map response, not a check of any user
+// credentials. Only a new capture can confirm that the maps are available.
+func (c *Capturer) LoginPrompt() bool {
+	return c.loginPrompt.Load()
 }
 
 func (c *Capturer) Capture(ctx context.Context) (Result, error) {
@@ -154,7 +164,9 @@ func (c *Capturer) capture(ctx context.Context, rawSymbols ...string) (Result, e
 	}
 	// A successful browser evaluation may contain only upstream errors.
 	// Do not archive a new timestamp with nothing but retained old maps.
-	if err := checkBinanceCapture(result.Parsed); err != nil {
+	err = checkBinanceCapture(result.Parsed)
+	c.loginPrompt.Store(errors.Is(err, ErrLoginPrompt))
+	if err != nil {
 		return Result{}, err
 	}
 	result.File, err = c.save(ctx, result)
@@ -166,12 +178,16 @@ func (c *Capturer) capture(ctx context.Context, rawSymbols ...string) (Result, e
 
 func checkBinanceCapture(items []ParsedResponse) error {
 	code := ""
+	loginPrompt := false
 	for _, item := range items {
 		if item.Scope != "binance" {
 			continue
 		}
 		if parsedMapSucceeded(item) {
 			return nil
+		}
+		if item.Code == "40000" && item.LoginPrompt {
+			loginPrompt = true
 		}
 		// Never include upstream response bodies or arbitrary error text.
 		if code == "" {
@@ -181,6 +197,9 @@ func checkBinanceCapture(items []ParsedResponse) error {
 				code = " (request failed)"
 			}
 		}
+	}
+	if loginPrompt {
+		return ErrLoginPrompt
 	}
 	return fmt.Errorf("CoinGlass returned no usable Binance liquidation maps%s", code)
 }
@@ -590,6 +609,12 @@ func decodeMapResponses(conn *websocket.Conn, id int, symbols []string) ([]Parse
 				return {symbol,scope,code:'request_failed',success:false,data:null};
 			}
 		}));
+		// The numeric code alone is ambiguous. Only relay a boolean hint,
+		// never page text, account details or upstream messages.
+		if(values.some(v=>v.scope==='binance' && v.code==='40000') &&
+			/log\s*in to unlock|sign\s*in to unlock|登录(?:后)?解锁|登入(?:後)?解鎖/i.test(document.body?.innerText||'')){
+			for(const v of values) if(v.scope==='binance' && v.code==='40000') v.login_prompt=true;
+		}
 		return JSON.stringify(values);
 	})()`, string(symbolJSON))
 	if err := writeCommand(conn, id, "Runtime.evaluate", map[string]any{"expression": expression, "awaitPromise": true, "returnByValue": true, "timeout": 40000}); err != nil {

@@ -288,6 +288,7 @@ func (s *Server) coinGlassSchedule(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"interval_seconds": int64(interval / time.Second),
 		"next_capture_at":  next,
+		"login_prompt":     s.cg.LoginPrompt(),
 		"server_time":      time.Now().UTC(),
 	})
 }
@@ -369,10 +370,15 @@ func (s *Server) coinGlassCapture(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusGatewayTimeout
 		}
 		s.log.Warn("CoinGlass capture failed", "error", err)
+		if errors.Is(err, coinglass.ErrLoginPrompt) {
+			writeJSON(w, status, map[string]any{"error": http.StatusText(status), "detail": err.Error(), "login_prompt": true})
+			return
+		}
 		problem(w, status, err)
 		return
 	}
-	s.log.Info("CoinGlass capture saved", "file", result.File, "fresh_binance_maps", len(result.FreshBinanceMaps()))
+	fresh := len(result.FreshBinanceMaps())
+	s.log.Info("CoinGlass capture saved", "file", result.File, "fresh_binance_maps", fresh)
 	responses := make([]map[string]any, 0, len(result.Responses))
 	for _, response := range result.Responses {
 		responses = append(responses, map[string]any{"url": response.URL, "status": response.Status, "bytes": response.Bytes})
@@ -381,7 +387,7 @@ func (s *Server) coinGlassCapture(w http.ResponseWriter, r *http.Request) {
 	for _, item := range result.Parsed {
 		parsed = append(parsed, map[string]any{"symbol": item.Symbol, "scope": item.Scope, "code": item.Code, "success": item.Success, "bytes": item.Bytes})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"captured_at": result.CapturedAt, "page_url": result.PageURL, "file": result.File, "responses": responses, "parsed": parsed})
+	writeJSON(w, http.StatusOK, map[string]any{"fresh_binance_maps": fresh, "captured_at": result.CapturedAt, "page_url": result.PageURL, "file": result.File, "responses": responses, "parsed": parsed})
 }
 func (s *Server) coinGlassLatest(w http.ResponseWriter, _ *http.Request) {
 	result, err := s.cg.Latest()

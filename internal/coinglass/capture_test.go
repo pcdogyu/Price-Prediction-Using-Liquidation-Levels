@@ -3,11 +3,13 @@ package coinglass
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,6 +51,8 @@ func TestLatestCacheFollowsReplacementAndIsolatesCallers(t *testing.T) {
 }
 
 func TestCaptureStoresMapResponses(t *testing.T) {
+	var locked atomic.Bool
+	locked.Store(true)
 	upgrader := websocket.Upgrader{}
 	var server *httptest.Server
 	handler := http.NewServeMux()
@@ -92,6 +96,12 @@ func TestCaptureStoresMapResponses(t *testing.T) {
 				map[string]any{"symbol": symbol, "scope": "aggregate", "code": "0", "success": true, "data": map[string]any{"lastPrice": 100}},
 			)
 		}
+		if locked.Load() {
+			for _, item := range maps {
+				item["code"], item["success"], item["data"] = "40000", false, nil
+				item["login_prompt"] = item["scope"] == "binance"
+			}
+		}
 		decoded, _ := json.Marshal(maps)
 		_ = connection.WriteJSON(map[string]any{"id": decodeCommand.ID, "result": map[string]any{"result": map[string]any{"type": "string", "value": string(decoded)}}})
 	})
@@ -99,7 +109,18 @@ func TestCaptureStoresMapResponses(t *testing.T) {
 	defer server.Close()
 
 	dir := t.TempDir()
-	result, err := New(server.URL, dir).Capture(context.Background())
+	capturer := New(server.URL, dir)
+	if _, err := capturer.Capture(context.Background()); !errors.Is(err, ErrLoginPrompt) || !capturer.LoginPrompt() {
+		t.Fatalf("expected login prompt, got %v", err)
+	}
+	if _, err := capturer.Latest(); err == nil {
+		t.Fatal("login rejection created a snapshot")
+	}
+	locked.Store(false)
+	result, err := capturer.Capture(context.Background())
+	if capturer.LoginPrompt() {
+		t.Fatal("login prompt persisted after recovery")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +341,7 @@ func TestStrongestLiquidationsReturnsTopThreeByAmount(t *testing.T) {
 func TestCheckBinanceCapture(t *testing.T) {
 	rejected := ParsedResponse{Symbol: "BTC", Scope: "binance", Code: "40000", Data: json.RawMessage("null")}
 	aggregate := ParsedResponse{Symbol: "BTC", Scope: "aggregate", Code: "0", Success: true, Data: json.RawMessage(`{"lastPrice":100}`)}
-	if err := checkBinanceCapture([]ParsedResponse{aggregate, rejected}); err == nil || !strings.Contains(err.Error(), "40000") {
+	if err := checkBinanceCapture([]ParsedResponse{aggregate, rejected}); err == nil || errors.Is(err, ErrLoginPrompt) || !strings.Contains(err.Error(), "40000") {
 		t.Fatalf("rejected Binance map was reported as success: %v", err)
 	}
 	rejected.Code = "unexpected upstream text"
@@ -328,6 +349,7 @@ func TestCheckBinanceCapture(t *testing.T) {
 		t.Fatalf("unsafe or absent error: %v", err)
 	}
 	valid := ParsedResponse{Symbol: "ETH", Scope: "binance", Code: "0", Success: true, Data: json.RawMessage(`{"lastPrice":100,"liqMapV2":{"99":[[99,1000,10]]}}`)}
+	rejected.Code, rejected.LoginPrompt = "40000", true
 	if err := checkBinanceCapture([]ParsedResponse{rejected, valid}); err != nil {
 		t.Fatalf("partial capture rejected: %v", err)
 	}
