@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,10 @@ import (
 	config "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
 	storage "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotstorage"
 )
+
+func testQuantGlassImbalance(direction string) float64 {
+	return map[string]float64{"up": .15, "down": -.15}[direction]
+}
 
 func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	srv := newTestServer(t)
@@ -67,17 +72,17 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	now := slot
 	srv.Now = func() time.Time { return now }
 	srv.QuantGlassLiquidationProvider = nil
-	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, "up", 120, slot); status != "failed" {
+	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, .15, 120, slot); status != "failed" {
 		t.Fatalf("missing liquidation source: %s", status)
 	}
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) {
 		return false, fmt.Errorf("database unavailable")
 	}
-	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, "up", 120, slot); status != "failed" {
+	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, .15, 120, slot); status != "failed" {
 		t.Fatalf("liquidation source failure: %s", status)
 	}
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return false, nil }
-	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, "up", 120, slot); status != "skipped" {
+	if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, .15, 120, slot); status != "skipped" {
 		t.Fatalf("missing qualifying liquidation: %s", status)
 	}
 	for i, step := range []struct{ position, direction, outcome string }{
@@ -119,7 +124,7 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 			// Equal POC is insufficient, and the comparison uses the position
 			// being closed rather than the new signal direction.
 			srv.QuantGlassPOCProvider = func(context.Context, string) (float64, bool, error) { return 120, true, nil }
-			if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime); status != "skipped" {
+			if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, testQuantGlassImbalance(step.direction), 120, slotTime); status != "skipped" {
 				t.Fatalf("equal POC must block close: %s", status)
 			}
 			wrong, right := 121.0, 119.0
@@ -127,7 +132,7 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 				wrong, right = right, wrong
 			}
 			srv.QuantGlassPOCProvider = func(context.Context, string) (float64, bool, error) { return wrong, true, nil }
-			if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime); status != "skipped" {
+			if status, _ := srv.ExecuteQuantGlass(context.Background(), settings, testQuantGlassImbalance(step.direction), 120, slotTime); status != "skipped" {
 				t.Fatalf("wrong side of POC must block close: %s", status)
 			}
 			srv.QuantGlassPOCProvider = func(context.Context, string) (float64, bool, error) { return right, true, nil }
@@ -136,18 +141,18 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 		} else {
 			srv.QuantGlassPOCProvider = nil
 		}
-		status, reason := srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime)
+		status, reason := srv.ExecuteQuantGlass(context.Background(), settings, testQuantGlassImbalance(step.direction), 120, slotTime)
 		if status != step.outcome {
 			t.Fatalf("slot %d: %s: %s", i, status, reason)
 		}
 		if status == "submitted" {
-			status, _ = srv.ExecuteQuantGlass(context.Background(), settings, step.direction, 120, slotTime)
+			status, _ = srv.ExecuteQuantGlass(context.Background(), settings, testQuantGlassImbalance(step.direction), 120, slotTime)
 			if status != "skipped" {
 				t.Fatalf("duplicate slot %d: %s", i, status)
 			}
 		}
 	}
-	if status, reason := srv.ExecuteQuantGlass(context.Background(), settings, "up", 119, slot.Add(2*time.Hour)); status != "skipped" || reason != "Binance mark price moved more than 0.25% from the CoinGlass snapshot" {
+	if status, reason := srv.ExecuteQuantGlass(context.Background(), settings, .15, 119, slot.Add(2*time.Hour)); status != "skipped" || reason != "Binance mark price moved more than 0.25% from the CoinGlass snapshot" {
 		t.Fatalf("excessive price drift: %s: %s", status, reason)
 	}
 	mu.Lock()
@@ -214,7 +219,7 @@ func TestQuantGlassConfirmationPositionChange(t *testing.T) {
 	srv.Now = func() time.Time { return now }
 	check := func(want string) {
 		t.Helper()
-		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, "down", 120, now)
+		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, -.15, 120, now)
 		if got != want {
 			t.Fatalf("got %s (%s), want %s", got, reason, want)
 		}
@@ -237,7 +242,42 @@ func TestQuantGlassConfirmationPositionChange(t *testing.T) {
 	version = 0
 	now = now.Add(10 * time.Minute)
 	check("skipped")
-	if submissions != 2 {
+	// A new position or addition restarts the waiting period. Only strong
+	// reverse signals after that period can start a confirmation sequence.
+	settings.MinCloseImbalancePercent, settings.CloseDelayMinutes = 25, 20
+	cfg.Trading.QuantGlass = settings
+	srv.ConfigStore = config.NewStore("", cfg)
+	verify := func(imbalance float64, want string, contains string) {
+		t.Helper()
+		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, imbalance, 120, now)
+		if got != want || !strings.Contains(reason, contains) {
+			t.Fatalf("at %s: got %s (%s), want %s containing %q", now, got, reason, want, contains)
+		}
+		now = now.Add(10 * time.Minute)
+	}
+	now = now.Add(10 * time.Minute)
+	version = now.Add(-10 * time.Minute).UnixMilli()
+	verify(-.4, "skipped", "deferred")
+	verify(-.25, "skipped", "1/2")
+	verify(-.249, "skipped", "imbalance")
+	verify(-.4, "skipped", "1/2")
+	verify(-.25, "submitted", "")
+	settings.ConfirmationMode = "cumulative"
+	cfg.Trading.QuantGlass = settings
+	srv.ConfigStore = config.NewStore("", cfg)
+	version = now.Add(-20 * time.Minute).UnixMilli()
+	verify(-.26, "skipped", "1/2")
+	verify(-.19, "skipped", "imbalance")
+	verify(-.28, "submitted", "")
+	settings.ConfirmationCount = 1
+	cfg.Trading.QuantGlass = settings
+	srv.ConfigStore = config.NewStore("", cfg)
+	version = 0
+	verify(-.4, "skipped", "identity unavailable")
+	version = now.Add(-10 * time.Minute).UnixMilli()
+	verify(-.4, "skipped", "deferred")
+	verify(-.25, "submitted", "")
+	if submissions != 5 {
 		t.Fatalf("submissions = %d", submissions)
 	}
 }
@@ -290,7 +330,7 @@ func TestQuantGlassSOLEntryIntervalAndLimit(t *testing.T) {
 	srv.Now = func() time.Time { return now }
 	check := func(direction, want string) {
 		t.Helper()
-		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, direction, 120, now)
+		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, testQuantGlassImbalance(direction), 120, now)
 		if got != want {
 			t.Fatalf("got %s (%s), want %s", got, reason, want)
 		}
@@ -367,7 +407,7 @@ func TestQuantGlassEntryConfirmationPersistsAndResets(t *testing.T) {
 	srv.Now = func() time.Time { return now }
 	check := func(direction, want string) {
 		t.Helper()
-		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, direction, 120, now)
+		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, testQuantGlassImbalance(direction), 120, now)
 		if got != want {
 			t.Fatalf("%s: got %s (%s), want %s", now, got, reason, want)
 		}

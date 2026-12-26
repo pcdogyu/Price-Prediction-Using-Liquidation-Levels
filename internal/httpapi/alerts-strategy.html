@@ -69,7 +69,7 @@
         <div class="alerts-order-signal-actions"><span id="alerts-order-signal-summary" class="muted">—</span><button id="alerts-order-signal-save" type="submit">保存策略开关</button></div>
       </div>
       <p class="muted alerts-note">每类实时信号按本页开关独立发送平仓和开仓指令。交易所刷单策略的自动 Telegram 报警、交易指令和 TVBot 自动开仓均按本行配置的北京时间区间执行，开始时间包含、结束时间不包含；Gamma 小于 0 时按“下单设置”的 Gamma 开仓策略执行：选择“忽略”会跳过本次刷单开仓，并发送对应策略持仓的 close-only，是否发送平仓仍由交易所刷单平仓开关决定；历史记录中的“触发下单”会按信号保存的 open/close 效果执行，手动仅平仓且检测不到对应仓位时自动转为同方向开仓。</p>
-      <p id="alerts-quantglass-note" class="muted alerts-note">QuantGlass 使用 Binance 的 CoinGlass 新快照，按参考价上下 2% 内的清算强度取值，越近权重越大。两侧数据齐全、强度差占合计至少 15%，且 Binance 标记价与参考价偏离不超过 0.25% 时才评估下单。下方较强时偏多，上方较强时偏空。开仓或加仓须在最近 10 分钟内出现同币对、同持仓方向的单笔至少 200,000 USDT 币安爆仓；采样数据缺失时跳过入场，平仓不受此条件限制。开仓、加仓和反向平仓的确认次数与入场限制可在下单设置中调整；平仓不受单笔名义金额限制。金额 0 使用交易所最小市价单，其他金额按交易所下限和数量步长向上取整，仅用于开仓和加仓。</p>
+      <p id="alerts-quantglass-note" class="muted alerts-note">QuantGlass 使用 Binance 的 CoinGlass 新快照，按参考价上下 2% 内的清算强度取值，越近权重越大。两侧数据齐全、强度差占合计至少 15%，且 Binance 标记价与参考价偏离不超过 0.25% 时才评估下单。下方较强时偏多，上方较强时偏空。开仓或加仓须在最近 10 分钟内出现同币对、同持仓方向的单笔至少 200,000 USDT 币安爆仓；采样数据缺失时跳过入场，平仓不受此条件限制。下单设置中可调整入场限制、确认次数、反向平仓最低强度差和持仓更新后的等待时间。等待期结束后才开始平仓确认。平仓不受单笔名义金额限制。金额 0 使用交易所最小市价单，其他金额按交易所下限和数量步长向上取整，仅用于开仓和加仓。</p>
       <p class="muted alerts-note">反向平仓要求币安标记价平多高于、平空低于当前成交量 POC（最高成交量区间中点）；POC 数据缺失或过期时仍按原反向信号平仓。</p>
     </form>
     </div>

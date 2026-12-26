@@ -169,6 +169,15 @@ func serviceTaskOutcome(entry observability.Entry) string {
 	if ready, ok := entry.Fields["ready"].(bool); ok && !ready {
 		return "partial"
 	}
+	// Scheduled and manual captures request BTC, ETH and SOL together.
+	if fresh, ok := numericField(entry.Fields["fresh_binance_maps"]); ok {
+		if fresh == 0 {
+			return "failed"
+		}
+		if fresh < 3 {
+			return "partial"
+		}
+	}
 	if entry.Level == "WARN" {
 		return "failed"
 	}

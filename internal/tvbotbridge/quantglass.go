@@ -52,6 +52,9 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 	if input.ConfirmationMode != "" && input.ConfirmationMode != "consecutive" && input.ConfirmationMode != "cumulative" {
 		return input, errors.New("请选择连续计数或累计计数")
 	}
+	if !input.ValidCloseFilters() {
+		return input, errors.New("平仓强度差须为 15% 至 99%，等待时间须为 0 至 10080 分钟")
+	}
 	if input.ConfirmationCount < 0 || input.ConfirmationCount > 144 || input.EntryConfirmationCount < 0 || input.EntryConfirmationCount > 144 || input.EntryIntervalMinutes < 0 || input.EntryIntervalMinutes > 10080 || input.MaxEntries < 0 || input.MaxEntries > 100 {
 		return input, errors.New("确认次数、下单间隔或下单次数超出范围")
 	}
@@ -64,6 +67,12 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 	}
 	cfg, err := scope.ConfigStore.UpdateSettings(func(cfg *tvbotconfig.Config) error {
 		old := cfg.Trading.QuantGlass
+		// Older clients and the basic alert form omit both fields. The
+		// order settings form sends an explicit 15 even when resetting.
+		if input.MinCloseImbalancePercent == 0 && input.CloseDelayMinutes == 0 {
+			input.MinCloseImbalancePercent = old.MinCloseImbalancePercent
+			input.CloseDelayMinutes = old.CloseDelayMinutes
+		}
 		if input.EntryConfirmationCount == 0 {
 			input.EntryConfirmationCount = old.EntryConfirmationCount
 		}
@@ -78,7 +87,12 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 		if (old.EffectiveEntryConfirmationCount() > 1 || input.EffectiveEntryConfirmationCount() > 1) && (old.EffectiveEntryConfirmationCount() != input.EffectiveEntryConfirmationCount() || old.Symbol != input.Symbol || old.OpenEnabled != input.OpenEnabled) {
 			input.EntryConfirmationRevision = time.Now().UnixNano()
 		}
-		if (old.EffectiveConfirmationCount() > 1 || input.EffectiveConfirmationCount() > 1) && (old.EffectiveConfirmationMode() != input.EffectiveConfirmationMode() || old.EffectiveConfirmationCount() != input.EffectiveConfirmationCount() || old.CloseEnabled != input.CloseEnabled || old.Symbol != input.Symbol) {
+		closeRulesChanged := old.EffectiveConfirmationMode() != input.EffectiveConfirmationMode() ||
+			old.EffectiveConfirmationCount() != input.EffectiveConfirmationCount() ||
+			old.EffectiveCloseImbalancePercent() != input.EffectiveCloseImbalancePercent() ||
+			old.CloseDelayMinutes != input.CloseDelayMinutes ||
+			old.CloseEnabled != input.CloseEnabled || old.Symbol != input.Symbol
+		if (old.EffectiveConfirmationCount() > 1 || input.EffectiveConfirmationCount() > 1) && closeRulesChanged {
 			input.ConfirmationRevision = time.Now().UnixNano()
 		}
 		if input.OpenEnabled || input.CloseEnabled {
@@ -143,7 +157,7 @@ func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result c
 		if m.QuantGlass.Direction == "up" || m.QuantGlass.Direction == "down" {
 			scoped := b.Handler.WithUserScope(scope)
 			runCtx, cancel := context.WithDeadline(ctx, slot.Add(2*time.Minute))
-			status, message = scoped.ExecuteQuantGlass(runCtx, settings, m.QuantGlass.Direction, m.MarkPrice, slot)
+			status, message = scoped.ExecuteQuantGlass(runCtx, settings, m.QuantGlass.Imbalance, m.MarkPrice, slot)
 			cancel()
 		}
 		if err := scope.Orders.FinishScheduledRun(context.WithoutCancel(ctx), key, stamp, status, message, b.schedulerNow()); err != nil {

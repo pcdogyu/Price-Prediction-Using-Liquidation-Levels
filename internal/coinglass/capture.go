@@ -152,11 +152,37 @@ func (c *Capturer) capture(ctx context.Context, rawSymbols ...string) (Result, e
 	for index := range result.Parsed {
 		result.Parsed[index].CapturedAt = result.CapturedAt
 	}
+	// A successful browser evaluation may contain only upstream errors.
+	// Do not archive a new timestamp with nothing but retained old maps.
+	if err := checkBinanceCapture(result.Parsed); err != nil {
+		return Result{}, err
+	}
 	result.File, err = c.save(ctx, result)
 	if err != nil {
 		return Result{}, err
 	}
 	return result, nil
+}
+
+func checkBinanceCapture(items []ParsedResponse) error {
+	code := ""
+	for _, item := range items {
+		if item.Scope != "binance" {
+			continue
+		}
+		if parsedMapSucceeded(item) {
+			return nil
+		}
+		// Never include upstream response bodies or arbitrary error text.
+		if code == "" {
+			if _, err := strconv.ParseUint(item.Code, 10, 32); err == nil && item.Code != "0" && len(item.Code) <= 10 {
+				code = " (code " + item.Code + ")"
+			} else if item.Code == "request_failed" {
+				code = " (request failed)"
+			}
+		}
+	}
+	return fmt.Errorf("CoinGlass returned no usable Binance liquidation maps%s", code)
 }
 
 const capturePrefix = "coinglass-"

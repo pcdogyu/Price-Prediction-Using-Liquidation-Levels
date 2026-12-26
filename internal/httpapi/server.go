@@ -259,7 +259,7 @@ func (s *Server) StartCoinGlassScheduler(ctx context.Context, interval time.Dura
 				s.log.Warn("scheduled CoinGlass capture failed", "error", err)
 				return
 			}
-			s.log.Info("scheduled CoinGlass capture saved", "file", result.File, "responses", len(result.Responses), "parsed", len(result.Parsed))
+			s.log.Info("scheduled CoinGlass capture saved", "file", result.File, "fresh_binance_maps", len(result.FreshBinanceMaps()))
 		}
 		run()
 		for {
@@ -372,7 +372,7 @@ func (s *Server) coinGlassCapture(w http.ResponseWriter, r *http.Request) {
 		problem(w, status, err)
 		return
 	}
-	s.log.Info("CoinGlass capture saved", "file", result.File, "responses", len(result.Responses))
+	s.log.Info("CoinGlass capture saved", "file", result.File, "fresh_binance_maps", len(result.FreshBinanceMaps()))
 	responses := make([]map[string]any, 0, len(result.Responses))
 	for _, response := range result.Responses {
 		responses = append(responses, map[string]any{"url": response.URL, "status": response.Status, "bytes": response.Bytes})

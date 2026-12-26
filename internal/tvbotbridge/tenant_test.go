@@ -43,6 +43,7 @@ func TestQuantGlassSettingsAreStoredByTenantAndDefaultOff(t *testing.T) {
 	advanced.ConfirmationMode, advanced.ConfirmationCount = "cumulative", 6
 	advanced.EntryIntervalMinutes, advanced.MaxEntries = 30, 3
 	advanced.EntryConfirmationCount = 3
+	advanced.MinCloseImbalancePercent, advanced.CloseDelayMinutes = 25, 20
 	saved, err := bridge.QuantGlassSettings("alice", &advanced)
 	if err != nil || saved.ConfirmationRevision == 0 || saved.EntryConfirmationRevision == 0 {
 		t.Fatalf("save advanced: %+v, %v", saved, err)
@@ -50,8 +51,19 @@ func TestQuantGlassSettingsAreStoredByTenantAndDefaultOff(t *testing.T) {
 	legacy := input
 	legacy.NotionalUSD = 25
 	got, err := bridge.QuantGlassSettings("alice", &legacy)
-	if err != nil || got.ConfirmationMode != "cumulative" || got.ConfirmationCount != 6 || got.EntryConfirmationCount != 3 || got.EntryIntervalMinutes != 30 || got.MaxEntries != 3 || got.ConfirmationRevision != saved.ConfirmationRevision || got.EntryConfirmationRevision != saved.EntryConfirmationRevision {
+	if err != nil || got.MinCloseImbalancePercent != 25 || got.CloseDelayMinutes != 20 || got.ConfirmationMode != "cumulative" || got.ConfirmationCount != 6 || got.EntryConfirmationCount != 3 || got.EntryIntervalMinutes != 30 || got.MaxEntries != 3 || got.ConfirmationRevision != saved.ConfirmationRevision || got.EntryConfirmationRevision != saved.EntryConfirmationRevision {
 		t.Fatalf("legacy save lost settings: %+v, %v", got, err)
+	}
+	advanced.MinCloseImbalancePercent, advanced.CloseDelayMinutes = 15, 0
+	reset, err := bridge.QuantGlassSettings("alice", &advanced)
+	if err != nil || reset.CloseDelayMinutes != 0 || reset.ConfirmationRevision == saved.ConfirmationRevision || reset.EntryConfirmationRevision != saved.EntryConfirmationRevision {
+		t.Fatalf("reset filters: %+v %v", reset, err)
+	}
+	for _, pair := range [][2]int{{14, 0}, {100, 0}, {15, -1}, {20, 10081}} {
+		advanced.MinCloseImbalancePercent, advanced.CloseDelayMinutes = pair[0], pair[1]
+		if _, err := bridge.QuantGlassSettings("alice", &advanced); err == nil {
+			t.Errorf("accepted filters %v", pair)
+		}
 	}
 	legacy.Symbol = "solusdt"
 	got, err = bridge.QuantGlassSettings("alice", &legacy)

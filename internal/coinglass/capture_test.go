@@ -316,3 +316,23 @@ func TestStrongestLiquidationsReturnsTopThreeByAmount(t *testing.T) {
 		t.Fatalf("short top three=%+v", short)
 	}
 }
+
+func TestCheckBinanceCapture(t *testing.T) {
+	rejected := ParsedResponse{Symbol: "BTC", Scope: "binance", Code: "40000", Data: json.RawMessage("null")}
+	aggregate := ParsedResponse{Symbol: "BTC", Scope: "aggregate", Code: "0", Success: true, Data: json.RawMessage(`{"lastPrice":100}`)}
+	if err := checkBinanceCapture([]ParsedResponse{aggregate, rejected}); err == nil || !strings.Contains(err.Error(), "40000") {
+		t.Fatalf("rejected Binance map was reported as success: %v", err)
+	}
+	rejected.Code = "unexpected upstream text"
+	if err := checkBinanceCapture([]ParsedResponse{rejected}); err == nil || strings.Contains(err.Error(), rejected.Code) {
+		t.Fatalf("unsafe or absent error: %v", err)
+	}
+	valid := ParsedResponse{Symbol: "ETH", Scope: "binance", Code: "0", Success: true, Data: json.RawMessage(`{"lastPrice":100,"liqMapV2":{"99":[[99,1000,10]]}}`)}
+	if err := checkBinanceCapture([]ParsedResponse{rejected, valid}); err != nil {
+		t.Fatalf("partial capture rejected: %v", err)
+	}
+	valid.Data = json.RawMessage(`{"lastPrice":100,"liqMapV2":{}}`)
+	if err := checkBinanceCapture([]ParsedResponse{valid}); err == nil {
+		t.Fatal("empty map accepted")
+	}
+}

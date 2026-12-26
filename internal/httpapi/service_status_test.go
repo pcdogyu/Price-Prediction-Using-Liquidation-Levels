@@ -96,3 +96,12 @@ func TestServiceTaskOutcomeTreatsDeferredArchivesAsPartial(t *testing.T) {
 		t.Fatalf("deferred archive task status=%q, want partial", got)
 	}
 }
+
+func TestCoinGlassTaskCountsFreshMaps(t *testing.T) {
+	for fresh, want := range []string{"failed", "partial", "partial", "success"} {
+		entry := observability.Entry{Level: "INFO", Fields: map[string]any{"fresh_binance_maps": float64(fresh)}}
+		if got := serviceTaskOutcome(entry); got != want {
+			t.Fatalf("%d fresh maps: got %s, want %s", fresh, got, want)
+		}
+	}
+}

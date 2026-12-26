@@ -120,6 +120,8 @@ type QuantGlassConfig struct {
 	CloseEnabled              bool    `json:"close_enabled"`
 	NotionalUSD               float64 `json:"notional_usd"`
 	ConfirmationMode          string  `json:"confirmation_mode"`
+	MinCloseImbalancePercent  int     `json:"min_close_imbalance_percent"`
+	CloseDelayMinutes         int     `json:"close_delay_minutes"`
 	ConfirmationCount         int     `json:"confirmation_count"`
 	EntryIntervalMinutes      int     `json:"entry_interval_minutes"`
 	MaxEntries                int     `json:"max_entries"`
@@ -145,6 +147,18 @@ func (q QuantGlassConfig) EffectiveConfirmationCount() int {
 		return 1
 	}
 	return q.ConfirmationCount
+}
+
+func (q QuantGlassConfig) EffectiveCloseImbalancePercent() int {
+	if q.MinCloseImbalancePercent == 0 {
+		return 15
+	}
+	return q.MinCloseImbalancePercent
+}
+
+func (q QuantGlassConfig) ValidCloseFilters() bool {
+	pct := q.EffectiveCloseImbalancePercent()
+	return pct >= 15 && pct <= 99 && q.CloseDelayMinutes >= 0 && q.CloseDelayMinutes <= 10080
 }
 
 func (q QuantGlassConfig) EffectiveConfirmationMode() string {
@@ -742,7 +756,7 @@ func (c Config) Validate() error {
 // replacing the symbol map still uses the strict validation path.
 func (c Config) validate(validateSymbols bool) error {
 	q := c.Trading.QuantGlass
-	if (q.ConfirmationMode != "" && q.ConfirmationMode != "consecutive" && q.ConfirmationMode != "cumulative") || q.ConfirmationCount < 0 || q.ConfirmationCount > 144 || q.EntryConfirmationCount < 0 || q.EntryConfirmationCount > 144 || q.EntryIntervalMinutes < 0 || q.EntryIntervalMinutes > 10080 || q.MaxEntries < 0 || q.MaxEntries > 100 {
+	if (q.ConfirmationMode != "" && q.ConfirmationMode != "consecutive" && q.ConfirmationMode != "cumulative") || q.ConfirmationCount < 0 || q.ConfirmationCount > 144 || q.EntryConfirmationCount < 0 || q.EntryConfirmationCount > 144 || q.EntryIntervalMinutes < 0 || q.EntryIntervalMinutes > 10080 || q.MaxEntries < 0 || q.MaxEntries > 100 || !q.ValidCloseFilters() {
 		return fmt.Errorf("invalid QuantGlass confirmation or entry settings")
 	}
 	switch c.Trading.Env {
