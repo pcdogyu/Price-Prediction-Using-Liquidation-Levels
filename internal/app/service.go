@@ -619,8 +619,8 @@ func (s *Service) runDailyMaintenanceCycle(ctx context.Context) error {
 	if err != nil && ctx.Err() == nil {
 		failed = true
 		s.log.Warn("option Gamma cleanup failed", "error", err)
-	} else if optionCleanup.Expired > 0 || optionCleanup.Downsampled > 0 {
-		s.log.Info("option Gamma cleanup", "expired", optionCleanup.Expired, "downsampled", optionCleanup.Downsampled, "dense_hours", domain.OptionGammaDenseHours, "retention_days", domain.OptionGammaRetentionDays)
+	} else if optionCleanup.Expired > 0 {
+		s.log.Info("option Gamma cleanup", "expired", optionCleanup.Expired, "retention_days", domain.OptionGammaRetentionDays)
 	}
 	if removed, err := s.store.PruneGammaFlipHistory(ctx, started); err != nil && ctx.Err() == nil {
 		failed = true

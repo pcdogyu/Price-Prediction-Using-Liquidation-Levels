@@ -6,12 +6,12 @@ const (
 	// OptionGammaRefreshSeconds is both the Deribit collection cadence and the
 	// interval the options page polls on, so the served copy cannot drift.
 	OptionGammaRefreshSeconds = 60
-	// OptionGammaDenseMinutes caps stored density independently of collection cadence.
-	OptionGammaDenseMinutes   = 1
-	OptionGammaRetentionDays  = 14
+	OptionGammaRetentionDays  = 365
 	OptionGammaMaxHours       = OptionGammaRetentionDays * 24
-	OptionGammaDenseHours     = 24
-	OptionGammaArchiveMinutes = 30
+	// Keep the original API metadata for clients that use it to interpret gaps.
+	// The entire window now has the same one-minute cadence.
+	OptionGammaDenseHours     = OptionGammaMaxHours
+	OptionGammaArchiveMinutes = OptionGammaRefreshSeconds / 60
 	// OptionGammaStaleAfter marks the last successful sample as expired after two
 	// collection cycles plus slack, so a normal cadence is never reported stale.
 	OptionGammaStaleAfter = 2*time.Duration(OptionGammaRefreshSeconds)*time.Second + 2*time.Minute
@@ -41,7 +41,7 @@ type OptionGammaSeries struct {
 	Underlying  string             `json:"underlying"`
 	State       string             `json:"state"`
 	Latest      *OptionGammaPoint  `json:"latest"`
-	Points      []OptionGammaPoint `json:"points"`
+	Points      []OptionGammaPoint `json:"points,omitzero"`
 	LastAttempt *time.Time         `json:"last_attempt,omitempty"`
 	LastError   string             `json:"last_error,omitempty"`
 }
@@ -57,5 +57,5 @@ type OptionsView struct {
 	DenseHours     int                 `json:"dense_hours"`
 	ArchiveMinutes int                 `json:"archive_minutes"`
 	AvailableFrom  *time.Time          `json:"available_from"`
-	Series         []OptionGammaSeries `json:"series"`
+	Series         []OptionGammaSeries `json:"series,omitzero"`
 }

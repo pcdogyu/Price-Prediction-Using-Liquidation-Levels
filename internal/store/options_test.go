@@ -10,7 +10,7 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
 
-func TestOptionGammaPersistenceBoundsZeroAndRetention(t *testing.T) {
+func TestOptionGammaPersistenceBoundsAndZero(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "options.db")
 	s, err := Open(path)
@@ -24,17 +24,10 @@ func TestOptionGammaPersistenceBoundsZeroAndRetention(t *testing.T) {
 	}
 	zero := 0.
 	p := domain.OptionGammaPoint{Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", Time: at, Gamma: &zero, Contracts: 80, SelectedContracts: 80, EligibleContracts: 100, State: "ok"}
-	for _, age := range []time.Duration{0, time.Minute, 2 * time.Minute, 10 * time.Minute, 24 * time.Hour, 25 * time.Hour, 25*time.Hour + 4*time.Minute, 25*time.Hour + 10*time.Minute} {
-		p.Time = at.Add(-age)
-		if err = s.SaveOptionGamma(ctx, p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p.Time = cutoff.Add(-time.Millisecond)
 	if err = s.SaveOptionGamma(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	p.Time = at
+	// A second collection in the same scheduled minute updates the existing row.
 	p.State = "partial"
 	p.Contracts = 79
 	if err = s.SaveOptionGamma(ctx, p); err != nil {
@@ -59,39 +52,66 @@ func TestOptionGammaPersistenceBoundsZeroAndRetention(t *testing.T) {
 	if err != nil || latest.Gamma == nil || *latest.Gamma != 0 || latest.Contracts != 79 || latest.State != "partial" {
 		t.Fatal(latest, err)
 	}
-	points, err := s.OptionGammaHistory(ctx, "BTCUSDT", at.Add(-26*time.Hour), at.Add(time.Millisecond))
-	if err != nil || len(points) != 6 || !points[0].Time.Equal(at.Add(-25*time.Hour)) {
+	points, err := s.OptionGammaHistory(ctx, "BTCUSDT", at, at.Add(time.Minute))
+	if err != nil || len(points) != 1 || points[0].Contracts != 79 {
 		t.Fatal(points, err)
 	}
-	// A single archive slot can span several delete batches at the inclusive 14-day cutoff.
-	p.Time = at.Add(-14 * 24 * time.Hour)
-	if err = s.SaveOptionGamma(ctx, p); err != nil {
+}
+
+func TestOptionGammaRetentionPreservesMinuteHistoryFor365Days(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "options.db"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= 2001; i++ {
-		p.Time = cutoff.Add(time.Duration(i)*time.Millisecond)
+	defer s.Close()
+	at := time.Date(2026, 10, 15, 12, 7, 0, 0, time.UTC)
+	cutoff := at.Add(-365 * 24 * time.Hour)
+	value := -.05
+	p := domain.OptionGammaPoint{Symbol: "ETHUSDT", Underlying: "ETH", Source: "deribit", Gamma: &value, Contracts: 80, State: "ok"}
+	// Preserve consecutive minutes and genuine gaps across both former tier boundaries.
+	want := []time.Time{
+		cutoff, cutoff.Add(time.Minute), cutoff.Add(2 * time.Minute),
+		at.Add(-30 * 24 * time.Hour), at.Add(-14 * 24 * time.Hour),
+		at.Add(-24*time.Hour - time.Minute), at.Add(-24 * time.Hour), at.Add(-time.Minute),
+	}
+	for _, ts := range want {
+		p.Time = ts
 		if err = s.SaveOptionGamma(ctx, p); err != nil {
 			t.Fatal(err)
 		}
 	}
-	report, err := s.CleanupOptionGamma(ctx, at)
-	if err != nil {
+	p.Time = at // Exclusive upper bound of the history query.
+	if err = s.SaveOptionGamma(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if report.Expired != 1 || report.Downsampled < 2000 {
-		t.Fatalf("cleanup report=%+v", report)
+	// Exercise more than one deletion batch, ending immediately before the cutoff.
+	for i := 0; i <= pruneBatchSize; i++ {
+		p.Time = cutoff.Add(-time.Millisecond - time.Duration(i)*time.Minute)
+		if err = s.SaveOptionGamma(ctx, p); err != nil {
+			t.Fatal(err)
+		}
 	}
-	start, err := s.OptionGammaAvailableFrom(ctx, cutoff)
+	checkHistory := func() {
+		t.Helper()
+		points, err := s.OptionGammaHistory(ctx, p.Symbol, cutoff, at)
+		if err != nil || len(points) != len(want) {
+			t.Fatalf("got %d points, want %d: %v", len(points), len(want), err)
+		}
+		for i, point := range points {
+			if !point.Time.Equal(want[i]) {
+				t.Fatalf("point %d at %s, want %s", i, point.Time, want[i])
+			}
+		}
+	}
+	checkHistory()
+	report, err := s.CleanupOptionGamma(ctx, at)
+	if err != nil || report.Expired != pruneBatchSize+1 {
+		t.Fatalf("cleanup report=%+v err=%v", report, err)
+	}
+	checkHistory()
+	start, err := s.OptionGammaAvailableFrom(ctx, cutoff.Add(-48*time.Hour))
 	if err != nil || start == nil || !start.Equal(cutoff) {
 		t.Fatal(start, err)
-	}
-	points, err = s.OptionGammaHistory(ctx, "BTCUSDT", at.AddDate(0, 0, -200), at.Add(time.Millisecond))
-	if err != nil || len(points) != 7 {
-		t.Fatal(points, err)
-	}
-	for _, point := range points {
-		if point.Time.Before(at.Add(-24*time.Hour)) && point.Time.Minute() != 0 && point.Time.Minute() != 30 {
-			t.Fatalf("archive point is not on an hour or half-hour: %s", point.Time)
-		}
 	}
 }

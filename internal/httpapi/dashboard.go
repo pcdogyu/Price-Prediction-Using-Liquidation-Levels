@@ -145,13 +145,42 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 }
 
 func (s *Server) options(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
 	hours := 24
 	var err error
-	if raw := r.URL.Query().Get("hours"); raw != "" {
+	if raw := query.Get("hours"); raw != "" {
 		hours, err = strconv.Atoi(raw)
 	}
 	if err != nil || hours < 1 || hours > domain.OptionGammaMaxHours {
 		problem(w, 400, fmt.Errorf("hours must be an integer between 1 and %d", domain.OptionGammaMaxHours))
+		return
+	}
+	var since time.Time
+	if raw := query.Get("since"); raw != "" {
+		ms, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || ms < 0 || ms > time.Now().UnixMilli() {
+			problem(w, 400, fmt.Errorf("since must be a past Unix timestamp in milliseconds"))
+			return
+		}
+		since = time.UnixMilli(ms).UTC()
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	compact := query.Get("compact") == "1"
+	if hours > 14*24 || compact || !since.IsZero() {
+		view, err := s.svc.OptionsMetadata(r.Context(), hours)
+		if err != nil {
+			problem(w, 503, err)
+			return
+		}
+		stream := &optionsResponse{ResponseWriter: w}
+		if err := s.streamOptions(stream, r, view, since, compact); err != nil && r.Context().Err() == nil {
+			if !stream.started {
+				problem(w, 503, err)
+				return
+			}
+			// Never append a successful closing bracket to partial history.
+			s.log.Warn("option history stream failed", "error", err)
+		}
 		return
 	}
 	view, err := s.svc.Options(r.Context(), hours)
@@ -159,7 +188,6 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 		problem(w, 503, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"data": view, "sources": s.svc.Health()})
 }
 func queryLimit(r *http.Request) (int, error) {

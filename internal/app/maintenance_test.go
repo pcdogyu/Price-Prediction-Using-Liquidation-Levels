@@ -53,14 +53,14 @@ func TestDailyMaintenanceBoundsCapturesAndGammaHistory(t *testing.T) {
 	}
 
 	value := 0.4
-	expiredPoint := domain.OptionGammaPoint{Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", Time: now.Add(-15 * 24 * time.Hour), Gamma: &value, Contracts: 80, SelectedContracts: 80, EligibleContracts: 100, State: "ok"}
+	expiredPoint := domain.OptionGammaPoint{Symbol: "BTCUSDT", Underlying: "BTC", Source: "deribit", Time: now.Add(-366 * 24 * time.Hour), Gamma: &value, Contracts: 80, SelectedContracts: 80, EligibleContracts: 100, State: "ok"}
 	currentPoint := expiredPoint
 	currentPoint.Time = now.Add(-time.Minute)
-	archivePoint := expiredPoint
-	archivePoint.Time = now.Add(-13 * 24 * time.Hour).Truncate(30 * time.Minute)
-	redundantArchivePoint := archivePoint
-	redundantArchivePoint.Time = archivePoint.Time.Add(5 * time.Minute)
-	for _, point := range []domain.OptionGammaPoint{expiredPoint, archivePoint, redundantArchivePoint, currentPoint} {
+	oldPoint := expiredPoint
+	oldPoint.Time = now.Add(-364 * 24 * time.Hour).Truncate(time.Hour).Add(17 * time.Minute)
+	nextMinute := oldPoint
+	nextMinute.Time = oldPoint.Time.Add(time.Minute)
+	for _, point := range []domain.OptionGammaPoint{expiredPoint, oldPoint, nextMinute, currentPoint} {
 		if err = st.SaveOptionGamma(ctx, point); err != nil {
 			t.Fatal(err)
 		}
@@ -80,8 +80,8 @@ func TestDailyMaintenanceBoundsCapturesAndGammaHistory(t *testing.T) {
 	if currentCapture, err := s.cg.Latest(); err != nil || !currentCapture.CapturedAt.Equal(now.Add(-time.Minute)) {
 		t.Fatalf("latest capture after cleanup: %+v %v", currentCapture, err)
 	}
-	points, err := st.OptionGammaHistory(ctx, "BTCUSDT", now.Add(-time.Duration(domain.OptionGammaMaxHours)*time.Hour), now)
-	if err != nil || len(points) != 2 || !points[0].Time.Equal(archivePoint.Time) || !points[1].Time.Equal(currentPoint.Time) {
+	points, err := st.OptionGammaHistory(ctx, "BTCUSDT", expiredPoint.Time.Add(-time.Minute), now)
+	if err != nil || len(points) != 3 || !points[0].Time.Equal(oldPoint.Time) || !points[1].Time.Equal(nextMinute.Time) || !points[2].Time.Equal(currentPoint.Time) {
 		t.Fatalf("gamma window=%d points=%v err=%v", domain.OptionGammaMaxHours, points, err)
 	}
 }

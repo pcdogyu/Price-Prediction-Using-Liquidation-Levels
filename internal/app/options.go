@@ -97,6 +97,24 @@ func (s *Service) collectDeribitGamma(ctx context.Context, scheduledAt time.Time
 }
 
 func (s *Service) Options(ctx context.Context, hours int) (domain.OptionsView, error) {
+	view, err := s.OptionsMetadata(ctx, hours)
+	if err != nil {
+		return view, err
+	}
+	for i := range view.Series {
+		item := &view.Series[i]
+		item.Points, err = s.store.OptionGammaHistory(ctx, item.Symbol, view.From, view.To)
+		if err != nil {
+			return view, err
+		}
+	}
+	return view, nil
+}
+
+// OptionsMetadata fixes a single time window and current state for both symbols.
+// Long chart requests read the series separately so they never need to hold a
+// year of detailed contract data in memory.
+func (s *Service) OptionsMetadata(ctx context.Context, hours int) (domain.OptionsView, error) {
 	if hours < 1 || hours > domain.OptionGammaMaxHours {
 		return domain.OptionsView{}, fmt.Errorf("hours must be between 1 and %d", domain.OptionGammaMaxHours)
 	}
@@ -110,10 +128,6 @@ func (s *Service) Options(ctx context.Context, hours int) (domain.OptionsView, e
 	}
 	for _, symbol := range []string{"BTCUSDT", "ETHUSDT"} {
 		item := domain.OptionGammaSeries{Symbol: symbol, Underlying: strings.TrimSuffix(symbol, "USDT"), State: "unavailable"}
-		item.Points, err = s.store.OptionGammaHistory(ctx, symbol, view.From, view.To)
-		if err != nil {
-			return view, err
-		}
 		s.dashboard.RLock()
 		point, hasPoint := s.dashboard.deribit[symbol]
 		attempt, hasAttempt := s.dashboard.deribitAttempts[symbol]
@@ -141,4 +155,26 @@ func (s *Service) Options(ctx context.Context, hours int) (domain.OptionsView, e
 		view.Series = append(view.Series, item)
 	}
 	return view, nil
+}
+
+// Each SQLite read ends before the batch is sent to the client. A slow
+// download must not pin the options database WAL for the whole request.
+func (s *Service) WalkOptionGamma(ctx context.Context, symbol string, from, to time.Time, yield func([]domain.OptionGammaPoint) error) error {
+	for from.Before(to) {
+		end := from.Add(48 * time.Hour)
+		if end.After(to) {
+			end = to
+		}
+		points, err := s.store.OptionGammaHistory(ctx, symbol, from, end)
+		if err != nil {
+			return err
+		}
+		if len(points) > 0 {
+			if err = yield(points); err != nil {
+				return err
+			}
+		}
+		from = end
+	}
+	return nil
 }

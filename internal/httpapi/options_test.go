@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func TestOptionsEndpointWindowAndZero(t *testing.T) {
 	if err := st.SaveOptionGamma(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	for _, hours := range []string{"", "1", "72", "73", "336"} {
+	for _, hours := range []string{"", "1", "72", "73", "336", "337", "8760"} {
 		w := httptest.NewRecorder()
 		srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/options?hours="+hours, nil))
 		var packet struct {
@@ -42,14 +43,75 @@ func TestOptionsEndpointWindowAndZero(t *testing.T) {
 		if hours == "" && packet.Data.Hours != 24 {
 			t.Fatalf("default options window=%d, want 24", packet.Data.Hours)
 		}
-		if packet.Data.RefreshSeconds != 60 || packet.Data.RetentionDays != 14 || packet.Data.DenseHours != 24 || packet.Data.ArchiveMinutes != 30 {
+		if packet.Data.RefreshSeconds != 60 || packet.Data.RetentionDays != 365 || packet.Data.DenseHours != 8760 || packet.Data.ArchiveMinutes != 1 {
 			t.Fatal(packet.Data)
+		}
+	}
+	for _, query := range []string{"hours=8761", "hours=0", "hours=8760&since=bad", "since=-1"} {
+		w := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/options?"+query, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("query %s returned %d", query, w.Code)
 		}
 	}
 	w := httptest.NewRecorder()
 	srv.http.Handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/options", nil))
 	if w.Code != 405 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestOptionsYearStreamPreservesMinutesAndIncrementalWindow(t *testing.T) {
+	srv, st := testService(t, config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	defer st.Close()
+	now := time.Now().UTC().Truncate(time.Minute)
+	start := now.Add(-364 * 24 * time.Hour).Truncate(time.Hour).Add(7 * time.Minute)
+	// Include both sides of a read-batch boundary, a long gap, and an expired
+	// sample still present before the daily cleanup.
+	times := []time.Time{start, start.Add(time.Minute), start.Add(48*time.Hour - time.Minute), start.Add(48 * time.Hour), now.Add(-time.Minute)}
+	for _, symbol := range []string{"BTCUSDT", "ETHUSDT"} {
+		for i, at := range append(times, now.Add(-366*24*time.Hour)) {
+			g := float64(i) / 10
+			p := domain.OptionGammaPoint{Symbol: symbol, Source: "deribit", Time: at, Gamma: &g, Contracts: 80, State: "ok"}
+			if err := st.SaveOptionGamma(context.Background(), p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		query   string
+		first   int
+		compact bool
+	}{
+		{"", 0, false},
+		{"&compact=1", 0, true},
+		{"&compact=1&since=" + strconv.FormatInt(times[3].UnixMilli(), 10), 3, true},
+		{"&since=" + strconv.FormatInt(now.UnixMilli(), 10), len(times), false},
+	} {
+		w := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/options?hours=8760"+tc.query, nil))
+		var packet struct {
+			Data    domain.OptionsView `json:"data"`
+			Sources json.RawMessage    `json:"sources"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &packet); err != nil || w.Code != 200 || len(packet.Sources) == 0 {
+			t.Fatalf("query %s status=%d error=%v", tc.query, w.Code, err)
+		}
+		v := packet.Data
+		if v.To.Sub(v.From) != 365*24*time.Hour || v.AvailableFrom == nil || !v.AvailableFrom.Equal(start) || len(v.Series) != 2 {
+			t.Fatalf("incorrect metadata for %s: %+v", tc.query, v)
+		}
+		for _, s := range v.Series {
+			if s.Latest == nil || s.Latest.Contracts != 80 || s.Points == nil || len(s.Points) != len(times)-tc.first {
+				t.Fatalf("query %s: %+v", tc.query, s)
+			}
+			for j, p := range s.Points {
+				i := j + tc.first
+				if !p.Time.Equal(times[i]) || p.Gamma == nil || *p.Gamma != float64(i)/10 || (p.Contracts == 0) != tc.compact {
+					t.Fatalf("query %s point %d: %+v", tc.query, i, p)
+				}
+			}
+		}
 	}
 }
 
@@ -61,7 +123,7 @@ func TestOptionsAssetFollowsServerCadence(t *testing.T) {
 	body := w.Body.String()
 	// The chart and the poller must adopt the cadence the API reports instead of
 	// a different hardcoded cadence, otherwise the copy and the data drift apart.
-	for _, marker := range []string{"cadence(data.refresh_seconds)", "let cadenceSeconds = 60", "cadenceSeconds=data.refresh_seconds", "scheduleRefresh()", "setInterval(() => { if (!document.hidden) load(); }, next)"} {
+	for _, marker := range []string{"cadence(data.refresh_seconds)", "let cadenceSeconds = 60", "cadenceSeconds=data.refresh_seconds", "scheduleRefresh()", "setInterval(() => { if (!document.hidden && !controller) load(true); }, next)"} {
 		if !strings.Contains(body, marker) {
 			t.Fatalf("options asset lost %q", marker)
 		}
@@ -71,8 +133,8 @@ func TestOptionsAssetFollowsServerCadence(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	srv.http.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/options", nil))
-	if !strings.Contains(w.Body.String(), "后台每分钟采集，页面每分钟刷新") || !strings.Contains(w.Body.String(), "完整的 1 分钟采样") || !strings.Contains(w.Body.String(), "超过 4 分钟没有新数据") || !strings.Contains(w.Body.String(), "最长保留 14 天") || !strings.Contains(w.Body.String(), "整点和半点的值") || strings.Contains(w.Body.String(), "附近") {
-		t.Fatal("options page copy does not describe tiered retention")
+	if !strings.Contains(w.Body.String(), "后台每分钟采集，页面每分钟刷新") || !strings.Contains(w.Body.String(), "完整的 1 分钟采样") || !strings.Contains(w.Body.String(), "超过 4 分钟没有新数据") || !strings.Contains(w.Body.String(), "最长保留 365 天") || !strings.Contains(w.Body.String(), `max="8760"`) || strings.Contains(w.Body.String(), "整点和半点的值") {
+		t.Fatal("options page copy does not describe one year of minute samples")
 	}
 }
 

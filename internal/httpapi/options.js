@@ -17,26 +17,69 @@
     const next = Math.max(15, cadenceSeconds) * 1000;
     if (refreshTimer && refreshTimer.ms === next) return;
     if (refreshTimer) clearInterval(refreshTimer.id);
-    refreshTimer = {ms: next, id: setInterval(() => { if (!document.hidden) load(); }, next)};
+    refreshTimer = {ms: next, id: setInterval(() => { if (!document.hidden && !controller) load(true); }, next)};
   }
-  let hoverPoints = [], hoverWidth = 0, hoverX = null, chartPlot = null, chartView = null, drag = null;
+  let hoverWidth = 0, chartPlot = null, chartView = null, drag = null;
 
-  // Only fill bounded gaps in the chart's half-hour archive. Never modify API samples.
-  function chartSeries(series, cutoff, step) {
-    const points = [];
-    let previous = null;
-    for (const point of series.points) {
+  function lowerBound(times, at) {
+    let lo = 0, hi = times.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (times[mid] < at) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  // Parse each minute once. A rolling refresh replaces the overlapping tail,
+  // including any samples that arrived after the previous read.
+  function chartSeries({points, ...series}, cached, from, since) {
+    const first = cached ? lowerBound(cached.times, from) : 0;
+    const keep = cached ? Math.max(0, lowerBound(cached.times, since) - first) : 0;
+    const times = new Float64Array(keep + points.length), values = new Float64Array(times.length);
+    if (keep) {
+      times.set(cached.times.subarray(first, first + keep));
+      values.set(cached.values.subarray(first, first + keep));
+    }
+    let count = keep;
+    for (const point of points) {
       const at = Date.parse(point.time);
-      if (previous && at < cutoff && valid(point.gamma) && step > 0) {
-        for (let t = previous.at + step; t < at; t += step) {
-          const ratio = (t - previous.at) / (at - previous.at);
-          points.push({time:new Date(t).toISOString(), gamma:previous.gamma + ratio * (point.gamma - previous.gamma), estimated:true});
+      if (!valid(at) || !valid(point.gamma)) continue;
+      times[count] = at;
+      values[count++] = point.gamma;
+    }
+    let peak = 0;
+    for (let i = 0; i < count; i++) peak = Math.max(peak, Math.abs(values[i]));
+    return {...series, times:times.subarray(0,count), values:values.subarray(0,count), peak};
+  }
+
+  // Only batch canvas strokes sharing a pixel. Preserve extrema, gaps and the
+  // full resolution arrays used by zoom and tooltips.
+  function drawSeries(ctx, {times, values}, x, y, width, maxGap) {
+    const first = Math.max(0, lowerBound(times, chartView.start) - 1);
+    const end = Math.min(times.length, lowerBound(times, chartView.end) + 1);
+    const dots = end - first <= width / 4;
+    ctx.beginPath();
+    for (let i = first; i < end;) {
+      const px = x(times[i]), py = y(values[i]);
+      const gap = i === first || times[i]-times[i-1] > maxGap;
+      if (gap) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+      if (dots || (gap && (i+1 === end || times[i+1]-times[i] > maxGap))) {
+        ctx.fillRect(px-1.5,py-1.5,3,3);
+      }
+      let next = i+1, min = i, max = i;
+      while (next < end && times[next]-times[next-1] <= maxGap && x(times[next]) < Math.floor(px)+1) {
+        if (values[next] < values[min]) min = next;
+        if (values[next] > values[max]) max = next;
+        next++;
+      }
+      if (next > i+1) {
+        for (const j of [Math.min(min,max), Math.max(min,max), next-1]) {
+          ctx.lineTo(x(times[j]),y(values[j]));
         }
       }
-      points.push(point);
-      previous = valid(point.gamma) && Number.isFinite(at) ? {at, gamma:point.gamma} : null;
+      i = next;
     }
-    return {...series, points};
+    ctx.stroke();
   }
 
   function draw(data) {
@@ -44,13 +87,12 @@
     const width = Math.max(1, bounds.width), height = Math.max(1, bounds.height);
     canvas.width = Math.round(width*dpr); canvas.height = Math.round(height*dpr);
     const ctx = canvas.getContext('2d'); ctx.scale(dpr,dpr); ctx.font = '11px system-ui';
-    hoverPoints = []; hoverWidth = width; hoverX = null; $('options-tooltip').hidden = true;
-    const points = data.series.flatMap(series => series.points).filter(point => valid(point.gamma) && Number.isFinite(Date.parse(point.time)));
-    const values = points.map(point => Math.abs(point.gamma));
-    const maximum = Math.max(.05, ...values)*1.12;
+    hoverWidth = width; $('options-tooltip').hidden = true;
+    const maximum = data.series.reduce((max,s)=>Math.max(max,s.peak),.05)*1.12;
     const plot = {left:width<500?48:66, right:width-18, top:28, bottom:height-40};
     // On a new installation show the actual collected span, without fabricating earlier history.
-    const start = points.length ? Math.max(Date.parse(data.from), Math.min(...points.map(point => Date.parse(point.time)))-30000) : Date.parse(data.from);
+    const earliest = data.series.reduce((at,s)=>Math.min(at,s.times[0] ?? Infinity),Infinity);
+    const start = Number.isFinite(earliest) ? Math.max(Date.parse(data.from), earliest-30000) : Date.parse(data.from);
     const end = Math.max(start+60000, Date.parse(data.to));
     if (!chartView || chartView.hours !== data.hours) chartView = {hours:data.hours, start, end, interacted:false};
     chartView.baseStart = start; chartView.baseEnd = end;
@@ -85,44 +127,23 @@
     for (const series of data.series) {
       const lineColor=color(series.underlying==='BTC'?'options-btc':'options-eth');
       ctx.strokeStyle=lineColor; ctx.fillStyle=lineColor; ctx.lineWidth=2;
-      let previous=null, dashed=false;
-      const denseCutoff=Date.parse(data.to)-(data.dense_hours||24)*3600000;
-      ctx.beginPath();
-      for (const point of series.points) {
-        const at=Date.parse(point.time);
-        if (!valid(point.gamma) || !Number.isFinite(at)) {previous=null;continue;}
-        const px=x(at),py=y(point.gamma);
-        const maxGap=previous&&previous.time<denseCutoff?(data.archive_minutes||30)*90000:data.refresh_seconds*2500;
-        const estimate=Boolean(previous?.estimated || point.estimated);
-        if (estimate!==dashed) {
-          ctx.stroke(); ctx.beginPath(); ctx.setLineDash(estimate?[6,5]:[]);
-          if (previous) ctx.moveTo(previous.x,previous.y);
-          dashed=estimate;
-        }
-        if (previous && at-previous.time<=maxGap) ctx.lineTo(px,py); else ctx.moveTo(px,py);
-        previous={time:at,x:px,y:py,estimated:point.estimated};
-        if (px>=plot.left && px<=plot.right) hoverPoints.push({x:px,y:py,point,series});
-      }
-      ctx.stroke(); ctx.setLineDash([]);
-      for (const point of hoverPoints.filter(point=>point.series===series && !point.point.estimated)) {ctx.beginPath();ctx.arc(point.x,point.y,2.3,0,Math.PI*2);ctx.fill();}
+      drawSeries(ctx, series, x, y, plot.right-plot.left, cadenceSeconds*1500);
     }
     ctx.restore();
-    if (!points.length) {ctx.fillStyle=color('muted');ctx.fillText('等待 Deribit Gamma 采集 · 历史从本服务采集起累计',plot.left+8,plot.top+25);}
-    canvas.dataset.points=points.length; canvas.dataset.rangeStart=new Date(viewStart).toISOString(); canvas.dataset.rangeEnd=new Date(viewEnd).toISOString();
+    if (!data.measured) {ctx.fillStyle=color('muted');ctx.fillText('等待 Deribit Gamma 采集 · 历史从本服务采集起累计',plot.left+8,plot.top+25);}
+    canvas.dataset.points=data.measured; canvas.dataset.rangeStart=new Date(viewStart).toISOString(); canvas.dataset.rangeEnd=new Date(viewEnd).toISOString();
   }
 
-  function render(raw) {
-    const cutoff=Date.parse(raw.to)-raw.dense_hours*3600000;
-    const data={...raw,series:raw.series.map(series=>chartSeries(series,cutoff,raw.archive_minutes*60000))};
+  function render(raw, since) {
+    const series = raw.series.map(s => chartSeries(s, since && latest.data.series.find(old=>old.symbol===s.symbol), Date.parse(raw.from), since));
+    const measured = series.reduce((sum,s)=>sum+s.times.length,0);
+    const data = {...raw,series,measured};
     latest={data};
     if (Number.isFinite(data.refresh_seconds)&&data.refresh_seconds>0) cadenceSeconds=data.refresh_seconds;
     scheduleRefresh();
     $('options-method').textContent=data.method;
-    const measured=raw.series.reduce((sum,series)=>sum+series.points.length,0);
-    const estimated=data.series.reduce((sum,series)=>sum+series.points.length,0)-measured;
-    $('options-estimate').hidden=!estimated;
-    $('options-status').textContent='已加载 '+measured+' 个点'+(estimated?' · 线性估算 '+estimated+' 个点':'')+' · '+cadence(data.refresh_seconds);
-    $('options-window').textContent='窗口 '+data.hours+' 小时 · 近 '+data.dense_hours+' 小时保留完整采样，更早每 '+data.archive_minutes+' 分钟一个值 · 查询截止 '+when(data.to)+' · 历史起始 '+when(data.available_from);
+    $('options-status').textContent='已加载 '+measured+' 个点 · '+cadence(data.refresh_seconds);
+    $('options-window').textContent='窗口 '+data.hours+' 小时 · 分钟数据保留 '+data.retention_days+' 天 · 查询截止 '+when(data.to)+' · 历史起始 '+when(data.available_from);
     $('options-rows').innerHTML=data.series.map(series=>{
       const point=series.latest;
       const sourceTime=Date.parse(point?.source_to)>0?point.source_to:point?.time;
@@ -132,7 +153,7 @@
     draw(data);
   }
 
-  async function load() {
+  async function load(automatic=false) {
     if (!$('options-filters').reportValidity()) return;
     controller?.abort(); controller=new AbortController();
     const current=++sequence;
@@ -140,25 +161,38 @@
     $('options-refresh').setAttribute('aria-busy','true');
     $('options-status').textContent='正在读取 Deribit Gamma…';
     try {
-      const response=await fetch(base+'api/v1/options?'+new URLSearchParams({hours:$('options-hours').value}),{signal,cache:'no-store',credentials:'same-origin'});
+      const hours = Number($('options-hours').value);
+      const params = new URLSearchParams({hours});
+      let since = null;
+      if (hours > 336) {
+        params.set('compact','1');
+        if (automatic && latest?.data.hours === hours) {
+          since = Date.parse(latest.data.to) - 5*60000;
+          params.set('since',since);
+        }
+      }
+      const response=await fetch(base+'api/v1/options?'+params,{signal,cache:'no-store',credentials:'same-origin'});
       if(response.status===401){location.assign(base);return;}
       const packet=await response.json();
       if (!response.ok) throw new Error(packet.detail||'HTTP '+response.status);
       if (current!==sequence) return;
       if (!Array.isArray(packet?.data?.series) || packet.data.series.length!==2) throw new Error('期权数据响应无效');
-      $('options-error').hidden=true; render(packet.data);
+      $('options-error').hidden=true; render(packet.data,since);
     } catch(error) {
       if(signal.aborted||current!==sequence) return;
       $('options-error').textContent='期权更新失败：'+error.message;
       $('options-error').hidden=false;
       $('options-status').textContent='更新失败 · '+(latest?'保留上次 '+latest.data.hours+' 小时窗口数据':'等待有效数据');
     } finally {
-      if (current===sequence) $('options-refresh').removeAttribute('aria-busy');
+      if (current===sequence) {
+        controller=null;
+        $('options-refresh').removeAttribute('aria-busy');
+      }
     }
   }
 
   $('options-filters').addEventListener('submit',event=>{event.preventDefault();load();});
-  $('options-hours').addEventListener('change',load);
+  $('options-hours').addEventListener('change',()=>load());
   $('options-chart').addEventListener('pointerdown',event=>{
     if (event.button!==0 || !chartView || !chartPlot) return;
     const rect=event.currentTarget.getBoundingClientRect(), px=(event.clientX-rect.left)*hoverWidth/rect.width;
@@ -167,17 +201,24 @@
     event.currentTarget.classList.add('is-panning'); event.currentTarget.setPointerCapture?.(event.pointerId); event.preventDefault();
   });
   $('options-chart').addEventListener('pointermove',event=>{
-    if (!hoverPoints.length && !drag) return;
+    if (!latest || !chartView || !chartPlot) return;
     const rect=event.currentTarget.getBoundingClientRect(),px=(event.clientX-rect.left)*hoverWidth/rect.width;
     if (drag && chartView && chartPlot) {
       const shift=-(px-drag.x)/(chartPlot.right-chartPlot.left)*(drag.end-drag.start);
       chartView.start=drag.start+shift; chartView.end=drag.end+shift; draw(latest.data); return;
     }
-    hoverX=px;
-    const closest=hoverPoints.reduce((best,point)=>Math.abs(point.x-hoverX)<Math.abs(best.x-hoverX)?point:best,hoverPoints[0]);
-    const nearby=latest.data.series.map(series=>hoverPoints.filter(point=>point.series===series).reduce((best,point)=>!best||Math.abs(point.x-px)<Math.abs(best.x-px)?point:best,null)).filter(Boolean);
     const tooltip=$('options-tooltip');
-    tooltip.textContent=when(closest.point.time)+'\n'+nearby.map(point=>point.series.symbol+' '+gamma(point.point.gamma)+(point.point.estimated?'（线性估算）':'')+' · '+when(point.point.time)).join('\n');
+    const at=chartView.start+(px-chartPlot.left)/(chartPlot.right-chartPlot.left)*(chartView.end-chartView.start);
+    const nearby=[];
+    for (const {symbol,times,values} of latest.data.series) {
+      const next=lowerBound(times,at);
+      const i=next>0 && (next===times.length || at-times[next-1]<times[next]-at) ? next-1 : next;
+      if (i<times.length && times[i]>=chartView.start && times[i]<=chartView.end) {
+        nearby.push(symbol+' '+gamma(values[i])+' · '+when(times[i]));
+      }
+    }
+    if (!nearby.length) {tooltip.hidden=true;return;}
+    tooltip.textContent=nearby.join('\n');
     tooltip.hidden=false; tooltip.style.left=Math.max(8,Math.min(rect.width-tooltip.offsetWidth-8,px+12))+'px'; tooltip.style.top='12px';
   });
   const endDrag=event=>{drag=null;$('options-chart').classList.remove('is-panning');try{$('options-chart').releasePointerCapture?.(event.pointerId);}catch{}};

@@ -31,7 +31,7 @@ func TestCompactReclaimsFreedPagesOnlyAboveThreshold(t *testing.T) {
 	}
 	defer st.Close()
 	now := time.Now().UTC()
-	fillExpiredGamma(t, st, now.Add(-4*24*time.Hour), 900)
+	fillExpiredGamma(t, st, now.Add(-time.Duration(domain.OptionGammaMaxHours+1)*time.Hour), 900)
 	if err = st.PruneOptionGamma(ctx, now); err != nil {
 		t.Fatal(err)
 	}
