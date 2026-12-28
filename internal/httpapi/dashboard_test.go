@@ -453,6 +453,7 @@ func TestMarketZeroMinimumAndCappedWindowHistory(t *testing.T) {
 		}
 	}
 	params := url.Values{"symbol": {"ETHUSDT"}, "side": {"all"}, "field": {"notional_usd"}, "minimum": {"0"}, "limit": {"500"}, "from": {at.Format(time.RFC3339Nano)}, "to": {at.Add(time.Minute).Format(time.RFC3339Nano)}}
+	params.Set("rows_only", "1")
 	ids := map[string]bool{}
 	for pages := 0; ; pages++ {
 		if pages > 11 {
@@ -465,6 +466,9 @@ func TestMarketZeroMinimumAndCappedWindowHistory(t *testing.T) {
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &packet); err != nil || w.Code != 200 {
 			t.Fatalf("history status=%d error=%v", w.Code, err)
+		}
+		if packet.Data.AvailableFrom != nil || len(packet.Data.Periods) != 0 || len(packet.Data.Symbols) != 0 {
+			t.Fatal("rows-only chart page unexpectedly included dashboard summaries")
 		}
 		for _, row := range packet.Data.Rows {
 			if ids[row.ID] {

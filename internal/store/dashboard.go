@@ -88,8 +88,8 @@ func (s *Store) LiquidationHistory(ctx context.Context, f domain.LiquidationFilt
 		return out, err
 	}
 	if !ct.IsZero() {
-		where += " AND (event_ts<? OR (event_ts=? AND id<?))"
-		args = append(args, ct.UnixMilli(), ct.UnixMilli(), ci)
+		where += " AND (event_ts,id)<(?,?)"
+		args = append(args, ct.UnixMilli(), ci)
 	}
 	args = append(args, f.Limit+1)
 	rows, err := s.market().QueryContext(ctx, `SELECT id,exchange,symbol,position_side,event_ts,received_ts,price,quantity,notional_usd,coverage FROM liquidations WHERE `+where+` ORDER BY event_ts DESC,id DESC LIMIT ?`, args...)
@@ -116,6 +116,10 @@ func (s *Store) LiquidationHistory(ctx context.Context, f domain.LiquidationFilt
 		out.Rows = out.Rows[:f.Limit]
 		last := out.Rows[len(out.Rows)-1]
 		out.NextCursor = EncodeCursor(last.EventTime, last.ID)
+	}
+	// Bubble chart pagination only consumes rows and the continuation cursor.
+	if f.RowsOnly {
+		return out, nil
 	}
 	var oldest sql.NullInt64
 	if err = s.market().QueryRowContext(ctx, `SELECT MIN(event_ts) FROM liquidations WHERE exchange='binance'`).Scan(&oldest); err != nil {

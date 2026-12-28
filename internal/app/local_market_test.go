@@ -13,6 +13,39 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/store"
 )
 
+func TestChartCandlesRangeBatchBoundaries(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "chart.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(config.Config{}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	base := time.Now().UTC().Truncate(time.Minute).Add(-24 * time.Hour)
+	ctx := context.Background()
+	var candles []domain.Candle
+	for _, minute := range []int{-1, 0, 359, 360, 1080, 1081, 1082} {
+		candles = append(candles, domain.Candle{Exchange: "binance", Symbol: "ETHUSDT", Time: base.Add(time.Duration(minute) * time.Minute), Open: 100, High: 102, Low: 98, Close: 101})
+	}
+	if err := st.UpsertCandles(ctx, candles); err != nil {
+		t.Fatal(err)
+	}
+	before := base.Add(1082 * time.Minute)
+	got, err := svc.chartCandlesRange(ctx, "ETHUSDT", base, before)
+	if err != nil || len(got) != 5 {
+		t.Fatalf("got %d candles, error %v", len(got), err)
+	}
+	for i, row := range got {
+		if !row.Time.Equal(candles[i+1].Time) {
+			t.Fatalf("unexpected candle %d: %s", i, row.Time)
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := svc.chartCandlesRange(cancelled, "ETHUSDT", base, before); err != context.Canceled {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
 func TestPrioritizeBootstrapSymbolsKeepsETHFirst(t *testing.T) {
 	got := prioritizeBootstrapSymbols([]string{"BTCUSDT", "SOLUSDT"})
 	if len(got) != 3 || got[0] != "ETHUSDT" || got[1] != "BTCUSDT" || got[2] != "SOLUSDT" {

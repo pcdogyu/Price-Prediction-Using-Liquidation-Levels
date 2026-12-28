@@ -210,7 +210,7 @@ func (s *Server) liquidationHistory(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, e)
 		return
 	}
-	f := domain.LiquidationFilter{Symbol: strings.ToUpper(strings.TrimSpace(q.Get("symbol"))), Side: q.Get("side"), Field: q.Get("field"), Cursor: q.Get("cursor"), From: from, To: to, Limit: limit}
+	f := domain.LiquidationFilter{Symbol: strings.ToUpper(strings.TrimSpace(q.Get("symbol"))), Side: q.Get("side"), Field: q.Get("field"), Cursor: q.Get("cursor"), From: from, To: to, Limit: limit, RowsOnly: q.Get("rows_only") == "1"}
 	if f.Symbol == "" {
 		f.Symbol = "ALL"
 	}

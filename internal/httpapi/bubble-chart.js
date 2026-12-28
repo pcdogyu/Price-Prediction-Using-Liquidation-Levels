@@ -598,7 +598,7 @@
             let cursor = '';
             const cursors = new Set();
             do {
-              const params = new URLSearchParams({ symbol, side: 'all', field: 'notional_usd', minimum: String(minimumUSD), limit: '500', from: new Date(from).toISOString(), to: new Date(to).toISOString() });
+              const params = new URLSearchParams({ symbol, side: 'all', field: 'notional_usd', minimum: String(minimumUSD), limit: '500', rows_only: '1', from: new Date(from).toISOString(), to: new Date(to).toISOString() });
               if (cursor) params.set('cursor', cursor);
               const packet = await this.request('liquidations?' + params, { signal: controller.signal });
               if (!valid()) return;

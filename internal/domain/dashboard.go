@@ -10,6 +10,7 @@ type LiquidationFilter struct {
 	From, To                    time.Time
 	Minimum                     float64
 	Limit                       int
+	RowsOnly                    bool
 }
 type LiquidationPeriod struct {
 	Label    string  `json:"label"`

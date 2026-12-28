@@ -92,6 +92,32 @@ func (s *Service) MarketHistory(ctx context.Context, symbol, intervalName string
 	return view, err
 }
 
+// chartCandlesRange yields the shared market DB connection between batches.
+// A single chart request can cover months of one-minute candles.
+func (s *Service) chartCandlesRange(ctx context.Context, symbol string, from, before time.Time) ([]domain.Candle, error) {
+	const batch = 6 * time.Hour
+	if before.Sub(from) <= batch {
+		return s.store.CandlesRange(ctx, symbol, from, before)
+	}
+	var out []domain.Candle
+	for from.Before(before) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		end := from.Add(batch)
+		if end.After(before) {
+			end = before
+		}
+		rows, err := s.store.CandlesRange(ctx, symbol, from, end)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+		from = end
+	}
+	return out, nil
+}
+
 func (s *Service) buildMarketHistory(ctx context.Context, symbol, intervalName string) (domain.MarketView, error) {
 	now := time.Now().UTC()
 	first, _, exists, err := s.store.SymbolBounds(ctx, symbol)
@@ -102,12 +128,12 @@ func (s *Service) buildMarketHistory(ctx context.Context, symbol, intervalName s
 		return domain.MarketView{}, errors.New("market history unavailable")
 	}
 	historyStart, historyEnd := s.marketHistorySyncWindowFromFirst(first, intervalName, now)
-	localRaw, err := s.store.CandlesRange(ctx, symbol, historyStart, historyEnd)
+	localRaw, err := s.chartCandlesRange(ctx, symbol, historyStart, historyEnd)
 	if err != nil {
 		return domain.MarketView{}, err
 	}
 	summaryEnd := now.UTC().Truncate(time.Hour).Add(time.Hour)
-	localSummary, err := s.store.CandlesRange(ctx, symbol, now.Add(-25*time.Hour), summaryEnd)
+	localSummary, err := s.chartCandlesRange(ctx, symbol, now.Add(-25*time.Hour), summaryEnd)
 	if err != nil {
 		return domain.MarketView{}, err
 	}

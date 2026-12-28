@@ -720,11 +720,11 @@ func (s *Service) localMarket(ctx context.Context, symbol, intervalName string, 
 		before = now.Add(time.Minute)
 	}
 	from := before.Add(-time.Duration(limit+3) * interval)
-	cs, err := s.store.CandlesRange(ctx, symbol, from, before)
+	cs, err := s.chartCandlesRange(ctx, symbol, from, before)
 	if err != nil {
 		return domain.MarketView{}, err
 	}
-	summary, err := s.store.CandlesRange(ctx, symbol, now.Add(-25*time.Hour), now.Add(time.Minute))
+	summary, err := s.chartCandlesRange(ctx, symbol, now.Add(-25*time.Hour), now.Add(time.Minute))
 	if err != nil {
 		return domain.MarketView{}, err
 	}

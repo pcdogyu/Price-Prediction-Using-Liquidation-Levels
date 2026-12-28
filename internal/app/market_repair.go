@@ -64,7 +64,7 @@ func (s *Service) RepairMarketGaps(ctx context.Context, symbol, intervalName str
 	}
 	before = before.UTC()
 	from := before.Add(-time.Duration(limit+3) * interval)
-	raw, err := s.store.CandlesRange(ctx, symbol, from, before)
+	raw, err := s.chartCandlesRange(ctx, symbol, from, before)
 	if err != nil {
 		return err
 	}
