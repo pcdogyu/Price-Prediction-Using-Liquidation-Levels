@@ -520,16 +520,10 @@
     };
   }
 
-  function timeGridTicks(start, end, step) {
-    const low = Number(start), high = Number(end), interval = Number(step);
-    if (!Number.isFinite(low) || !Number.isFinite(high) || !(high > low) || !Number.isFinite(interval) || interval <= 0) return [];
-    const ticks = [];
-    const first = Math.ceil(low / interval) * interval;
-    for (let at = first; at < high; at += interval) {
-      ticks.push(at);
-      if (ticks.length >= 10000) break;
-    }
-    return ticks;
+  // Ten equal divisions, including both viewport boundaries.
+  function gridTicks(start, end) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) return [];
+    return Array.from({ length: 11 }, (_, i) => i === 10 ? end : start + (end - start) * i / 10);
   }
 
   function union(ranges, start, end) {
@@ -625,7 +619,7 @@
     }
   }
 
-  const exported = { fillMarkers, fillLabel, fillLayout, measureCandles, candleRange, currentSessionVolume, normalizeMarketSymbol, tradeTime, normalizeTradeMarkers, normalizeSignalMarkers, normalizeAlertHistoryMarkers, chartSignalPreferenceKey, filterChartMarkers, collapseTradeMarkers, keepFirstVisibleValueAreaLongOpen, nextIntervalRefreshAt, tradeMarkerLabel, tradeMarkerPlacements, mergeEvents, windowEvents, radius, placements, hitIndex, timeGridTicks, WindowLoader };
+  const exported = { fillMarkers, fillLabel, fillLayout, measureCandles, candleRange, currentSessionVolume, normalizeMarketSymbol, tradeTime, normalizeTradeMarkers, normalizeSignalMarkers, normalizeAlertHistoryMarkers, chartSignalPreferenceKey, filterChartMarkers, collapseTradeMarkers, keepFirstVisibleValueAreaLongOpen, nextIntervalRefreshAt, tradeMarkerLabel, tradeMarkerPlacements, mergeEvents, windowEvents, radius, placements, hitIndex, gridTicks, WindowLoader };
   if (typeof module === 'object' && module.exports) module.exports = exported;
   else root.BubbleChart = exported;
 })(typeof window === 'object' ? window : globalThis);

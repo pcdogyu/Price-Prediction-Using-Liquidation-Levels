@@ -510,6 +510,22 @@ with sync_playwright() as playwright:
         return page.evaluate("() => ({low: Number(document.getElementById('market-chart').dataset.priceLow), high: Number(document.getElementById('market-chart').dataset.priceHigh), start: document.getElementById('market-chart').dataset.windowStart, end: document.getElementById('market-chart').dataset.windowEnd, context: document.getElementById('chart-context').textContent, ids: Array.from(document.querySelectorAll('[data-event-id]'), e => e.dataset.eventId), candles: visibleCandles().map(c => ({low:c.low, high:c.high}))})")
 
     def check_axis():
+        grid = page.evaluate("""() => {
+          const chart = document.getElementById('market-chart');
+          const coords = (selector, attr) => Array.from(chart.querySelectorAll(selector), node => Number(node.getAttribute(attr)));
+          return {
+            x: coords('[data-time-grid]', 'x1'),
+            y: coords('[data-price-grid]', 'y1'),
+            timeLabels: chart.querySelectorAll('[data-time-grid-label]').length,
+            leftLabels: chart.querySelectorAll('[data-price-grid-label="left"]').length,
+            rightLabels: chart.querySelectorAll('[data-price-grid-label="right"]').length
+          };
+        }""")
+        for positions in (grid["x"], grid["y"]):
+            assert len(positions) == 11, grid
+            step = (positions[-1] - positions[0]) / 10
+            assert step > 0 and all(abs(b - a - step) < 1e-6 for a, b in zip(positions, positions[1:])), grid
+        assert grid["timeLabels"] == grid["leftLabels"] == grid["rightLabels"] == 11, grid
         view = snapshot()
         low, high = min(c["low"] for c in view["candles"]), max(c["high"] for c in view["candles"])
         if low == high:

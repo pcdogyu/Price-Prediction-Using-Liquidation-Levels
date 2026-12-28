@@ -119,15 +119,57 @@ type QuantGlassConfig struct {
 	OpenEnabled               bool    `json:"open_enabled"`
 	CloseEnabled              bool    `json:"close_enabled"`
 	NotionalUSD               float64 `json:"notional_usd"`
+	Leverage                  int     `json:"leverage"`
+	CloseCooldownMinutes      *int    `json:"close_cooldown_minutes,omitempty"`
 	ConfirmationMode          string  `json:"confirmation_mode"`
 	MinCloseImbalancePercent  int     `json:"min_close_imbalance_percent"`
 	CloseDelayMinutes         int     `json:"close_delay_minutes"`
 	ConfirmationCount         int     `json:"confirmation_count"`
 	EntryIntervalMinutes      int     `json:"entry_interval_minutes"`
+	LongAddDeviationPct       float64 `json:"long_add_deviation_pct"`
+	ShortAddDeviationPct      float64 `json:"short_add_deviation_pct"`
 	MaxEntries                int     `json:"max_entries"`
 	ConfirmationRevision      int64   `json:"confirmation_revision"`
 	EntryConfirmationCount    int     `json:"entry_confirmation_count"`
 	EntryConfirmationRevision int64   `json:"entry_confirmation_revision"`
+}
+
+// Zero values represent settings saved before price-based additions existed.
+func (q QuantGlassConfig) EffectiveLongAddDeviationPct() float64 {
+	if q.LongAddDeviationPct == 0 {
+		return 1
+	}
+	return q.LongAddDeviationPct
+}
+func (q QuantGlassConfig) EffectiveShortAddDeviationPct() float64 {
+	if q.ShortAddDeviationPct == 0 {
+		return 1
+	}
+	return q.ShortAddDeviationPct
+}
+func (q QuantGlassConfig) ValidAddDeviations() bool {
+	for _, value := range []float64{q.EffectiveLongAddDeviationPct(), q.EffectiveShortAddDeviationPct()} {
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0.01 || value > 99 {
+			return false
+		}
+	}
+	return true
+}
+
+func (q QuantGlassConfig) EffectiveCloseCooldownMinutes() int {
+	if q.CloseCooldownMinutes == nil {
+		return 60
+	}
+	return *q.CloseCooldownMinutes
+}
+
+func (q QuantGlassConfig) Equal(other QuantGlassConfig) bool {
+	if q.EffectiveCloseCooldownMinutes() != other.EffectiveCloseCooldownMinutes() {
+		return false
+	}
+	q.CloseCooldownMinutes = nil
+	other.CloseCooldownMinutes = nil
+	return q == other
 }
 
 // ValidQuantGlassSymbol lists the Binance perpetual pairs supported by the strategy.
@@ -756,7 +798,10 @@ func (c Config) Validate() error {
 // replacing the symbol map still uses the strict validation path.
 func (c Config) validate(validateSymbols bool) error {
 	q := c.Trading.QuantGlass
-	if (q.ConfirmationMode != "" && q.ConfirmationMode != "consecutive" && q.ConfirmationMode != "cumulative") || q.ConfirmationCount < 0 || q.ConfirmationCount > 144 || q.EntryConfirmationCount < 0 || q.EntryConfirmationCount > 144 || q.EntryIntervalMinutes < 0 || q.EntryIntervalMinutes > 10080 || q.MaxEntries < 0 || q.MaxEntries > 100 || !q.ValidCloseFilters() {
+	if !q.ValidAddDeviations() {
+		return fmt.Errorf("invalid QuantGlass add price deviations")
+	}
+	if (q.ConfirmationMode != "" && q.ConfirmationMode != "consecutive" && q.ConfirmationMode != "cumulative") || q.ConfirmationCount < 0 || q.ConfirmationCount > 144 || q.EntryConfirmationCount < 0 || q.EntryConfirmationCount > 144 || q.EntryIntervalMinutes < 0 || q.EntryIntervalMinutes > 10080 || q.MaxEntries < 0 || q.MaxEntries > 100 || q.Leverage < 0 || q.Leverage > 125 || q.EffectiveCloseCooldownMinutes() < 0 || q.EffectiveCloseCooldownMinutes() > 10080 || !q.ValidCloseFilters() {
 		return fmt.Errorf("invalid QuantGlass confirmation or entry settings")
 	}
 	switch c.Trading.Env {

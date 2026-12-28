@@ -115,7 +115,7 @@ func (s *Server) captureQuantGlassSlot(ctx context.Context, slot time.Time) {
 	result, err := s.cg.Capture(ctx)
 	// The chart can be using the same persistent CoinGlass browser. Allow a
 	// short retry before processing a slot, while never recycling an old map.
-	for errors.Is(err, coinglass.ErrBusy) && !slot.IsZero() && time.Since(slot) < time.Minute {
+	for errors.Is(err, coinglass.ErrBusy) && !slot.IsZero() && time.Since(slot) < 30*time.Second {
 		timer := time.NewTimer(5 * time.Second)
 		select {
 		case <-ctx.Done():
@@ -127,6 +127,9 @@ func (s *Server) captureQuantGlassSlot(ctx context.Context, slot time.Time) {
 	}
 	if err != nil {
 		s.log.Warn("scheduled CoinGlass capture failed", "error", err)
+		if !slot.IsZero() && ctx.Err() == nil {
+			s.quantGlass.RunQuantGlassSlot(ctx, slot, coinglass.Result{})
+		}
 		return
 	}
 	s.log.Info("scheduled CoinGlass capture saved", "file", result.File, "fresh_binance_maps", len(result.FreshBinanceMaps()))

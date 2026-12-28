@@ -61,4 +61,37 @@ func TestHasQuantGlassLiquidation(t *testing.T) {
 	if got, err := s.HasQuantGlassLiquidation(ctx, "ETHUSDT", "long", at); err != nil || got {
 		t.Fatalf("multiple small events must not be summed: got %v, error %v", got, err)
 	}
+	// Two sub-threshold events in the 30-minute window may sum to >500k.
+	// They are deliberately older than the 10-minute individual window.
+	for _, tc := range []struct {
+		name    string
+		amounts []float64
+		offset  time.Duration
+		want    bool
+	}{
+		{"exact total threshold", []float64{250000, 250000}, -20 * time.Minute, false},
+		{"strictly above total", []float64{250000, 250001}, -20 * time.Minute, true},
+		{"inclusive thirty minute start", []float64{250000, 250001}, -30 * time.Minute, true},
+		{"outside rolling window", []float64{250000, 250001}, -30*time.Minute - time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := s.market().ExecContext(ctx, "DELETE FROM liquidations"); err != nil {
+				t.Fatal(err)
+			}
+			for i, amt := range tc.amounts {
+				event := base
+				event.ID = []string{"roll-a", "roll-b"}[i]
+				event.EventTime = at.Add(tc.offset)
+				event.NotionalUSD = amt
+				if err := s.InsertLiquidation(ctx, event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := s.HasQuantGlassLiquidation(ctx, "ETHUSDT", "long", at)
+			if err != nil || got != tc.want {
+				t.Fatalf("got %v want %v: %v", got, tc.want, err)
+			}
+		})
+	}
+
 }

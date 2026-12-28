@@ -26,15 +26,11 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	}
 	cfg := s.ConfigStore.Get()
 	initialTarget := cfg.Trading
-	if initialTarget.QuantGlass != settings || (!settings.OpenEnabled && !settings.CloseEnabled) {
+	if !initialTarget.QuantGlass.Equal(settings) || (!settings.OpenEnabled && !settings.CloseEnabled) {
 		return "skipped", "strategy configuration changed"
 	}
-	strength := math.Abs(imbalance)
-	if !(strength >= 0.15 && strength <= 1) || !config.ValidQuantGlassSymbol(settings.Symbol) {
-		return "skipped", "no supported directional signal"
-	}
-	if !(referencePrice > 0) || math.IsInf(referencePrice, 0) {
-		return "skipped", "CoinGlass reference price is unavailable"
+	if !config.ValidQuantGlassSymbol(settings.Symbol) || !settings.ValidAddDeviations() {
+		return "skipped", "invalid QuantGlass symbol or add deviation"
 	}
 	env := trading.NormalizeTradeEnv(initialTarget.TargetTradeEnv)
 	if env != trading.TradeEnvDemo && env != trading.TradeEnvLive || trading.NormalizeExchange(initialTarget.TargetExchange) != trading.ExchangeBinance || strings.TrimSpace(initialTarget.TargetAPIID) == "" {
@@ -58,10 +54,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	if err != nil {
 		return "failed", "could not read exchange filters, mark price or position mode"
 	}
-	const maximumMarkPriceDrift = 0.0025
-	if math.Abs(price-referencePrice) > referencePrice*maximumMarkPriceDrift {
-		return "skipped", "Binance mark price moved more than 0.25% from the CoinGlass snapshot"
-	}
+
 	pending, err := client.OpenOrders(ctx, symbol)
 	if err != nil {
 		return "failed", "could not read open Binance orders"
@@ -75,251 +68,435 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	if err != nil {
 		return "failed", "could not read current Binance position"
 	}
-	plan, err := binance.PlanQuantGlassOrder(info, price, settings.NotionalUSD, hedge, imbalance > 0, positions)
+	// Prefer an eligible add to the sole existing position. Never open a
+	// second hedge leg. The original signal is retained for fallback closes.
+	heldSide, entryPrice, dual, err := quantGlassHeldSide(symbol, hedge, positions)
 	if err != nil {
-		return "skipped", err.Error()
+		return "failed", err.Error()
 	}
-	// Track the signal even when it first closes an opposing position. A close
-	// remains independent of entry confirmation and can never reverse in-place.
-	var entryConfirmation storage.PyramidState
-	if settings.OpenEnabled && settings.EffectiveEntryConfirmationCount() > 1 {
-		entrySide := "long"
-		if imbalance < 0 {
-			entrySide = "short"
-		}
-		stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: fmt.Sprintf("quantglass-entry-confirm-%s-%d", entrySide, settings.EntryConfirmationRevision)}
-		state, found, readErr := s.Orders.GetPyramidState(stateKey)
-		if readErr != nil {
-			return "failed", "could not read QuantGlass entry confirmation"
-		}
-		previous := quantGlassConfirmation{}
-		if found {
-			previous = quantGlassConfirmation{Count: state.Level, LastSlot: state.UpdatedAt}
-		}
-		next := advanceQuantGlassConfirmation(previous, slot, true, "consecutive")
-		entryConfirmation = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, Level: next.Count, UpdatedAt: next.LastSlot}
-		if err := s.Orders.UpsertPyramidState(entryConfirmation); err != nil {
-			return "failed", "could not save QuantGlass entry confirmation"
-		}
+	strength := math.Abs(imbalance)
+	var addStatus, addReason string
+	submissionStarted := false
+	addEvaluated := false
+	recheckPosition := func() bool {
+		current, readErr := client.Positions(ctx, symbol)
+		return readErr == nil && quantGlassSamePositionSnapshot(symbol, positions, current)
 	}
-	action, effect := trading.ActionLong, trading.PositionEffectOpen
-	if imbalance < 0 {
-		action = trading.ActionShort
-	}
-	if plan.Closing {
-		if !settings.CloseEnabled {
-			return "skipped", "reverse close is disabled"
-		}
-		// Filter before recording any confirmation. A skipped slot breaks
-		// a consecutive run while preserving previous cumulative votes.
-		if !settings.ValidCloseFilters() || strength < float64(settings.EffectiveCloseImbalancePercent())/100 {
-			return "skipped", fmt.Sprintf("QuantGlass reverse imbalance %.2f%% below %d%%", strength*100, settings.EffectiveCloseImbalancePercent())
-		}
-		var positionVersion int64
-		if settings.EffectiveConfirmationCount() > 1 || settings.CloseDelayMinutes > 0 {
-			for _, position := range positions {
-				amount, parseErr := strconv.ParseFloat(position.PositionAmt, 64)
-				if parseErr != nil {
-					return "failed", "invalid position amount"
-				}
-				side := strings.ToLower(position.PositionSide)
-				if side == "both" {
-					if amount > 0 {
-						side = "long"
-					} else if amount < 0 {
-						side = "short"
-					}
-				}
-				if position.Symbol == symbol && side == plan.PositionSide && amount != 0 {
-					positionVersion = position.UpdateTime
-					break
-				}
+	execute := func(plan binance.QuantGlassOrder, direction string) (string, string) {
+		// Track the signal even when it first closes an opposing position. A close
+		// remains independent of entry confirmation and can never reverse in-place.
+		var entryConfirmation storage.PyramidState
+		if !plan.Adding && settings.OpenEnabled && settings.EffectiveEntryConfirmationCount() > 1 {
+			entrySide := "long"
+			if direction == "down" {
+				entrySide = "short"
 			}
-			if positionVersion <= 0 {
-				return "skipped", "QuantGlass position identity unavailable"
-			}
-			// Use the signal slot, not request completion time. A slow exchange
-			// response must not make a signal from the waiting period eligible.
-			if settings.CloseDelayMinutes > 0 {
-				eligibleAt := time.UnixMilli(positionVersion).Add(time.Duration(settings.CloseDelayMinutes) * time.Minute)
-				if slot.Before(eligibleAt) {
-					return "skipped", "QuantGlass reverse confirmation deferred until " + eligibleAt.UTC().Format(time.RFC3339)
-				}
-			}
-		}
-		if settings.EffectiveConfirmationCount() > 1 {
-			stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: fmt.Sprintf("quantglass-confirm-%s-%d-%d", plan.PositionSide, settings.ConfirmationRevision, positionVersion)}
-			state, found, err := s.Orders.GetPyramidState(stateKey)
-			if err != nil {
-				return "failed", "could not read QuantGlass confirmation"
+			stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: fmt.Sprintf("quantglass-entry-confirm-%s-%d", entrySide, settings.EntryConfirmationRevision)}
+			state, found, readErr := s.Orders.GetPyramidState(stateKey)
+			if readErr != nil {
+				return "failed", "could not read QuantGlass entry confirmation"
 			}
 			previous := quantGlassConfirmation{}
 			if found {
 				previous = quantGlassConfirmation{Count: state.Level, LastSlot: state.UpdatedAt}
 			}
-			next := advanceQuantGlassConfirmation(previous, slot, true, settings.EffectiveConfirmationMode())
-			state = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, Level: next.Count, UpdatedAt: next.LastSlot}
-			if err := s.Orders.UpsertPyramidState(state); err != nil {
-				return "failed", "could not save QuantGlass confirmation"
-			}
-			if next.Count < settings.EffectiveConfirmationCount() {
-				return "skipped", fmt.Sprintf("QuantGlass reverse confirmation %d/%d", next.Count, settings.EffectiveConfirmationCount())
+			next := advanceQuantGlassConfirmation(previous, slot, true, "consecutive")
+			entryConfirmation = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, Level: next.Count, UpdatedAt: next.LastSlot}
+			if err := s.Orders.UpsertPyramidState(entryConfirmation); err != nil {
+				return "failed", "could not save QuantGlass entry confirmation"
 			}
 		}
-		if s.QuantGlassPOCProvider != nil {
-			poc, available, pocErr := s.QuantGlassPOCProvider(ctx, symbol)
-			if pocErr == nil && available && poc > 0 && !math.IsNaN(poc) && !math.IsInf(poc, 0) {
-				if plan.PositionSide == "long" && price <= poc || plan.PositionSide == "short" && price >= poc {
-					return "skipped", "QuantGlass close blocked by Binance volume POC"
+		action, effect := trading.ActionLong, trading.PositionEffectOpen
+		if direction == "down" {
+			action = trading.ActionShort
+		}
+		if plan.Closing {
+			if !settings.CloseEnabled {
+				return "skipped", "reverse close is disabled"
+			}
+			// Filter before recording any confirmation. A skipped slot breaks
+			// a consecutive run while preserving previous cumulative votes.
+			if !settings.ValidCloseFilters() || strength < float64(settings.EffectiveCloseImbalancePercent())/100 {
+				return "skipped", fmt.Sprintf("QuantGlass reverse imbalance %.2f%% below %d%%", strength*100, settings.EffectiveCloseImbalancePercent())
+			}
+			var positionVersion int64
+			if settings.EffectiveConfirmationCount() > 1 || settings.CloseDelayMinutes > 0 {
+				for _, position := range positions {
+					amount, parseErr := strconv.ParseFloat(position.PositionAmt, 64)
+					if parseErr != nil {
+						return "failed", "invalid position amount"
+					}
+					side := strings.ToLower(position.PositionSide)
+					if side == "both" {
+						if amount > 0 {
+							side = "long"
+						} else if amount < 0 {
+							side = "short"
+						}
+					}
+					if position.Symbol == symbol && side == plan.PositionSide && amount != 0 {
+						positionVersion = position.UpdateTime
+						break
+					}
+				}
+				if positionVersion <= 0 {
+					return "skipped", "QuantGlass position identity unavailable"
+				}
+				// Use the signal slot, not request completion time. A slow exchange
+				// response must not make a signal from the waiting period eligible.
+				if settings.CloseDelayMinutes > 0 {
+					eligibleAt := time.UnixMilli(positionVersion).Add(time.Duration(settings.CloseDelayMinutes) * time.Minute)
+					if slot.Before(eligibleAt) {
+						return "skipped", "QuantGlass reverse confirmation deferred until " + eligibleAt.UTC().Format(time.RFC3339)
+					}
+				}
+			}
+			if settings.EffectiveConfirmationCount() > 1 {
+				stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: fmt.Sprintf("quantglass-confirm-%s-%d-%d", plan.PositionSide, settings.ConfirmationRevision, positionVersion)}
+				state, found, err := s.Orders.GetPyramidState(stateKey)
+				if err != nil {
+					return "failed", "could not read QuantGlass confirmation"
+				}
+				previous := quantGlassConfirmation{}
+				if found {
+					previous = quantGlassConfirmation{Count: state.Level, LastSlot: state.UpdatedAt}
+				}
+				next := advanceQuantGlassConfirmation(previous, slot, true, settings.EffectiveConfirmationMode())
+				state = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, Level: next.Count, UpdatedAt: next.LastSlot}
+				if err := s.Orders.UpsertPyramidState(state); err != nil {
+					return "failed", "could not save QuantGlass confirmation"
+				}
+				if next.Count < settings.EffectiveConfirmationCount() {
+					return "skipped", fmt.Sprintf("QuantGlass reverse confirmation %d/%d", next.Count, settings.EffectiveConfirmationCount())
+				}
+			}
+			if s.QuantGlassPOCProvider != nil {
+				poc, available, pocErr := s.QuantGlassPOCProvider(ctx, symbol)
+				if pocErr == nil && available && poc > 0 && !math.IsNaN(poc) && !math.IsInf(poc, 0) {
+					if plan.PositionSide == "long" && price <= poc || plan.PositionSide == "short" && price >= poc {
+						return "skipped", "QuantGlass close blocked by Binance volume POC"
+					}
+				} else if s.Logger != nil {
+					s.Logger.Warn("QuantGlass POC unavailable; preserving reverse close", "symbol", symbol, "error", pocErr)
 				}
 			} else if s.Logger != nil {
-				s.Logger.Warn("QuantGlass POC unavailable; preserving reverse close", "symbol", symbol, "error", pocErr)
+				s.Logger.Warn("QuantGlass POC provider unavailable; preserving reverse close", "symbol", symbol)
 			}
-		} else if s.Logger != nil {
-			s.Logger.Warn("QuantGlass POC provider unavailable; preserving reverse close", "symbol", symbol)
+			effect = trading.PositionEffectClose
+		} else if !settings.OpenEnabled {
+			return "skipped", "opening is disabled"
 		}
-		effect = trading.PositionEffectClose
-	} else if !settings.OpenEnabled {
-		return "skipped", "opening is disabled"
-	}
-	signal := trading.Signal{
-		Action: action, Coinpair: symbol, Ticker: symbol, Exchange: trading.ExchangeBinance,
-		TenantID: s.TenantID, APIID: apiID, TargetExchange: trading.ExchangeBinance, TradeEnv: env,
-		Price: trading.NewFlexibleFloat(price), Amount: trading.NewFlexibleFloat(plan.NotionalUSD),
-		MarketStrategy: quantGlassStrategy, Condition: "QuantGlass", PositionEffect: effect,
-		PositionSide: plan.PositionSide, SentAt: slot.UTC().Format(time.RFC3339),
-	}
-	if !plan.Closing {
-		if settings.EffectiveEntryConfirmationCount() > 1 && entryConfirmation.Level < settings.EffectiveEntryConfirmationCount() {
-			return "skipped", fmt.Sprintf("QuantGlass entry confirmation %d/%d", entryConfirmation.Level, settings.EffectiveEntryConfirmationCount())
+		signal := trading.Signal{
+			Action: action, Coinpair: symbol, Ticker: symbol, Exchange: trading.ExchangeBinance,
+			TenantID: s.TenantID, APIID: apiID, TargetExchange: trading.ExchangeBinance, TradeEnv: env,
+			Price: trading.NewFlexibleFloat(price), Amount: trading.NewFlexibleFloat(plan.NotionalUSD),
+			MarketStrategy: quantGlassStrategy, Condition: "QuantGlass", PositionEffect: effect,
+			PositionSide: plan.PositionSide, SentAt: slot.UTC().Format(time.RFC3339),
 		}
-		if s.QuantGlassLiquidationProvider == nil {
-			return "failed", "QuantGlass liquidation data unavailable"
-		}
-		matched, err := s.QuantGlassLiquidationProvider(ctx, symbol, plan.PositionSide, s.now())
-		if err != nil {
-			return "failed", "could not read QuantGlass liquidation data"
-		}
-		if !matched {
-			return "skipped", "QuantGlass requires a same-side liquidation of at least 200000 USDT in the last 10 minutes"
-		}
-		localOpenings, err := s.activeLocalEntrySymbols(signal, apiID, s.now())
-		if err != nil {
-			return "failed", "could not read locally pending orders"
-		}
-		if _, pending := localOpenings[symbol]; pending {
-			return "skipped", "same-symbol opening order awaiting exchange visibility"
-		}
-		if _, allowed := coinpairWhitelistMatch(cfg, signal); !allowed {
-			return "skipped", "symbol is outside the order allowlist"
-		}
-		if _, ignored := ignoredEntrySignal(cfg, signal); ignored {
-			return "skipped", "symbol is excluded by the order settings"
-		}
-		if _, blocked, err := s.activeCoinpairCooldown(signal, s.now()); err != nil || blocked {
-			return "skipped", "entry cooldown blocks this order"
-		}
-		if cfg.Trading.MaxOpenCoinpairs > 0 {
-			admissionCfg := cfg
-			admissionCfg.Trading.PyramidOrder.Enabled = false
-			admissionCfg.Trading.OrderAmountMode = trading.OrderAmountModeFixedUSDT
-			admission, err := s.prepareEntryAdmission(ctx, signal, admissionCfg, true)
+		if !plan.Closing {
+			if minutes := settings.EffectiveCloseCooldownMinutes(); minutes > 0 {
+				stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-last-flat"}
+				state, found, err := s.Orders.GetPyramidState(stateKey)
+				if err != nil {
+					return "failed", "could not read QuantGlass close cooldown"
+				}
+				closed, err := quantGlassCheckCloseCooldown(ctx, client, symbol, hedge, positions, s.now(), minutes)
+				if err != nil {
+					return "skipped", err.Error()
+				}
+				if !closed.IsZero() && (!found || closed.After(state.UpdatedAt)) {
+					state = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, UpdatedAt: closed}
+					if err := s.Orders.UpsertPyramidState(state); err != nil {
+						return "failed", "could not save QuantGlass close cooldown"
+					}
+					found = true
+				}
+				if found && s.now().Before(state.UpdatedAt.Add(time.Duration(minutes)*time.Minute)) {
+					return "skipped", fmt.Sprintf("QuantGlass post-close cooldown active until %s", state.UpdatedAt.Add(time.Duration(minutes)*time.Minute).Format(time.RFC3339))
+				}
+			}
+			if !plan.Adding && settings.EffectiveEntryConfirmationCount() > 1 && entryConfirmation.Level < settings.EffectiveEntryConfirmationCount() {
+				return "skipped", fmt.Sprintf("QuantGlass entry confirmation %d/%d", entryConfirmation.Level, settings.EffectiveEntryConfirmationCount())
+			}
+			if s.QuantGlassLiquidationProvider == nil {
+				return "failed", "QuantGlass liquidation data unavailable"
+			}
+			matched, err := s.QuantGlassLiquidationProvider(ctx, symbol, plan.PositionSide, s.now())
 			if err != nil {
-				return "failed", "could not verify the maximum open pairs"
+				return "failed", "could not read QuantGlass liquidation data"
 			}
-			if admission.IgnoredCode != "" {
-				return "skipped", admission.IgnoredMessage
+			if !matched {
+				return "skipped", "QuantGlass requires same-side liquidation: single >=200000 USDT in 10 minutes or total >500000 USDT in 30 minutes"
 			}
-		}
-	}
-	// Use a strategy-specific side key so the general pyramid strategy has
-	// independent state. Reserve additions before submission: a timeout can
-	// otherwise allow more than five orders when the exchange did accept one.
-	var addState storage.PyramidState
-	if !plan.Closing {
-		stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-" + plan.PositionSide}
-		state, found, err := s.Orders.GetPyramidState(stateKey)
-		if err != nil {
-			return "failed", "could not read QuantGlass addition count"
-		}
-		if plan.Adding && ((found && state.Level >= settings.EffectiveMaxEntries()-1) || (!found && settings.EffectiveMaxEntries() <= 1)) {
-			return "skipped", "QuantGlass maximum of five additions reached"
-		}
-		intervalKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-entry-interval"}
-		last, hasLast, err := s.Orders.GetPyramidState(intervalKey)
-		if err != nil {
-			return "failed", "could not read QuantGlass entry interval"
-		}
-		if !hasLast && settings.EntryIntervalMinutes > 0 {
-			for _, side := range []string{"long", "short"} {
-				legacyKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-" + side}
-				legacy, exists, readErr := s.Orders.GetPyramidState(legacyKey)
-				if readErr != nil {
-					return "failed", "could not read QuantGlass prior entry"
+			localOpenings, err := s.activeLocalEntrySymbols(signal, apiID, s.now())
+			if err != nil {
+				return "failed", "could not read locally pending orders"
+			}
+			if _, pending := localOpenings[symbol]; pending {
+				return "skipped", "same-symbol opening order awaiting exchange visibility"
+			}
+			if _, allowed := coinpairWhitelistMatch(cfg, signal); !allowed {
+				return "skipped", "symbol is outside the order allowlist"
+			}
+			if _, ignored := ignoredEntrySignal(cfg, signal); ignored {
+				return "skipped", "symbol is excluded by the order settings"
+			}
+			if _, blocked, err := s.activeCoinpairCooldown(signal, s.now()); err != nil || blocked {
+				return "skipped", "entry cooldown blocks this order"
+			}
+			if cfg.Trading.MaxOpenCoinpairs > 0 {
+				admissionCfg := cfg
+				admissionCfg.Trading.PyramidOrder.Enabled = false
+				admissionCfg.Trading.OrderAmountMode = trading.OrderAmountModeFixedUSDT
+				admission, err := s.prepareEntryAdmission(ctx, signal, admissionCfg, true)
+				if err != nil {
+					return "failed", "could not verify the maximum open pairs"
 				}
-				if exists && (!hasLast || legacy.UpdatedAt.After(last.UpdatedAt)) {
-					last, hasLast = legacy, true
+				if admission.IgnoredCode != "" {
+					return "skipped", admission.IgnoredMessage
 				}
 			}
 		}
-		if hasLast && settings.EntryIntervalMinutes > 0 && s.now().Before(last.UpdatedAt.Add(time.Duration(settings.EntryIntervalMinutes)*time.Minute)) {
-			return "skipped", "QuantGlass entry interval has not elapsed"
+		// Use a strategy-specific side key so the general pyramid strategy has
+		// independent state. Reserve additions before submission: a timeout can
+		// otherwise allow more than five orders when the exchange did accept one.
+		var addState storage.PyramidState
+		if !plan.Closing {
+			stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-" + plan.PositionSide}
+			state, found, err := s.Orders.GetPyramidState(stateKey)
+			if err != nil {
+				return "failed", "could not read QuantGlass addition count"
+			}
+			if plan.Adding && ((found && state.Level >= settings.EffectiveMaxEntries()-1) || (!found && settings.EffectiveMaxEntries() <= 1)) {
+				return "skipped", "QuantGlass maximum configured entries reached"
+			}
+			intervalKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-entry-interval"}
+			last, hasLast, err := s.Orders.GetPyramidState(intervalKey)
+			if err != nil {
+				return "failed", "could not read QuantGlass entry interval"
+			}
+			if !hasLast && settings.EntryIntervalMinutes > 0 {
+				for _, side := range []string{"long", "short"} {
+					legacyKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-" + side}
+					legacy, exists, readErr := s.Orders.GetPyramidState(legacyKey)
+					if readErr != nil {
+						return "failed", "could not read QuantGlass prior entry"
+					}
+					if exists && (!hasLast || legacy.UpdatedAt.After(last.UpdatedAt)) {
+						last, hasLast = legacy, true
+					}
+				}
+			}
+			if hasLast && settings.EntryIntervalMinutes > 0 && s.now().Before(last.UpdatedAt.Add(time.Duration(settings.EntryIntervalMinutes)*time.Minute)) {
+				return "skipped", "QuantGlass entry interval has not elapsed"
+			}
+			addState = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, UpdatedAt: s.now()}
+			if plan.Adding {
+				addState.Level = state.Level + 1
+			}
 		}
-		addState = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, UpdatedAt: s.now()}
-		if plan.Adding {
-			addState.Level = state.Level + 1
+		if (plan.Adding || addEvaluated && plan.Closing) && !recheckPosition() {
+			return "skipped", "QuantGlass position changed or unavailable before submission"
+		}
+		latest := s.ConfigStore.Get().Trading
+		if !latest.QuantGlass.Equal(settings) || latest.TargetExchange != initialTarget.TargetExchange || latest.TargetTradeEnv != initialTarget.TargetTradeEnv || latest.TargetAPIID != initialTarget.TargetAPIID || !configForTradeEnv(s.ConfigStore.Get(), env).BinanceLiveTradingAllowedByEnvironment() || ctx.Err() != nil {
+			return "skipped", "strategy or account changed before submission"
+		}
+		submissionStarted = true
+		key := quantGlassStrategy + "|" + slot.UTC().Format(time.RFC3339)
+		record, duplicate, err := s.Orders.RecordAccepted(signal, key, s.now())
+		if err != nil {
+			return "failed", "order audit record could not be saved"
+		}
+		if duplicate {
+			return "skipped", "slot already has an order"
+		}
+		if !plan.Closing && settings.Leverage > 0 {
+			if err := client.SetLeverage(ctx, symbol, settings.Leverage); err != nil {
+				_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not set QuantGlass Binance leverage"), s.now())
+				return "failed", "could not set QuantGlass Binance leverage"
+			}
+		}
+		if !plan.Closing {
+			if !plan.Adding && settings.EffectiveEntryConfirmationCount() > 1 {
+				entryConfirmation.Level = 0
+				if err := s.Orders.UpsertPyramidState(entryConfirmation); err != nil {
+					_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not reset QuantGlass entry confirmation"), s.now())
+					return "failed", "could not reset QuantGlass entry confirmation"
+				}
+			}
+			if err := s.Orders.UpsertPyramidState(addState); err != nil {
+				_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not persist QuantGlass addition count"), s.now())
+				return "failed", "could not persist QuantGlass addition count"
+			}
+			intervalState := storage.PyramidState{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-entry-interval", UpdatedAt: s.now()}
+			if err := s.Orders.UpsertPyramidState(intervalState); err != nil {
+				_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not persist QuantGlass interval"), s.now())
+				return "failed", "could not persist QuantGlass interval"
+			}
+		}
+		orderHash := sha256.Sum256([]byte(s.TenantID + "|" + key))
+		plan.Request.NewClientOrderID = fmt.Sprintf("qg-%x", orderHash[:14])
+		result := trading.OrderResult{
+			SignalID: record.SignalID, APIID: apiID, TargetExchange: trading.ExchangeBinance, InstID: symbol,
+			ClOrdID: plan.Request.NewClientOrderID, OrdType: "market", Px: trading.NormalizeFloat(price),
+			PositionEffect: effect, PositionSide: plan.PositionSide,
+		}
+		ack, err := client.PlaceOrder(ctx, plan.Request)
+		if err != nil || ack.OrderID <= 0 {
+			// A timeout can occur after Binance accepts an order. Keep the client ID
+			// for reconciliation and leave the slot consumed without resubmitting.
+			message := errors.New("Binance did not confirm QuantGlass submission; check the exchange using the client order ID")
+			if updateErr := s.Orders.MarkFailedCodeWithResult(record.SignalID, "quantglass_submission_unconfirmed", result, message, s.now()); updateErr != nil {
+				return "failed", "submission unconfirmed and order audit update failed"
+			}
+			return "failed", message.Error()
+		}
+		result.OrdID = strconv.FormatInt(ack.OrderID, 10)
+		if err := s.Orders.MarkSubmitted(record.SignalID, result, s.now()); err != nil {
+			return "partial", "Binance accepted the order but the audit update failed"
+		}
+		return "submitted", fmt.Sprintf("%s %s %s; Binance order %s", effect, plan.PositionSide, plan.Request.Quantity, result.OrdID)
+	}
+	if settings.OpenEnabled && heldSide != "" && !dual {
+		if quantGlassAddPriceMatched(settings, heldSide, price, entryPrice) {
+			addingDirection := "up"
+			if heldSide == "short" {
+				addingDirection = "down"
+			}
+			addPlan, planErr := binance.PlanQuantGlassOrder(info, price, settings.NotionalUSD, hedge, addingDirection == "up", positions)
+			if planErr != nil {
+				addStatus, addReason = "skipped", planErr.Error()
+			} else if addPlan.Adding && !addPlan.Closing {
+				addEvaluated = true
+				addStatus, addReason = execute(addPlan, addingDirection)
+				// Once the audit/submission path begins, never attempt a
+				// second order in this slot, even on rejection or timeout.
+				if submissionStarted || addStatus == "submitted" || addStatus == "partial" || addReason == "QuantGlass position changed or unavailable before submission" {
+					return addStatus, addReason
+				}
+			} else {
+				return "failed", "QuantGlass position changed during add planning"
+			}
+		} else {
+			addStatus, addReason = "skipped", "QuantGlass add price deviation not reached or entry price unavailable"
 		}
 	}
-	latest := s.ConfigStore.Get().Trading
-	if latest.QuantGlass != settings || latest.TargetExchange != initialTarget.TargetExchange || latest.TargetTradeEnv != initialTarget.TargetTradeEnv || latest.TargetAPIID != initialTarget.TargetAPIID || !configForTradeEnv(s.ConfigStore.Get(), env).BinanceLiveTradingAllowedByEnvironment() || ctx.Err() != nil {
-		return "skipped", "strategy or account changed before submission"
+	if !(strength >= 0.15 && strength <= 1) {
+		if addReason != "" {
+			return addStatus, addReason
+		}
+		return "skipped", "no supported directional signal"
 	}
-	key := quantGlassStrategy + "|" + slot.UTC().Format(time.RFC3339)
-	record, duplicate, err := s.Orders.RecordAccepted(signal, key, s.now())
+	if !(referencePrice > 0) || math.IsInf(referencePrice, 0) {
+		if addReason != "" {
+			return addStatus, addReason
+		}
+		return "skipped", "CoinGlass reference price is unavailable"
+	}
+	const maximumMarkPriceDrift = 0.0025
+	if math.Abs(price-referencePrice) > referencePrice*maximumMarkPriceDrift {
+		if addReason != "" {
+			return addStatus, addReason
+		}
+		return "skipped", "Binance mark price moved more than 0.25% from the CoinGlass snapshot"
+	}
+	direction := "up"
+	if imbalance < 0 {
+		direction = "down"
+	}
+	plan, err := binance.PlanQuantGlassOrder(info, price, settings.NotionalUSD, hedge, imbalance > 0, positions)
 	if err != nil {
-		return "failed", "order audit record could not be saved"
+		return "skipped", err.Error()
 	}
-	if duplicate {
-		return "skipped", "slot already has an order"
+	// A CoinGlass same-side signal must not bypass independent add rules.
+	if plan.Adding {
+		if addReason != "" {
+			return addStatus, addReason
+		}
+		return "skipped", "QuantGlass independent add is not allowed"
 	}
-	if !plan.Closing {
-		if settings.EffectiveEntryConfirmationCount() > 1 {
-			entryConfirmation.Level = 0
-			if err := s.Orders.UpsertPyramidState(entryConfirmation); err != nil {
-				_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not reset QuantGlass entry confirmation"), s.now())
-				return "failed", "could not reset QuantGlass entry confirmation"
+	if dual && !plan.Closing {
+		return "skipped", "QuantGlass additions prohibited with both sides held"
+	}
+	return execute(plan, direction)
+}
+
+// Returns the sole held side and its exchange entry price (not break-even).
+// Invalid quantities/modes fail closed; invalid entry prices block additions
+// without preventing the existing reverse-close logic.
+func quantGlassHeldSide(symbol string, hedge bool, positions []binance.Position) (side string, entry float64, dual bool, err error) {
+	seen := map[string]bool{}
+	for _, position := range positions {
+		if position.Symbol != symbol {
+			continue
+		}
+		qty, parseErr := strconv.ParseFloat(position.PositionAmt, 64)
+		if parseErr != nil || math.IsNaN(qty) || math.IsInf(qty, 0) {
+			return "", 0, false, errors.New("invalid Binance position quantity")
+		}
+		if qty == 0 {
+			continue
+		}
+		current := strings.ToLower(position.PositionSide)
+		if hedge && current != "long" && current != "short" || !hedge && current != "both" {
+			return "", 0, false, errors.New("Binance position mode changed during evaluation")
+		}
+		if current == "both" {
+			current = "long"
+			if qty < 0 {
+				current = "short"
 			}
 		}
-		if err := s.Orders.UpsertPyramidState(addState); err != nil {
-			_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not persist QuantGlass addition count"), s.now())
-			return "failed", "could not persist QuantGlass addition count"
+		if current == "long" && qty < 0 || current == "short" && qty > 0 || seen[current] {
+			return "", 0, false, errors.New("inconsistent Binance position snapshot")
 		}
-		intervalState := storage.PyramidState{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: "quantglass-entry-interval", UpdatedAt: s.now()}
-		if err := s.Orders.UpsertPyramidState(intervalState); err != nil {
-			_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not persist QuantGlass interval"), s.now())
-			return "failed", "could not persist QuantGlass interval"
+		seen[current] = true
+		if side != "" && side != current {
+			dual = true
+		}
+		side = current
+		entry, _ = strconv.ParseFloat(position.EntryPrice, 64)
+	}
+	return side, entry, dual, nil
+}
+
+func quantGlassAddPriceMatched(settings config.QuantGlassConfig, side string, price, entry float64) bool {
+	if !(entry > 0) || math.IsInf(entry, 0) || !(price > 0) || math.IsInf(price, 0) {
+		return false
+	}
+	// A tiny relative tolerance handles exactly-on-threshold floating values.
+	tolerance := entry * 1e-12
+	switch side {
+	case "long":
+		return price <= entry*(1-settings.EffectiveLongAddDeviationPct()/100)+tolerance
+	case "short":
+		return price >= entry*(1+settings.EffectiveShortAddDeviationPct()/100)-tolerance
+	}
+	return false
+}
+
+// Compare the trading-relevant fields only; mark price and unrealized PnL
+// naturally change while the position itself remains unchanged.
+func quantGlassSamePositionSnapshot(symbol string, before, after []binance.Position) bool {
+	key := func(rows []binance.Position) map[string]binance.Position {
+		out := map[string]binance.Position{}
+		for _, row := range rows {
+			if row.Symbol == symbol {
+				out[strings.ToUpper(row.PositionSide)] = row
+			}
+		}
+		return out
+	}
+	a, b := key(before), key(after)
+	if len(a) != len(b) {
+		return false
+	}
+	for side, previous := range a {
+		current, ok := b[side]
+		if !ok || previous.PositionAmt != current.PositionAmt || previous.EntryPrice != current.EntryPrice || previous.UpdateTime != current.UpdateTime {
+			return false
 		}
 	}
-	orderHash := sha256.Sum256([]byte(s.TenantID + "|" + key))
-	plan.Request.NewClientOrderID = fmt.Sprintf("qg-%x", orderHash[:14])
-	result := trading.OrderResult{
-		SignalID: record.SignalID, APIID: apiID, TargetExchange: trading.ExchangeBinance, InstID: symbol,
-		ClOrdID: plan.Request.NewClientOrderID, OrdType: "market", Px: trading.NormalizeFloat(price),
-		PositionEffect: effect, PositionSide: plan.PositionSide,
-	}
-	ack, err := client.PlaceOrder(ctx, plan.Request)
-	if err != nil || ack.OrderID <= 0 {
-		// A timeout can occur after Binance accepts an order. Keep the client ID
-		// for reconciliation and leave the slot consumed without resubmitting.
-		message := errors.New("Binance did not confirm QuantGlass submission; check the exchange using the client order ID")
-		if updateErr := s.Orders.MarkFailedCodeWithResult(record.SignalID, "quantglass_submission_unconfirmed", result, message, s.now()); updateErr != nil {
-			return "failed", "submission unconfirmed and order audit update failed"
-		}
-		return "failed", message.Error()
-	}
-	result.OrdID = strconv.FormatInt(ack.OrderID, 10)
-	if err := s.Orders.MarkSubmitted(record.SignalID, result, s.now()); err != nil {
-		return "partial", "Binance accepted the order but the audit update failed"
-	}
-	return "submitted", fmt.Sprintf("%s %s %s; Binance order %s", effect, plan.PositionSide, plan.Request.Quantity, result.OrdID)
+	return true
 }

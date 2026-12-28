@@ -396,20 +396,24 @@ test('timestamp placements apply independent long-down and short-up offsets', ()
   assert.deepEqual(B.hitIndex(result.points)(50, 70).map(e => e.id).sort(), ['long', 'same']);
 });
 
-test('time grid ticks align to every half hour and exclude the range end', () => {
-  const halfHour = 30 * 60 * 1000;
-  const hour = 60 * 60 * 1000;
-  const start = Date.parse('2026-01-01T00:07:00Z');
-  const end = Date.parse('2026-01-01T02:00:00Z');
-  const ticks = B.timeGridTicks(start, end, halfHour);
-  assert.deepEqual(ticks, [
-    Date.parse('2026-01-01T00:30:00Z'),
-    Date.parse('2026-01-01T01:00:00Z'),
-    Date.parse('2026-01-01T01:30:00Z')
-  ]);
-  assert.deepEqual(ticks.map(at => at % hour === 0 ? 'hour' : 'half-hour'), ['half-hour', 'hour', 'half-hour']);
-  assert.ok(ticks.every(at => at % halfHour === 0));
-  assert.deepEqual(B.timeGridTicks(end, start, halfHour), []);
+test('time and price grids always divide the visible range into ten equal cells', () => {
+  for (const [start, end] of [
+    [Date.parse('2026-01-01T00:07:00Z'), Date.parse('2026-01-01T02:00:00Z')],
+    [Date.parse('2026-01-01T00:00:00Z'), Date.parse('2026-01-31T00:00:00Z')],
+    [1380.87, 1640.86], [0.000012, 0.000013]
+  ]) {
+    const ticks = B.gridTicks(start, end);
+    const step = (end - start) / 10;
+    assert.equal(ticks.length, 11);
+    assert.equal(ticks[0], start);
+    assert.equal(ticks[10], end);
+    for (let i = 1; i < ticks.length; i++) {
+      assert.ok(Math.abs(ticks[i] - ticks[i - 1] - step) <= Math.max(Math.abs(start), Math.abs(end)) * Number.EPSILON * 2);
+    }
+  }
+  for (const [start, end] of [[2, 1], [1, 1], [NaN, 1], [0, Infinity]]) {
+    assert.deepEqual(B.gridTicks(start, end), []);
+  }
 });
 
 test('capped snapshot supplements more than 5000 events with fixed cutoff, page duplicates dedupe and completed coverage is reused', async () => {

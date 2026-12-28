@@ -26,7 +26,9 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	var mu sync.Mutex
 	position := "0"
+	entryPrice := "120"
 	var orders []url.Values
+	leverageRequests := 0
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -37,10 +39,16 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 			fmt.Fprint(w, `{"markPrice":"120"}`)
 		case "/fapi/v1/positionSide/dual":
 			fmt.Fprint(w, `{"dualSidePosition":false}`)
-		case "/fapi/v1/openOrders":
+		case "/fapi/v1/openOrders", "/fapi/v1/userTrades":
 			fmt.Fprint(w, `[]`)
 		case "/fapi/v3/positionRisk":
-			fmt.Fprintf(w, `[{"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":%q}]`, position)
+			fmt.Fprintf(w, `[{"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":%q,"entryPrice":%q}]`, position, entryPrice)
+		case "/fapi/v1/leverage":
+			if r.Method != http.MethodPost || r.ParseForm() != nil || r.Form.Get("leverage") != "5" {
+				t.Error("incorrect leverage request")
+			}
+			leverageRequests++
+			fmt.Fprint(w, `{"symbol":"BTCUSDT","leverage":5}`)
 		case "/fapi/v1/order":
 			if r.Method != http.MethodPost || r.ParseForm() != nil {
 				t.Error("expected a market order POST")
@@ -55,7 +63,7 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 		}
 	}))
 	defer broker.Close()
-	settings := config.QuantGlassConfig{Symbol: "BTCUSDT", OpenEnabled: true, CloseEnabled: true}
+	settings := config.QuantGlassConfig{Symbol: "BTCUSDT", OpenEnabled: true, CloseEnabled: true, Leverage: 5}
 	cfg := srv.ConfigStore.Get()
 	cfg.Trading.QuantGlass = settings
 	cfg.Trading.TargetExchange, cfg.Trading.TargetTradeEnv, cfg.Trading.TargetAPIID = "binance", "demo", "main"
@@ -104,6 +112,13 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	} {
 		mu.Lock()
 		position = step.position
+		entryPrice = "120"
+		if (i >= 1 && i <= 6) || i == 14 {
+			entryPrice = "122"
+		}
+		if i == 10 {
+			entryPrice = "118"
+		}
 		mu.Unlock()
 		slotTime := slot.Add(time.Duration(i) * 10 * time.Minute)
 		now = slotTime
@@ -152,6 +167,9 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 			}
 		}
 	}
+	mu.Lock()
+	position = "0"
+	mu.Unlock()
 	if status, reason := srv.ExecuteQuantGlass(context.Background(), settings, .15, 119, slot.Add(2*time.Hour)); status != "skipped" || reason != "Binance mark price moved more than 0.25% from the CoinGlass snapshot" {
 		t.Fatalf("excessive price drift: %s: %s", status, reason)
 	}
@@ -159,6 +177,9 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	defer mu.Unlock()
 	if len(orders) != 13 {
 		t.Fatalf("expected thirteen market orders, got %d", len(orders))
+	}
+	if leverageRequests != 10 {
+		t.Fatalf("expected leverage changes for ten entries only, got %d", leverageRequests)
 	}
 	for i, expected := range []struct{ side, quantity, reduceOnly string }{
 		{"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""}, {"SELL", "0.18", "true"}, {"SELL", "0.02", "true"}, {"SELL", "0.09", ""}, {"SELL", "0.09", ""}, {"BUY", "0.18", "true"}, {"BUY", "0.09", ""}, {"BUY", "0.09", ""},
@@ -190,7 +211,7 @@ func TestQuantGlassConfirmationPositionChange(t *testing.T) {
 			fmt.Fprint(w, `{"markPrice":"120"}`)
 		case "/fapi/v1/positionSide/dual":
 			fmt.Fprint(w, `{"dualSidePosition":false}`)
-		case "/fapi/v1/openOrders":
+		case "/fapi/v1/openOrders", "/fapi/v1/userTrades":
 			fmt.Fprint(w, `[]`)
 		case "/fapi/v3/positionRisk":
 			fmt.Fprintf(w, `[{"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":"0.1","updateTime":%d}]`, version)
@@ -296,10 +317,10 @@ func TestQuantGlassSOLEntryIntervalAndLimit(t *testing.T) {
 			fmt.Fprint(w, `{"markPrice":"120"}`)
 		case "/fapi/v1/positionSide/dual":
 			fmt.Fprint(w, `{"dualSidePosition":false}`)
-		case "/fapi/v1/openOrders":
+		case "/fapi/v1/openOrders", "/fapi/v1/userTrades":
 			fmt.Fprint(w, `[]`)
 		case "/fapi/v3/positionRisk":
-			fmt.Fprintf(w, `[{"symbol":"SOLUSDT","positionSide":"BOTH","positionAmt":%q}]`, position)
+			fmt.Fprintf(w, `[{"symbol":"SOLUSDT","positionSide":"BOTH","positionAmt":%q,"entryPrice":"122"}]`, position)
 		case "/fapi/v1/order":
 			if err := r.ParseForm(); err != nil {
 				t.Error(err)
@@ -379,7 +400,7 @@ func TestQuantGlassEntryConfirmationPersistsAndResets(t *testing.T) {
 			fmt.Fprint(w, `{"markPrice":"120"}`)
 		case "/fapi/v1/positionSide/dual":
 			fmt.Fprint(w, `{"dualSidePosition":false}`)
-		case "/fapi/v1/openOrders":
+		case "/fapi/v1/openOrders", "/fapi/v1/userTrades":
 			fmt.Fprint(w, `[]`)
 		case "/fapi/v3/positionRisk":
 			fmt.Fprintf(w, `[{"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":%q}]`, position)

@@ -311,9 +311,10 @@ func TestBubbleChartHasManualChartHeightControls(t *testing.T) {
 		"function repairCurrentMarketGap()",
 		"marketPath(cursor, { symbol: requestedSymbol, interval: requestedInterval",
 		"repair: true",
-		"const halfHour = 30 * 60 * 1000",
-		"window.BubbleChart.timeGridTicks(scale.start, scale.end, halfHour)",
-		"data-time-grid-kind",
+		"window.BubbleChart.gridTicks(scale.start, scale.end)",
+		"window.BubbleChart.gridTicks(low, high).reverse()",
+		"data-time-grid-label",
+		"data-price-grid-label",
 		"const candleRight = 1315",
 		"const volumeLeft = candleRight + candleToVolumeGap",
 	} {
@@ -324,8 +325,8 @@ func TestBubbleChartHasManualChartHeightControls(t *testing.T) {
 	if !strings.Contains(body, `id="market-backfill-state"`) || !strings.Contains(body, `aria-live="polite"`) {
 		t.Fatal("bubble chart is missing multi-interval backfill status")
 	}
-	if strings.Contains(string(dashboardJS), "const minorStep =") || strings.Contains(string(dashboardJS), "majorTickSet") {
-		t.Fatal("bubble chart should render only whole-hour and half-hour vertical time grid lines")
+	if strings.Contains(string(dashboardJS), "timeGridTicks(") {
+		t.Fatal("bubble chart should use ten equal divisions instead of fixed time intervals")
 	}
 	for _, marker := range []string{
 		"tvbotAPI",

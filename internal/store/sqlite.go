@@ -1172,13 +1172,17 @@ func (s *Store) LiquidationDelta(ctx context.Context, symbol string, from, to ti
 	return points, nil
 }
 
-// HasQuantGlassLiquidation tests a single observed Binance liquidation as of at.
+// HasQuantGlassLiquidation accepts either a recent large individual event or
+// a rolling sum of observed same-side events. Future/late receipts are excluded.
 func (s *Store) HasQuantGlassLiquidation(ctx context.Context, symbol, side string, at time.Time) (bool, error) {
 	var found bool
-	err := s.market().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM liquidations
-		WHERE exchange='binance' AND symbol=? AND position_side=? AND event_ts>=? AND event_ts<=?
-		AND received_ts<=? AND notional_usd>=200000 LIMIT 1)`, symbol, side,
-		at.Add(-10*time.Minute).UnixMilli(), at.UnixMilli(), at.UnixMilli()).Scan(&found)
+	err := s.market().QueryRowContext(ctx, `SELECT
+        COALESCE(MAX(CASE WHEN event_ts>=? AND notional_usd>=200000 THEN 1 ELSE 0 END),0)=1
+        OR COALESCE(SUM(notional_usd),0)>500000
+        FROM liquidations WHERE exchange='binance' AND symbol=? AND position_side=?
+        AND event_ts>=? AND event_ts<=? AND received_ts<=?`,
+		at.Add(-10*time.Minute).UnixMilli(), symbol, side, at.Add(-30*time.Minute).UnixMilli(),
+		at.UnixMilli(), at.UnixMilli()).Scan(&found)
 	return found, err
 }
 

@@ -2884,24 +2884,29 @@ const tvbotHTML = `<!doctype html>
         <h2>下单设置</h2>
         <button class="btn primary" type="button" id="save-order-settings">保存下单设置</button>
       </div>
-      <div class="section-head" style="margin-top:18px"><h3>CoinGlass 下单设置</h3><button class="btn primary" type="button" id="save-quantglass-settings">保存 CoinGlass 设置</button></div>
+      <fieldset style="margin:18px 0; padding:16px; border:1px solid var(--border, #d9dfe8); border-radius:8px"><legend>QuantGlass 策略参数</legend>
       <div class="grid order-settings-grid">
         <label>币对<select id="qg-symbol"><option value="ETHUSDT">ETHUSDT</option><option value="BTCUSDT">BTCUSDT</option><option value="SOLUSDT">SOLUSDT</option></select></label>
         <label>单笔名义金额 USDT<input id="qg-amount" type="number" min="0" step="any" required></label>
+        <label>杠杆（留空沿用币安当前值）<input id="qg-leverage" type="number" min="1" max="125" step="1" placeholder="沿用当前杠杆"></label>
         <label>平仓确认方式<select id="qg-mode"><option value="consecutive">连续反向信号</option><option value="cumulative">累计反向信号</option></select></label>
         <label>反向信号确认次数<input id="qg-count" type="number" min="1" max="144" step="1" required></label>
         <label>反向平仓最低强度差（%）<input id="qg-close-imbalance" type="number" min="15" max="99" step="1" required aria-describedby="qg-close-note"></label>
         <label>持仓更新后等待（分钟）<input id="qg-close-delay" type="number" min="0" max="10080" step="1" required aria-describedby="qg-close-note"></label>
-        <label>同方向入场信号确认次数<input id="qg-entry-count" type="number" min="1" max="144" step="1" required></label>
+        <label>首次开仓信号确认次数<input id="qg-entry-count" type="number" min="1" max="144" step="1" required></label>
         <label>开仓及加仓间隔（分钟）<input id="qg-interval" type="number" min="0" max="10080" step="1" required></label>
+        <label>平仓后等待（分钟，0 为关闭）<input id="qg-cooldown" type="number" min="0" max="10080" step="1" required></label>
+        <label>加多价格偏离（%）<input id="qg-long-deviation" type="number" min="0.01" max="99" step="any" required></label>
+        <label>加空价格偏离（%）<input id="qg-short-deviation" type="number" min="0.01" max="99" step="any" required></label>
         <label>同方向最多入场次数（含首单）<input id="qg-max" type="number" min="1" max="100" step="1" required></label>
         <label class="check"><input id="qg-open" type="checkbox">启用按方向开仓</label>
         <label class="check"><input id="qg-close" type="checkbox">启用反向平仓</label>
       </div>
-      <p class="muted">同方向信号达到入场确认次数后开仓或加仓，提交入场后重新计数；反向或中性信号、缺失或无法执行的信号会中断连续计数。开仓或加仓还须在最近 10 分钟内出现同币对、同持仓方向的单笔至少 200,000 USDT 币安爆仓；采样数据缺失时跳过入场。间隔和爆仓条件均不限制平仓；交易所报告持仓更新后重新开始平仓确认。</p>
+      <p class="muted">首次开仓须满足 CoinGlass 连续信号确认。单向持仓加仓独立按币安标记价相对实际持仓均价偏离判断（加多向下、加空向上），不依赖 CoinGlass 方向及抓取结果。首次开仓或加仓均要求同币对、同方向最近 10 分钟单笔爆仓至少 200,000 USDT，或最近 30 分钟累计爆仓大于 500,000 USDT。加仓优先于反向平仓；双向持仓禁止加仓。间隔和爆仓条件均不限制平仓；交易所报告持仓更新后重新开始平仓确认。</p>
       <p id="qg-close-note" class="muted">反向平仓每 10 分钟检查一次。开仓、加仓等持仓更新后，等待期结束才开始计数。上下两侧加权清算强度差的绝对值占合计的比例须达到门槛。弱信号会打断连续确认，累计确认保留已有次数。默认 15%、等待 0 分钟。提高门槛或延长等待可能推迟亏损仓位的退出，不影响开仓和加仓。</p>
       <p class="muted">反向平仓还要求币安标记价：平多高于、平空低于当前成交量 POC（最高成交量区间的中点）。POC 使用当前成交量分布时段；数据缺失或过期时仍按原反向信号平仓。</p>
       <span id="qg-status" role="status" aria-live="polite"></span>
+      </fieldset>
       <div class="grid order-settings-grid">
         <label>下单金额模式<select id="order-amount-mode"><option value="fixed_usdt">固定 USDT</option><option value="equity_pct">总权益百分比</option></select></label>
         <label id="order-fixed-amount-field">固定/余额失败回退 USDT 金额<input id="order-amount" type="number" min="0" step="0.01"></label>
@@ -10187,44 +10192,41 @@ const tvbotHTML = `<!doctype html>
       return new URL("api/v1/alerts/quantglass-settings", new URL(base, window.location.origin)).href;
     }
     async function loadQuantGlassSettings() {
-      const button = $("save-quantglass-settings");
-      button.disabled = true;
-      button.classList.add("is-saving"); button.setAttribute("aria-busy", "true");
       try {
       const q = await api(quantGlassSettingsURL());
       $("qg-symbol").value = q.symbol || "ETHUSDT";
       $("qg-amount").value = q.notional_usd || 0;
+      $("qg-leverage").value = q.leverage || "";
+      $("qg-cooldown").value = q.close_cooldown_minutes ?? 60;
       $("qg-mode").value = q.confirmation_mode || "consecutive";
       $("qg-count").value = q.confirmation_count || 1;
       $("qg-close-imbalance").value = q.min_close_imbalance_percent || 15;
       $("qg-close-delay").value = q.close_delay_minutes || 0;
       $("qg-entry-count").value = q.entry_confirmation_count || 1;
       $("qg-interval").value = q.entry_interval_minutes || 0;
+      $("qg-long-deviation").value = q.long_add_deviation_pct || 1;
+      $("qg-short-deviation").value = q.short_add_deviation_pct || 1;
       $("qg-max").value = q.max_entries || 6;
       $("qg-open").checked = q.open_enabled;
       $("qg-close").checked = q.close_enabled;
       quantGlassSettingsLoaded = true;
-      button.textContent = "保存 CoinGlass 设置";
       $("qg-status").textContent = "已读取";
-      } catch (err) { button.textContent = "重试读取"; throw err; }
-      finally { button.disabled = false; button.classList.remove("is-saving"); button.removeAttribute("aria-busy"); }
+      } catch (err) { quantGlassSettingsLoaded = false; throw err; }
     }
     async function saveQuantGlassSettings() {
-      if (!quantGlassSettingsLoaded) return;
-      for (const id of ["qg-amount", "qg-count", "qg-close-imbalance", "qg-close-delay", "qg-entry-count", "qg-interval", "qg-max"]) if (!$(id).reportValidity()) return;
-      const button = $("save-quantglass-settings");
-      button.disabled = true; button.classList.add("is-saving"); button.setAttribute("aria-busy", "true");
+      if (!quantGlassSettingsLoaded) throw new Error("QuantGlass 设置尚未读取，请刷新页面后重试");
+      for (const id of ["qg-amount", "qg-leverage", "qg-cooldown", "qg-count", "qg-close-imbalance", "qg-close-delay", "qg-entry-count", "qg-interval", "qg-long-deviation", "qg-short-deviation", "qg-max"]) if (!$(id).reportValidity()) throw new Error("请检查 QuantGlass 设置");
       $("qg-status").textContent = "正在保存…";
       try {
-        await api(quantGlassSettingsURL(), {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({symbol: $("qg-symbol").value, notional_usd: Number($("qg-amount").value), confirmation_mode: $("qg-mode").value, confirmation_count: Number($("qg-count").value), min_close_imbalance_percent: Number($("qg-close-imbalance").value), close_delay_minutes: Number($("qg-close-delay").value), entry_confirmation_count: Number($("qg-entry-count").value), entry_interval_minutes: Number($("qg-interval").value), max_entries: Number($("qg-max").value), open_enabled: $("qg-open").checked, close_enabled: $("qg-close").checked})});
+        await api(quantGlassSettingsURL(), {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({symbol: $("qg-symbol").value, notional_usd: Number($("qg-amount").value), leverage: Number($("qg-leverage").value), close_cooldown_minutes: Number($("qg-cooldown").value), confirmation_mode: $("qg-mode").value, confirmation_count: Number($("qg-count").value), min_close_imbalance_percent: Number($("qg-close-imbalance").value), close_delay_minutes: Number($("qg-close-delay").value), entry_confirmation_count: Number($("qg-entry-count").value), entry_interval_minutes: Number($("qg-interval").value), long_add_deviation_pct: Number($("qg-long-deviation").value), short_add_deviation_pct: Number($("qg-short-deviation").value), max_entries: Number($("qg-max").value), open_enabled: $("qg-open").checked, close_enabled: $("qg-close").checked})});
         $("qg-status").textContent = "已保存";
-      } catch (err) { $("qg-status").textContent = "保存失败：" + err.message; }
-      finally { button.disabled = false; button.classList.remove("is-saving"); button.removeAttribute("aria-busy"); }
+      } catch (err) { $("qg-status").textContent = "保存失败：" + err.message; throw err; }
     }
     async function saveOrderSettings() {
       setOrderSettingsSaveButtonState("saving");
       try {
         const previousScope = marketTurnoverScope();
+        await saveQuantGlassSettings();
         const patch = {
           trading: {
             order_amount_usdt: Number($("order-amount").value),
@@ -10249,7 +10251,9 @@ const tvbotHTML = `<!doctype html>
             pyramid_order: readPyramidOrderConfig()
           }
         };
-        state.config = await api("/tvbot/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+        try {
+          state.config = await api("/tvbot/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+        } catch (err) { throw new Error("QuantGlass 设置已保存，但通用下单设置保存失败：" + err.message); }
         applyMenuSettings();
         renderOrderSettings();
         renderMarketTurnoverScope();
@@ -10969,7 +10973,6 @@ const tvbotHTML = `<!doctype html>
       setSymbolSort(th.dataset.symbolSort);
     });
     $("save-order-settings").addEventListener("click", () => saveOrderSettings().catch((err) => toast(err.message)));
-    $("save-quantglass-settings").addEventListener("click", () => { if (quantGlassSettingsLoaded) void saveQuantGlassSettings(); else loadQuantGlassSettings().catch((err) => { $("qg-status").textContent = "读取失败：" + err.message; }); });
     document.querySelectorAll('input[name="gamma-negative-policy"]').forEach((input) => {
       input.addEventListener("change", () => renderOrderSettingsPreview());
     });

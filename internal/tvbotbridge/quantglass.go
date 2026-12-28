@@ -49,13 +49,16 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 	if input.NotionalUSD < 0 || math.IsNaN(input.NotionalUSD) || math.IsInf(input.NotionalUSD, 0) {
 		return input, errors.New("单笔名义金额必须是非负数")
 	}
+	if !input.ValidAddDeviations() {
+		return input, errors.New("加仓价格偏离必须为 0.01% 至 99%")
+	}
 	if input.ConfirmationMode != "" && input.ConfirmationMode != "consecutive" && input.ConfirmationMode != "cumulative" {
 		return input, errors.New("请选择连续计数或累计计数")
 	}
 	if !input.ValidCloseFilters() {
 		return input, errors.New("平仓强度差须为 15% 至 99%，等待时间须为 0 至 10080 分钟")
 	}
-	if input.ConfirmationCount < 0 || input.ConfirmationCount > 144 || input.EntryConfirmationCount < 0 || input.EntryConfirmationCount > 144 || input.EntryIntervalMinutes < 0 || input.EntryIntervalMinutes > 10080 || input.MaxEntries < 0 || input.MaxEntries > 100 {
+	if input.ConfirmationCount < 0 || input.ConfirmationCount > 144 || input.EntryConfirmationCount < 0 || input.EntryConfirmationCount > 144 || input.EntryIntervalMinutes < 0 || input.EntryIntervalMinutes > 10080 || input.MaxEntries < 0 || input.MaxEntries > 100 || input.Leverage < 0 || input.Leverage > 125 || input.EffectiveCloseCooldownMinutes() < 0 || input.EffectiveCloseCooldownMinutes() > 10080 {
 		return input, errors.New("确认次数、下单间隔或下单次数超出范围")
 	}
 	scope, err := b.Tenants.ForUserScope(username)
@@ -73,6 +76,12 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 			input.MinCloseImbalancePercent = old.MinCloseImbalancePercent
 			input.CloseDelayMinutes = old.CloseDelayMinutes
 		}
+		if input.LongAddDeviationPct == 0 {
+			input.LongAddDeviationPct = old.LongAddDeviationPct
+		}
+		if input.ShortAddDeviationPct == 0 {
+			input.ShortAddDeviationPct = old.ShortAddDeviationPct
+		}
 		if input.EntryConfirmationCount == 0 {
 			input.EntryConfirmationCount = old.EntryConfirmationCount
 		}
@@ -81,6 +90,8 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 			input.ConfirmationCount = old.ConfirmationCount
 			input.EntryIntervalMinutes = old.EntryIntervalMinutes
 			input.MaxEntries = old.MaxEntries
+			input.Leverage = old.Leverage
+			input.CloseCooldownMinutes = old.CloseCooldownMinutes
 		}
 		input.ConfirmationRevision = old.ConfirmationRevision
 		input.EntryConfirmationRevision = old.EntryConfirmationRevision
@@ -113,12 +124,12 @@ func (b *Bridge) QuantGlassSettings(username string, in *tvbotconfig.QuantGlassC
 }
 
 func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result coinglass.Result) {
-	if b.Tenants == nil || b.Handler == nil || result.CapturedAt.Before(slot) || !result.CapturedAt.Before(slot.Add(2*time.Minute)) {
+	if b.Tenants == nil || b.Handler == nil {
 		return
 	}
 	maps := result.FreshBinanceMaps()
-	if len(maps) == 0 {
-		return
+	if result.CapturedAt.Before(slot) || !result.CapturedAt.Before(slot.Add(2*time.Minute)) {
+		maps = nil
 	}
 	accounts, err := b.Tenants.readOnlyTenantConfigs(ctx)
 	if err != nil {
@@ -127,8 +138,8 @@ func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result c
 	}
 	for _, account := range accounts {
 		settings := account.Config.Trading.QuantGlass
-		m, ok := maps[settings.Symbol]
-		if !ok || m.QuantGlass == nil || (!settings.OpenEnabled && !settings.CloseEnabled) {
+		m := maps[settings.Symbol]
+		if !settings.OpenEnabled && (m.QuantGlass == nil || !settings.CloseEnabled) {
 			continue
 		}
 		scope, err := b.Tenants.ForUserScope(account.Username)
@@ -136,7 +147,7 @@ func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result c
 			b.logDailyPositionClose("QuantGlass tenant unavailable", "error", err)
 			continue
 		}
-		if scope.ConfigStore.Get().Trading.QuantGlass != settings {
+		if !scope.ConfigStore.Get().Trading.QuantGlass.Equal(settings) {
 			continue
 		}
 		now := b.schedulerNow()
@@ -153,17 +164,23 @@ func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result c
 		if !claimed || err != nil {
 			continue
 		}
-		status, message := "skipped", m.QuantGlass.Reason
-		if m.QuantGlass.Direction == "up" || m.QuantGlass.Direction == "down" {
-			scoped := b.Handler.WithUserScope(scope)
-			runCtx, cancel := context.WithDeadline(ctx, slot.Add(2*time.Minute))
-			status, message = scoped.ExecuteQuantGlass(runCtx, settings, m.QuantGlass.Imbalance, m.MarkPrice, slot)
-			cancel()
+		direction := ""
+		imbalance := 0.0
+		if m.QuantGlass != nil {
+			direction, imbalance = m.QuantGlass.Direction, m.QuantGlass.Imbalance
 		}
+		scoped := b.Handler.WithUserScope(scope)
+		runCtx, cancel := context.WithDeadline(ctx, slot.Add(2*time.Minute))
+		signal := imbalance
+		if direction != "up" && direction != "down" {
+			signal = 0
+		}
+		status, message := scoped.ExecuteQuantGlass(runCtx, settings, signal, m.MarkPrice, slot)
+		cancel()
 		if err := scope.Orders.FinishScheduledRun(context.WithoutCancel(ctx), key, stamp, status, message, b.schedulerNow()); err != nil {
 			b.logDailyPositionClose("QuantGlass slot outcome could not be saved", "slot", stamp, "error", err)
 		}
 		b.logDailyPositionClose("QuantGlass slot processed", "slot", stamp, "symbol", settings.Symbol, "status", status, "result", message,
-			"reference_price", m.MarkPrice, "direction", m.QuantGlass.Direction, "imbalance", m.QuantGlass.Imbalance)
+			"reference_price", m.MarkPrice, "direction", direction, "imbalance", imbalance)
 	}
 }

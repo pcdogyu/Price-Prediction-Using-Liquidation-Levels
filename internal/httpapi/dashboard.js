@@ -1372,25 +1372,12 @@ function chartTimeScale(candles, left, right) {
   return { start, end, duration, step: width / chart.visibleCount, x: value => left + (value - start) / (end - start) * width };
 }
 
-function timeGridStep(span, width, minimumPixels, candidates) {
-  return candidates.find(step => step * width / span >= minimumPixels) || candidates[candidates.length - 1];
-}
-
-function drawTimeGrid(svg, scale, top, plotBottom, labelY, left, right) {
-  const hour = 60 * 60 * 1000;
-  const halfHour = 30 * 60 * 1000;
-  const span = scale.end - scale.start;
-  const width = right - left;
-  const labelStep = timeGridStep(span, width, 90, [hour, 2 * hour, 3 * hour, 4 * hour, 6 * hour, 8 * hour, 12 * hour, 24 * hour, 48 * hour, 72 * hour, 7 * 24 * hour, 14 * 24 * hour, 30 * 24 * hour]);
-  const majorTicks = window.BubbleChart.timeGridTicks(scale.start, scale.end, halfHour);
-  for (const at of majorTicks) {
+function drawTimeGrid(svg, scale, top, plotBottom, labelY) {
+  for (const at of window.BubbleChart.gridTicks(scale.start, scale.end)) {
     const x = scale.x(at);
-    const onHour = at % hour === 0;
-    svg.appendChild(svgNode('line', { x1: x, y1: top, x2: x, y2: plotBottom, stroke: onHour ? '#315064' : '#234252', 'stroke-width': onHour ? 1 : .8, opacity: onHour ? .92 : .72, 'data-time-grid': 'half-hour', 'data-time-grid-kind': onHour ? 'hour' : 'half-hour' }));
-    if (onHour && at % labelStep === 0) {
-      const label = new Date(at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-      svg.appendChild(svgNode('text', { x, y: labelY, 'text-anchor': 'middle', fill: '#7895a7', 'font-size': 11 }, label));
-    }
+    svg.appendChild(svgNode('line', { x1: x, y1: top, x2: x, y2: plotBottom, stroke: '#315064', 'stroke-width': 1, opacity: .92, 'data-time-grid': 'equal' }));
+    const label = new Date(at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+    svg.appendChild(svgNode('text', { x, y: labelY, 'text-anchor': 'middle', fill: '#7895a7', 'font-size': 11, 'data-time-grid-label': '' }, label));
   }
 }
 
@@ -1693,13 +1680,12 @@ function draw(view, map, signal, volume) {
     defs.appendChild(panel);
   });
   svg.appendChild(defs);
-  for (let i = 0; i < 6; i++) {
-    const price = high - (high - low) * i / 5;
+  for (const price of window.BubbleChart.gridTicks(low, high).reverse()) {
     const yy = y(price);
-    svg.appendChild(svgNode('line', { x1: left, y1: yy, x2: profileRight, y2: yy, stroke: '#18313f', 'stroke-width': 1 }));
-    svg.appendChild(svgNode('text', { x: left - 8, y: yy + 4, 'text-anchor': 'end', fill: '#7895a7', 'font-size': 11 }, money(price)));
+    svg.appendChild(svgNode('line', { x1: left, y1: yy, x2: profileRight, y2: yy, stroke: '#18313f', 'stroke-width': 1, 'data-price-grid': '' }));
+    svg.appendChild(svgNode('text', { x: left - 8, y: yy + 4, 'text-anchor': 'end', fill: '#7895a7', 'font-size': 11, 'data-price-grid-label': 'left' }, money(price)));
     svg.appendChild(svgNode('line', { x1: profileRight, y1: yy, x2: profileRight + 6, y2: yy, stroke: '#527083', 'stroke-width': 1 }));
-    svg.appendChild(svgNode('text', { x: axisPriceRight, y: yy + 4, 'text-anchor': 'end', fill: '#9ab4c4', 'font-size': 11 }, money(price)));
+    svg.appendChild(svgNode('text', { x: axisPriceRight, y: yy + 4, 'text-anchor': 'end', fill: '#9ab4c4', 'font-size': 11, 'data-price-grid-label': 'right' }, money(price)));
   }
   svg.appendChild(svgNode('line', { x1: volumeLeft - candleToVolumeGap, y1: top, x2: volumeLeft - candleToVolumeGap, y2: plotBottom, stroke: '#315064', 'stroke-width': 1 }));
   svg.appendChild(svgNode('line', { x1: liquidationOverlayLeft - 4, y1: top, x2: liquidationOverlayLeft - 4, y2: plotBottom, stroke: '#315064', 'stroke-width': 1 }));
@@ -1708,7 +1694,7 @@ function draw(view, map, signal, volume) {
   requestOlderFills(timeScale.start);
   svg.setAttribute('data-window-start', new Date(timeScale.start).toISOString());
   svg.setAttribute('data-window-end', new Date(timeScale.end).toISOString());
-  if (timeScale) drawTimeGrid(svg, timeScale, top, plotBottom, height - 17, left, candleRight);
+  if (timeScale) drawTimeGrid(svg, timeScale, top, plotBottom, height - 17);
   drawChartWatermark(svg, layout);
   const plot = svgNode('g', { 'clip-path': 'url(#plot-clip)' });
   if (candles.length) {
