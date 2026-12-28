@@ -551,6 +551,10 @@ with sync_playwright() as playwright:
         assert page.locator("[data-trade-marker]").count() == 6
         assert page.locator("[data-trade-marker] text").count() < 6
         assert page.evaluate("() => tradeView.days") == 30
+        coin_long = page.locator('[data-signal-marker][data-marker-kind="coinglass"]').filter(has_text="Coinglass开多")
+        expect(coin_long.locator("rect")).to_have_attribute("fill", "#22c55e")
+        expect(coin_long.locator("line")).to_have_attribute("stroke", "#22c55e")
+        expect(page.locator('[data-signal-marker][data-marker-kind="tvbot"] rect').first).to_have_attribute("fill", "#a78bfa")
         expect(page.locator("#market-chart")).to_be_visible()
         page.locator("[data-trade-marker='a-2'] circle").hover()
         expect(page.locator("#tooltip")).to_contain_text("附近 2 笔成交")

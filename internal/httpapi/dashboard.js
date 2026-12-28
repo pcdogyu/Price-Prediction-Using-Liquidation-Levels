@@ -1508,13 +1508,15 @@ function drawTradeMarkers(plot, markers, range, scale, y, left, candleRight, top
     const isAlertSignal = marker.phase === 'alert_signal';
     const long = marker.side === 'long';
     const closing = marker.phase === 'exit' || ((isSignal || isAlertSignal) && marker.operation === 'close');
-    const color = isAlert ? '#fbbf24' : isAlertSignal ? (marker.kind === 'steady' ? '#1d4ed8' : '#38bdf8') : isSignal ? (marker.kind === 'coinglass' ? '#c084fc' : '#a78bfa') : (closing ? '#f5c400' : (long ? '#2dd4bf' : '#fb7185'));
+    const coinGlassOpenLong = isSignal && marker.kind === 'coinglass' && long && marker.operation === 'open';
+    const signalColor = coinGlassOpenLong ? '#22c55e' : marker.kind === 'coinglass' ? '#c084fc' : '#a78bfa';
+    const color = isAlert ? '#fbbf24' : isAlertSignal ? (marker.kind === 'steady' ? '#1d4ed8' : '#38bdf8') : isSignal ? signalColor : (closing ? '#f5c400' : (long ? '#2dd4bf' : '#fb7185'));
     const markerAttrs = isAlert ? { 'data-alert-marker': marker.id } : isAlertSignal ? { 'data-alert-signal-marker': marker.id } : isSignal ? { 'data-signal-marker': marker.id } : { 'data-trade-marker': marker.id };
     const group = svgNode('g', Object.assign(markerAttrs, { 'data-tip': tradeMarkerTip(marker), 'data-marker-kind': marker.kind || '' }));
     if (marker.selected) group.appendChild(svgNode('rect', { x: labelX - labelWidth / 2 - 3, y: labelCenterY - 12, width: labelWidth + 6, height: 24, fill: 'none', stroke: '#f8fafc', 'stroke-width': 2, rx: 5, opacity: .95 }));
     group.appendChild(svgNode('line', { x1: x, y1: priceY, x2: labelX, y2: labelBelow ? labelCenterY - 10 : labelCenterY + 10, stroke: color, 'stroke-width': 1.2, opacity: .9 }));
     const historical = isSignal || isAlert || isAlertSignal;
-    group.appendChild(svgNode('rect', Object.assign({ x: labelX - labelWidth / 2, y: labelCenterY - 10, width: labelWidth, height: 20, fill: color, stroke: historical ? '#e9d5ff' : '#07141d', 'stroke-width': 1.2, rx: 5 }, historical ? { 'stroke-dasharray': '3 2' } : {})));
+    group.appendChild(svgNode('rect', Object.assign({ x: labelX - labelWidth / 2, y: labelCenterY - 10, width: labelWidth, height: 20, fill: color, stroke: coinGlassOpenLong ? '#bbf7d0' : historical ? '#e9d5ff' : '#07141d', 'stroke-width': 1.2, rx: 5 }, historical ? { 'stroke-dasharray': '3 2' } : {})));
     group.appendChild(svgNode('text', { x: labelX, y: labelCenterY + 4, 'text-anchor': 'middle', fill: isAlertSignal && marker.kind === 'steady' ? '#f8fafc' : '#07141d', 'font-size': 10, 'font-weight': 750 }, labelText));
     plot.appendChild(group);
   });
