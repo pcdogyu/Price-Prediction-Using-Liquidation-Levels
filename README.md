@@ -163,7 +163,7 @@ systemctl start liquidation-predictor.service
 
 新版应用可同时读取历史 JSON 和带版本字节的 zlib 无损压缩记录。字典 `internal/store/metric_dictionary.txt` 属于 v1 格式，必须保持不变。指标合并先解压，同一时间点只覆盖传入的非空字段。数据保留周期不变。已完成爆仓拆分的 `market.db` 用迁移标识匹配同目录的 `liquidations.db`，爆仓记录使用独立连接，两个分页索引按时间和 ID 升序写入，逆向读取最新记录。运维时两个文件须配套使用。已有压缩记录时不要启动不支持此格式的旧二进制。
 
-首次从独立行情库迁移时，先升级到兼容版本。以服务用户运行 `python3 deploy/migrate-market.py prepare /var/lib/liquidation-predictor`，保持服务运行。脚本在同一文件系统的 `.market-move` 中构建目标表，逐批对比原始列和解压后的内容，检查目标库，并通过触发器跟踪迁移期间的行变化。仅支持标准行情库结构，运行中不要并行清理、重建或改动库结构。准备完成后用同样参数把 `prepare` 换成 `catchup` 追平变化。停止 `liquidation-predictor.service` 后执行 `finish`，再启动服务。最终步骤会核对配对标识、同步尾部变化并切换文件。验证通过前保留 `.market-move/previous.db`，它是切换时原文件的链接。切换后新写入的数据只存在新库中，不能直接用旧库覆盖。核对新库数据、进程、读写和健康状态后再移除旧文件和准备标记。
+首次从独立行情库迁移时，先升级到兼容版本。以服务用户运行 `python3 deploy/migrate-market.py prepare /var/lib/liquidation-predictor`，保持服务运行。脚本在同一文件系统的 `.market-move` 中构建目标表，逐批对比原始列和解压后的内容，检查目标库，并通过触发器跟踪迁移期间的行变化。仅支持标准行情库结构，运行中不要并行清理、重建或改动库结构。准备完成后用同样参数把 `prepare` 换成 `catchup` 追平变化。标准发布流程重启服务时，`ExecStartPre` 会调用 `activate-ready`。只有已写入准备标记且两个目标文件都存在、独立爆仓库尚未启用时，才会在主进程启动前核对配对标识、同步尾部变化并切换文件。没有准备标记时直接跳过。若切换失败，服务仍可使用原库启动，须检查启动日志和两个库的配对标识，不能只看服务状态。验证通过前保留 `.market-move/previous.db`，它是切换时原文件的链接。切换后新写入的数据只存在新库中，不能直接用旧库覆盖。核对新库数据、进程、读写和健康状态后再移除旧文件和准备标记。
 
 ### 从统一库迁移到行情库
 

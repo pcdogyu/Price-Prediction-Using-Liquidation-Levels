@@ -14,6 +14,7 @@ EnvironmentFile=-/etc/tv-okx-bot/tv-okx-bot.env
 Environment=HOME=/var/lib/liquidation-predictor
 Environment=GOCACHE=/var/lib/liquidation-predictor/.cache/go-build
 Environment=GOMODCACHE=/var/lib/liquidation-predictor/go/pkg/mod
+ExecStartPre=-/usr/bin/python3 /opt/Price-Prediction-Using-Liquidation-Levels/source/deploy/migrate-market.py activate-ready /var/lib/liquidation-predictor
 ExecStart=/opt/Price-Prediction-Using-Liquidation-Levels/liquidation-predictor
 Restart=on-failure
 RestartSec=5

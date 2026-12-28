@@ -32,6 +32,8 @@ class TestMarketMove(unittest.TestCase):
             raw = json.dumps({"symbol": "ETHUSDT", "funding_rate": 0.000008, "extra": "abc" * 85}).encode()
             db.execute("INSERT INTO market_metrics VALUES('ETHUSDT',1,?)", (raw,))
             db.commit()
+            move["migrate"](directory, "activate-ready")
+            self.assertFalse((directory / "liquidations.db").exists())
             move["migrate"](directory, "prepare")
             db.executescript("""
                 INSERT INTO candles VALUES(1,13.25) ON CONFLICT(ts) DO UPDATE SET price=excluded.price;
@@ -43,7 +45,8 @@ class TestMarketMove(unittest.TestCase):
             db.execute("DELETE FROM liquidations WHERE id='B'")
             db.commit()
             db.close()
-            move["migrate"](directory, "finish")
+            move["migrate"](directory, "activate-ready")
+            move["migrate"](directory, "activate-ready")
             db = sqlite3.connect(directory / "market.db")
             self.assertEqual(db.execute("SELECT price FROM candles").fetchone()[0], 13.25)
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='liquidations'").fetchone())

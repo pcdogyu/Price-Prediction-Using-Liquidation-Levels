@@ -183,6 +183,14 @@ def migrate(directory, action):
     work = directory / ".market-move"
     events = directory / "liquidations.db"
     ready = work / "ready"
+    if action == "activate-ready":
+        # Run only at the normal service startup boundary, without a live
+        # application writer. Never start a migration or replace an active pair.
+        if events.exists() or not ready.is_file():
+            return
+        if not all((work / name).is_file() for name in ("market.db", "liquidations.db")):
+            raise RuntimeError("staging files incomplete")
+        action = "finish"
     if events.exists():
         raise RuntimeError("liquidations.db already exists")
     db = connect(source)
@@ -230,7 +238,7 @@ def migrate(directory, action):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("prepare", "catchup", "finish"))
+    parser.add_argument("action", choices=("prepare", "catchup", "finish", "activate-ready"))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
