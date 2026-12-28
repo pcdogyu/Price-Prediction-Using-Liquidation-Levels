@@ -1193,30 +1193,25 @@ func (s *Store) Liquidations(ctx context.Context, symbol string, from, before ti
 	if !from.Before(before) {
 		return out, false, nil
 	}
-	rows, err := s.market().QueryContext(ctx, `SELECT id,exchange,symbol,position_side,event_ts,received_ts,price,quantity,notional_usd,coverage
-		FROM liquidations WHERE exchange='binance' AND symbol=? AND event_ts>=? AND event_ts<? AND notional_usd>=?
-		ORDER BY event_ts DESC,id DESC LIMIT ?`, symbol, from.UTC().UnixMilli(), before.UTC().UnixMilli(), minimumUSD, limit+1)
-	if err != nil {
-		return nil, false, err
+	// Return the newest events in ascending order, releasing the shared
+	// connection between pages. This endpoint always requires a single pair.
+	if symbol == "" || symbol == "ALL" {
+		return out, false, nil
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var event domain.LiquidationEvent
-		var eventMS, receivedMS int64
-		if err = rows.Scan(&event.ID, &event.Exchange, &event.Symbol, &event.PositionSide, &eventMS, &receivedMS, &event.Price, &event.Quantity, &event.NotionalUSD, &event.Coverage); err != nil {
+	filter := domain.LiquidationFilter{Symbol: symbol, From: from, To: before, Minimum: minimumUSD, RowsOnly: true}
+	for len(out) < limit {
+		filter.Limit = min(500, limit-len(out))
+		page, err := s.LiquidationHistory(ctx, filter)
+		if err != nil {
 			return nil, false, err
 		}
-		event.EventTime = time.UnixMilli(eventMS).UTC()
-		event.ReceivedAt = time.UnixMilli(receivedMS).UTC()
-		out = append(out, event)
+		out = append(out, page.Rows...)
+		filter.Cursor = page.NextCursor
+		if filter.Cursor == "" {
+			break
+		}
 	}
-	if err = rows.Err(); err != nil {
-		return nil, false, err
-	}
-	truncated := len(out) > limit
-	if truncated {
-		out = out[:limit]
-	}
+	truncated := filter.Cursor != ""
 	for left, right := 0, len(out)-1; left < right; left, right = left+1, right-1 {
 		out[left], out[right] = out[right], out[left]
 	}

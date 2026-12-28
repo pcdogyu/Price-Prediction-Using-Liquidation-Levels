@@ -447,6 +447,11 @@ func TestMarketZeroMinimumAndCappedWindowHistory(t *testing.T) {
 			if want > 5000 {
 				want = 5000
 			}
+			for i, event := range view.Liquidations {
+				if event.ID != fmt.Sprintf("%s-%05d", symbol, count-want+i) {
+					t.Fatalf("unexpected chart event at index %d: %s", i, event.ID)
+				}
+			}
 			if w.Code != 200 || view.LiquidationMinimumUSD != 0 || len(view.Liquidations) != want || view.LiquidationsTruncated != (count > 5000) {
 				t.Fatalf("%s %s: status=%d events=%d truncated=%v minimum=%v", symbol, interval, w.Code, len(view.Liquidations), view.LiquidationsTruncated, view.LiquidationMinimumUSD)
 			}

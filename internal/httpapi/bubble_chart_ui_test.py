@@ -584,6 +584,17 @@ with sync_playwright() as playwright:
             page.locator("[data-measure="+mode+"]").click()
             expect(page.locator("[data-measure="+mode+"]")).to_have_attribute("aria-pressed","true")
         assert not errors, errors
+        assert page.evaluate("""() => {
+          const plot = svgNode('g', {});
+          const rows = Array.from({length:5001}, (_, i) => ({
+            id:String(i), event_time:'2026-01-01T00:00:00Z', price:100, notional_usd:100, position_side:'long'
+          }));
+          const result = drawLiquidationBubbles(plot,rows,[90,110],{x:()=>200},()=>150,50,950,24,500);
+          const p = result.points[0];
+          const canvas = plot.querySelector('canvas');
+          return !!canvas && !plot.querySelector('circle') && bubbleHits(p.x,p.y).length===5001 &&
+            canvas.getContext('2d').getImageData(p.x,p.y,1,1).data[3]>0;
+        }""")
         print("fills and measurement browser checks passed")
         browser.close()
         sys.exit(0)

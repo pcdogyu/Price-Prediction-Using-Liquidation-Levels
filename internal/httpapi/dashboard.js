@@ -895,7 +895,7 @@ const bubbleLoader = new window.BubbleChart.WindowLoader(json, rows => {
   chart.liquidations = mergeLiquidations(chart.liquidations, rows);
 }, state => {
   // Avoid rebuilding thousands of circles for every pagination response.
-  if (state.status === 'loading' && Date.now() - lastBubbleDraw < 500 && $('chart-context').textContent.includes('补齐中')) {
+  if (state.status === 'loading' && Date.now() - lastBubbleDraw < (state.loaded > 5000 ? 2000 : 500) && $('chart-context').textContent.includes('补齐中')) {
     $('chart-context').textContent = $('chart-context').textContent.replace(/ · (补齐中.*|窗口已补齐|等待数据)$/, '') + ' · 补齐中 · ' + state.pages + '页 / ' + state.loaded + '笔';
     return;
   }
@@ -1405,6 +1405,30 @@ function drawLiquidationBubbles(plot, events, range, scale, y, left, candleRight
   const offsets = { long: chart.liquidationLongOffset * pixelScale, short: chart.liquidationShortOffset * pixelScale };
   const result = window.BubbleChart.placements(events, range, { left, right: candleRight, top, bottom: plotBottom }, scale.x, y, offsets);
   bubbleHits = window.BubbleChart.hitIndex(result.points);
+  // Keep one hit target per event without allocating tens of thousands of
+  // SVG nodes on each redraw of a multi-week window. Trades stay above it.
+  if (result.points.length > 5000) {
+    const layer = svgNode('foreignObject', {x:0,y:0,width:dims.width,height:dims.height,'pointer-events':'none'});
+    const canvas = document.createElement('canvas');
+    canvas.width = dims.width;
+    canvas.height = dims.height;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.lineWidth = 1.5;
+      for (const point of result.points) {
+        const long = point.event.position_side === 'long';
+        ctx.fillStyle = long ? 'rgba(251,113,133,.38)' : 'rgba(45,212,191,.38)';
+        ctx.strokeStyle = long ? '#fb7185' : '#2dd4bf';
+        ctx.beginPath();
+        ctx.arc(point.x,point.y,point.radius,0,Math.PI*2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      layer.appendChild(canvas);
+      plot.appendChild(layer);
+      return result;
+    }
+  }
   result.points.forEach(point => {
     const color = point.event.position_side === 'long' ? '#fb7185' : '#2dd4bf';
     plot.appendChild(svgNode('circle', { cx: point.x, cy: point.y, r: liquidationRadius(point.event.notional_usd), fill: color, 'fill-opacity': .38, stroke: color, 'stroke-width': 1.5, 'data-event-id': point.event.id, 'data-event-price': point.event.price, 'data-liquidation-side': point.event.position_side }));
