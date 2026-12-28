@@ -3,6 +3,37 @@ const assert = require('node:assert/strict');
 const B = require('./bubble-chart.js');
 const event = (id, at = 1000, price = 100, side = 'long', symbol = 'ETHUSDT') => ({ id: String(id), exchange: 'binance', symbol, event_time: new Date(at).toISOString(), price, position_side: side, notional_usd: 1, quantity: .01 });
 
+test('individual executions stay on their own price/time even when labels collide', () => {
+  const fill = {symbol:'ETHUSDT', exchange:'binance', time:100, price:'0.0000312', effect:'open', side:'long', action:'buy', order_id:'shared'};
+  const markers = B.fillMarkers([{...fill,id:'1'}, {...fill,id:'1'}, {...fill,id:'2',effect:'add'}, {...fill,id:'3',time:300}], fill.symbol,
+    [{...fill, selected:true}]);
+  assert.equal(markers.length,3);
+  assert.ok(markers.every(m => m.selected));
+  assert.equal(B.fillLabel(markers[1]), '加多');
+  const layout = zoom => B.fillLayout(markers,[0,1],{start:0,end:400,x:t=>t*zoom},p=>p*1e6,{left:0,right:700,top:0,bottom:200});
+  const dense = layout(0.1);
+  assert.equal(dense.length,3);
+  assert.equal(dense.filter(p => p.label).length,1);
+  assert.equal(dense[0].x,10);
+  assert.ok(Math.abs(dense[0].py-31.2)<1e-6);
+  assert.equal(layout(2).filter(p=>p.label).length,2);
+  assert.match(dense[0].label.text,/0\.0000312/);
+});
+
+test('inclusive range measurement is direction independent and exposes missing candles', () => {
+  const candles = [0,1,2].map(i=>({time:new Date(i*60000).toISOString(),low:3000+i,high:3148+i}));
+  const r = B.measureCandles(candles,0,120000,60000);
+  assert.deepEqual(r,B.measureCandles(candles,120000,0,60000));
+  assert.equal(r.rise,5);
+  assert.equal(r.fall.toFixed(2),'-4.76');
+  assert.equal(r.count,3);
+  assert.equal(r.span,180000);
+  assert.equal(r.gap,false);
+  assert.equal(B.measureCandles([candles[0],candles[2]],0,120000,60000).gap,true);
+  assert.equal(B.measureCandles(candles,60000,60000,60000).count,1);
+  assert.equal(B.measureCandles([],0,0,60000),null);
+});
+
 test('candle range uses 10% padding, flat-price minimum span and valid candles only', () => {
   assert.deepEqual(B.candleRange([{ low: 90, high: 110 }]), [88, 112]);
   const flat = B.candleRange([{ low: 100, high: 100 }]);

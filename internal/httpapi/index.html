@@ -98,6 +98,16 @@ html.embedded-chart .legend-toggle[data-chart-preference-toggle],html.embedded-c
 .symbol-shortcuts button{padding:5px 8px;border-radius:8px;font-size:12px;white-space:nowrap}
 @media(max-width:620px){.symbol-shortcuts button{padding:5px 7px}}
 </style>
+<style>
+.measure-tools{justify-content:flex-start;gap:6px;padding:0 6px 8px;white-space:normal}
+.measure-tools output{font-size:13px;line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.measure-tools button[aria-pressed=true]{color:var(--text);border-color:var(--buy);background:color-mix(in srgb,var(--buy) 14%,var(--control-bg))}
+.measure-tools .rise{color:var(--buy)}.measure-tools .fall{color:var(--sell)}
+#market-chart.measuring{cursor:crosshair}
+#market-chart [data-trade-marker]{cursor:pointer;outline:none}
+#market-chart [data-trade-marker]:focus-visible circle{stroke:var(--text);stroke-width:3}
+html.embedded-chart .measure-tools{display:none}
+</style>
 </head>
 <body>
 {{NAV}}
@@ -137,11 +147,19 @@ html.embedded-chart .legend-toggle[data-chart-preference-toggle],html.embedded-c
         <button type="button" id="aggressive-signal-legend" class="legend-toggle" data-chart-preference-toggle="aggressive_signals" aria-pressed="true"><i class="dot" style="background:#38bdf8"></i>激多/激空 · 激进信号</button>
         <button type="button" id="steady-signal-legend" class="legend-toggle" data-chart-preference-toggle="steady_signals" aria-pressed="true"><i class="dot" style="background:#1d4ed8"></i>稳多/稳空 · 稳健信号</button>
         <button type="button" id="value-area-signal-legend" class="legend-toggle" data-chart-preference-toggle="value_area_signals" aria-pressed="true"><i class="dot" style="background:#38bdf8"></i>区多/区空 · 价值区信号</button>
-        <button type="button" id="trade-marker-legend" class="legend-toggle" data-chart-preference-toggle="actual_trades" aria-pressed="true">实际成交 · Entry / Close Long / Short · TP / SL · 持仓中</button>
+        <button type="button" id="trade-marker-legend" class="legend-toggle" data-chart-preference-toggle="actual_trades" aria-pressed="true">实际成交 · 开仓 / 加仓 / 减仓 / 平仓</button>
         <span id="chart-signal-preference-status" class="legend-preference-status" role="status" aria-live="polite"></span>
       </div>
     </div>
     <div class="chart-toolbar"><div id="intervals" class="intervals" aria-label="K线周期"><button type="button" data-interval="1m">1m</button><button type="button" data-interval="2m">2m</button><button type="button" data-interval="3m">3m</button><button type="button" data-interval="5m">5m</button><button type="button" data-interval="15m" class="active">15m</button><button type="button" data-interval="30m">30m</button><button type="button" data-interval="1h">1h</button><button type="button" data-interval="4h">4h</button><button type="button" data-interval="8h">8h</button><button type="button" data-interval="12h">12h</button><button type="button" data-interval="24h">24h</button><div class="bubble-filter-control" role="group" aria-label="清算金额过滤"><label for="liquidation-minimum">金额 ≥</label><input id="liquidation-minimum" type="number" min="0" step="any" inputmode="decimal" value="0" aria-label="清算金额过滤阈值"><span>USD</span><button id="market-backfill" type="button" aria-busy="false" aria-live="polite" aria-label="回补当前显示的K线">回补K线</button><button id="liquidation-minimum-apply" type="button">应用</button></div></div><div class="chart-actions"><span id="new-data" class="new-data hidden">有新数据</span><button id="bubble-retry" class="hidden" type="button">重试气泡加载</button><div class="bubble-offset-control" role="group" aria-label="清算气泡偏移"><label for="liquidation-long-offset">多单下移 <input id="liquidation-long-offset" type="number" min="0" max="200" step="1" inputmode="numeric" value="20" aria-label="多单下移像素"></label><span>px</span><label for="liquidation-short-offset">空单上移 <input id="liquidation-short-offset" type="number" min="0" max="200" step="1" inputmode="numeric" value="20" aria-label="空单上移像素"></label><span>px</span></div><button id="chart-latest" type="button">回到最新</button><button id="chart-reset" type="button">重置缩放</button><div class="chart-size-control"><label for="chart-height">图表高度</label><input id="chart-height" type="number" min="320" max="1600" step="10" inputmode="numeric" aria-label="图表高度（像素）"><span>px</span><button id="chart-height-apply" type="button">应用</button><button id="chart-height-auto" type="button">自动</button></div></div></div>
+    <div class="chart-actions measure-tools" role="group" aria-label="K线测量">
+      <button type="button" data-measure="pan" class="active" aria-pressed="true">平移</button>
+      <button type="button" data-measure="manual" aria-pressed="false">手动测量</button>
+      <button type="button" data-measure="range" aria-pressed="false">区间测量</button>
+      <button type="button" id="measure-clear" disabled>清除</button>
+      <button type="button" id="fill-retry" class="hidden">刷新成交</button>
+      <output id="measure-result" aria-live="polite"></output>
+    </div>
     <div class="chart-wrap"><svg id="market-chart" viewBox="0 0 1740 560" preserveAspectRatio="none" aria-label="K线、成交量分布、清算价格分布和多空清算 Top 3 价格"></svg><div id="chart-resize-handle" class="chart-resize-handle" role="separator" aria-orientation="horizontal" aria-label="拖动调整K线图高度" tabindex="0" title="拖动调整K线图高度"></div></div>
    <div id="market-backfill-state" class="subtle" aria-live="polite"></div>
    </section>

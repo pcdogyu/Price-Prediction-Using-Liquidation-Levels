@@ -82,7 +82,13 @@ const tradeView = {
   markers: [],
   referenceMarkers: [],
   historyRows: [],
-  openHistoryCount: 0,
+  days: 0,
+  requestedDays: 30,
+  since: 0,
+  controller: null,
+  syncTimer: 0,
+  syncTries: 0,
+  warning: '',
   historyLoaded: false,
   historyComplete: false,
   historyLoading: false,
@@ -238,45 +244,9 @@ async function tvbotJSON(path, options = {}) {
   return body;
 }
 
-function tradeMarkerKey(marker) {
-  return [
-    normalizeTradeExchange(marker && marker.exchange),
-    String(marker && marker.symbol || ''),
-    String(marker && marker.side || ''),
-    String(marker && marker.phase || ''),
-    String(marker && marker.time || ''),
-    String(marker && marker.price || ''),
-    String(marker && marker.order_id || ''),
-    String(marker && marker.trade_id || '')
-  ].join('|');
-}
-
-function mergeTradeMarkers(...groups) {
-  const merged = new Map();
-  groups.flat().forEach(marker => {
-    if (!marker || !Number.isFinite(marker.time) || !Number.isFinite(marker.price)) return;
-    const key = tradeMarkerKey(marker);
-    const previous = merged.get(key);
-    if (!previous) {
-      merged.set(key, marker);
-      return;
-    }
-    const combined = Object.assign({}, previous, marker, { selected: previous.selected || marker.selected === true });
-    if (previous.actual_order === true && marker.actual_order !== true) {
-      combined.operation = previous.operation;
-      combined.operation_source = previous.operation_source;
-    }
-    combined.open_position = previous.open_position === true || marker.open_position === true;
-    merged.set(key, combined);
-  });
-  return Array.from(merged.values()).sort((a, b) => a.time - b.time || String(a.id || '').localeCompare(String(b.id || '')));
-}
-
 function refreshTradeMarkers() {
-  const historyMarkers = window.BubbleChart.normalizeTradeMarkers(tradeView.historyRows, symbol);
-  const referenceMarkers = tradeView.referenceMarkers.filter(marker => marker.symbol === symbol);
-  tradeView.markers = mergeTradeMarkers(historyMarkers, referenceMarkers);
-  tradeView.enabled = tradeView.historyLoaded || tradeView.markers.length > 0;
+  tradeView.markers = window.BubbleChart.fillMarkers(tradeView.historyRows, symbol, tradeView.referenceMarkers);
+  tradeView.enabled = tradeView.historyLoaded || tradeView.referenceMarkers.length > 0;
 }
 
 function tradeViewError() {
@@ -349,86 +319,97 @@ function loadTradeView() {
 
 loadTradeView();
 
-async function loadHistoricalTradeView() {
-  if (embeddedChart || tradeView.historyComplete || tradeView.historyLoading) return;
-  tradeView.historyLoading = true;
-  tradeView.historyError = '';
+function resetTradeHistory() {
+  tradeView.controller?.abort();
+  $('fill-retry').disabled = false;
+  $('fill-retry').setAttribute('aria-busy','false');
+  $('fill-retry').classList.add('hidden');
+  clearTimeout(tradeView.historyRetryTimer);
+  clearTimeout(tradeView.syncTimer);
+  Object.assign(tradeView, {historyRows:[], days:0, requestedDays:30, since:0, controller:null,
+    historyLoading:false, historyLoaded:false, historyComplete:false, historyError:'', warning:'',
+    historyRetryTimer:0, historyRetryCount:0, syncTimer:0, syncTries:0});
+  refreshTradeMarkers();
+}
+
+function requestOlderFills(start) {
+  if (embeddedChart || !tradeView.since || start >= tradeView.since || tradeView.requestedDays === 90) return;
+  tradeView.requestedDays = 90;
+  if (!tradeView.historyLoading && !tradeView.historyError) queueMicrotask(() => loadHistoricalTradeView());
+}
+
+async function loadHistoricalTradeView(recheck = false) {
+  if (embeddedChart || tradeView.historyLoading || (!recheck && tradeView.days >= tradeView.requestedDays)) return;
+  clearTimeout(tradeView.syncTimer);
+  clearTimeout(tradeView.historyRetryTimer);
+  const controller = new AbortController();
+  const current = () => tradeView.controller === controller;
+  const days = tradeView.requestedDays;
+  const extending = !recheck && tradeView.days === 30 && days === 90;
+  const query = new URLSearchParams({symbol, price_days:1, pnl_days:days, page_size:1000});
+  if (tradeView.exchange) query.set('exchange',tradeView.exchange);
+  if (extending) query.set('before_ms',tradeView.since);
+  Object.assign(tradeView, {controller, historyLoading:true, historyComplete:false, historyError:''});
+  $('fill-retry').disabled = true;
+  $('fill-retry').setAttribute('aria-busy','true');
   showFailures(lastFailures);
-  try {
-    const pageSize = 100;
-    const query = 'price_days=1&pnl_days=30';
-    const exchangeMatches = row => !tradeView.exchange || normalizeTradeExchange(row?.exchange) === tradeView.exchange;
-    const appendRows = (rows, kind, page = 1) => {
-      if (!Array.isArray(rows)) return;
-      const offset = (Math.max(1, page) - 1) * pageSize;
-      const merged = new Map(tradeView.historyRows.map((row, index) => [
-        (row?.open_position === true ? 'open' : 'closed') + ':' + String(row?.row_key || row?.key || index), row
-      ]));
-      rows.forEach((row, index) => {
-        const rowKey = String(row?.row_key || row?.key || kind + ':' + (offset + index));
-        const normalized = Object.assign({}, row, { row_key: rowKey, open_position: kind === 'open' });
-        if (exchangeMatches(normalized)) merged.set(kind + ':' + rowKey, normalized);
-      });
-      tradeView.historyRows = Array.from(merged.values());
-      tradeView.historyLoaded = true;
-      refreshTradeMarkers();
-      if (cache.market) draw(cache.market, cache.map, cache.signal, cache.volume);
-    };
-
-    const firstPagePromise = tvbotJSON('analysis/trades?' + query + '&page=1&page_size=' + pageSize);
-    const openResultPromise = tvbotJSON('analysis/open-positions?' + query)
-      .then(packet => ({ packet }), error => ({ error }));
-    const firstPage = await firstPagePromise;
-    const pageCount = Math.max(1, Number(firstPage?.total_pages) || 1);
-    // Draw the first page immediately so the visible chart does not wait for
-    // every historical page to finish fetching.
-    appendRows(firstPage?.trades, 'closed', 1);
-
-    const openResult = await openResultPromise;
-    if (openResult.error) throw openResult.error;
-    const openRows = Array.isArray(openResult.packet?.positions) ? openResult.packet.positions : [];
-    tradeView.openHistoryCount = openRows.filter(exchangeMatches).length;
-    appendRows(openRows, 'open');
-
-    for (let start = 2; start <= pageCount; start += 10) {
-      const pages = Array.from({ length: Math.min(10, pageCount - start + 1) }, (_, index) => start + index);
-      const results = await Promise.allSettled(pages.map(async page => {
-        const packet = await tvbotJSON('analysis/trades?' + query + '&page=' + page + '&page_size=' + pageSize);
-        appendRows(packet?.trades, 'closed', page);
-      }));
-      const failed = results.find(result => result.status === 'rejected');
-      if (failed) throw failed.reason;
-    }
-
-    tradeView.historyComplete = true;
-    tradeView.historyLoaded = true;
-    tradeView.historyError = '';
-    tradeView.historyRetryCount = 0;
-    if (tradeView.historyRetryTimer) {
-      clearTimeout(tradeView.historyRetryTimer);
-      tradeView.historyRetryTimer = 0;
-    }
-    refreshTradeMarkers();
-  } catch (error) {
-    if (error?.name !== 'AbortError') {
-      const message = error.message || '历史交易数据不可用';
-      const retryDelay = historicalTradeRetryDelay(error);
-      tradeView.historyError = retryDelay
-        ? message + '（' + Math.ceil(retryDelay / 1000) + ' 秒后自动重试）'
-        : message;
-      if (retryDelay) {
-        clearTimeout(tradeView.historyRetryTimer);
-        tradeView.historyRetryTimer = setTimeout(() => {
-          tradeView.historyRetryTimer = 0;
-          loadHistoricalTradeView();
-        }, retryDelay);
-      }
-    }
-  } finally {
-    tradeView.historyLoading = false;
+  const render = () => {
     refreshTradeMarkers();
     if (cache.market) draw(cache.market, cache.map, cache.signal, cache.volume);
-    showFailures(lastFailures);
+  };
+  try {
+    const fetchPage = async page => {
+      query.set('page', page);
+      const data = await tvbotJSON('analysis/chart-fills?' + query, {signal:controller.signal});
+      if (!Array.isArray(data?.fills) || !Number.isInteger(data.total_pages) || !(data.since_ms > 0)) throw new Error('逐笔成交响应不完整');
+      return data;
+    };
+    const first = await fetchPage(1);
+    if (!current()) return;
+    query.set('before_ms', first.until_ms);
+    const loaded = new Map((extending ? tradeView.historyRows : []).map(row => [row.id,row]));
+    const append = data => data.fills.forEach(row => loaded.set(row.id,row));
+    append(first);
+    if (!tradeView.historyLoaded) {
+      tradeView.historyRows = [...loaded.values()];
+      tradeView.historyLoaded = true;
+      render();
+    }
+    for (let page=2; page<=first.total_pages; page+=3) {
+      const batch = Array.from({length: Math.min(3, first.total_pages-page+1)}, (_,i) => fetchPage(page+i));
+      const packets = await Promise.all(batch);
+      if (!current()) return;
+      packets.forEach(append);
+    }
+    if (Number.isInteger(first.total) && loaded.size !== first.total + (extending ? tradeView.historyRows.length : 0)) {
+      throw new TypeError('分页期间成交记录已更新');
+    }
+    tradeView.historyRows = [...loaded.values()];
+    tradeView.historyComplete = true;
+    tradeView.historyRetryCount = 0;
+    tradeView.days = days;
+    tradeView.since = first.since_ms;
+    tradeView.warning = first.partial ? '近' + days + '天部分成交数据可能缺失' : first.syncing ? '成交同步中，暂显示缓存' : '';
+    if ((first.syncing || first.partial) && tradeView.syncTries++ < 5) {
+      tradeView.syncTimer = setTimeout(() => loadHistoricalTradeView(true), 15000);
+    } else if (!tradeView.warning) tradeView.syncTries = 0;
+  } catch (error) {
+    if (!current() || error?.name === 'AbortError') return;
+    controller.abort();
+    const delay = historicalTradeRetryDelay(error);
+    tradeView.historyError = (extending ? '31–90 天' : '近' + days + '天') + '成交加载失败 · ' + error.message +
+      (delay ? '（' + Math.ceil(delay/1000) + ' 秒后重试）' : '');
+    if (delay) tradeView.historyRetryTimer = setTimeout(() => loadHistoricalTradeView(recheck),delay);
+  } finally {
+    if (current()) {
+      tradeView.historyLoading = false;
+      $('fill-retry').disabled = false;
+      $('fill-retry').setAttribute('aria-busy','false');
+      $('fill-retry').classList.toggle('hidden', !tradeView.historyError && !tradeView.warning);
+      render();
+      showFailures(lastFailures);
+      if (!tradeView.historyError && tradeView.days < tradeView.requestedDays) queueMicrotask(() => loadHistoricalTradeView());
+    }
   }
 }
 
@@ -619,12 +600,13 @@ function activateSymbol(next) {
     if (input) input.value = symbol;
     return;
   }
+  selectMeasureMode('pan',true);
   symbol = next;
   document.querySelectorAll('button[data-symbol]').forEach(item => item.classList.toggle('active', item.dataset.symbol === symbol));
   const input = $('symbol-search');
   if (input) input.value = symbol;
   cache.signal = cache.map = cache.market = cache.volume = null;
-  refreshTradeMarkers();
+  resetTradeHistory();
   tradeView.focusAt = NaN;
   tradeView.referenceError = '';
   resetChartState({ cancelBackfill: true });
@@ -1462,29 +1444,46 @@ function tradeMarkerTip(marker) {
     if (marker.filter_reason) details.push('过滤原因 ' + marker.filter_reason);
     return (typeLabels[marker.kind] || '历史报警') + ' · ' + (marker.side === 'short' ? '空单' : '多单') + '\n时间 ' + when(marker.time_iso) + '\n参考价 ' + money(marker.price) + (details.length ? '\n' + details.join('\n') : '') + '\n来源：报警历史记录';
   }
-  const operation = String(marker.operation || (marker.phase === 'entry' ? 'open' : 'close')).toLowerCase();
-  const markerLabel = typeof window.BubbleChart.tradeMarkerLabel === 'function'
-    ? window.BubbleChart.tradeMarkerLabel(marker)
-    : (marker.phase === 'entry' ? '开' : operation === 'take_profit' ? '止盈' : operation === 'stop_loss' ? '止损' : '平') + (marker.side === 'short' ? '空' : '多');
-  const source = String(marker.operation_source || '').toLowerCase();
-  const sourceLabel = source === 'manual' ? '手动' : source === 'auto' ? '自动' : source === 'monitor' ? '成交监听' : source === 'exchange' ? '成交' : source === 'mixed' ? '多种' : '';
-  const action = marker.action === 'buy' ? '买入' : '卖出';
-  const side = marker.side === 'long' ? '多单' : '空单';
-  const details = [];
-  if (marker.order_id) details.push('订单号 ' + marker.order_id);
-  if (marker.trade_id) details.push('成交号 ' + marker.trade_id);
-  if (marker.quantity) details.push('成交量 ' + marker.quantity);
-  if (marker.notional_usdt) details.push('名义USDT金额 ' + marker.notional_usdt);
-  if (marker.margin_usdt) details.push('保证金USDT金额 ' + marker.margin_usdt);
-  if (marker.collapsed_count > 1) details.push('同K线合并 ' + marker.collapsed_count + '个点位');
-  if (marker.fill_pnl) details.push('成交盈亏 ' + marker.fill_pnl);
-  if (marker.net_pnl) details.push('净盈亏 ' + marker.net_pnl);
-  if (marker.fee) details.push('手续费 ' + marker.fee + (marker.fee_ccy ? ' ' + marker.fee_ccy : ''));
-  if (marker.open_position && marker.phase === 'entry') details.push('状态 持仓中');
-  return tradeExchangeLabel(marker.exchange || tradeView.exchange) + ' 下单信息 · ' + (sourceLabel ? sourceLabel + ' ' : '') + markerLabel + ' ' + action + '\n时间 ' + when(marker.time_iso) + '\n价格 ' + money(marker.price) + '\n方向 ' + side + (details.length ? '\n' + details.join('\n') : '') + (marker.selected ? '\n当前点击记录' : '');
+  const source = {manual:'手动',auto:'机器人',monitor:'成交监听'}[marker.source] || '来源未确认';
+  const action = marker.action === 'buy' ? '买入' : marker.action === 'sell' ? '卖出' : '方向未确认';
+  const reason = {take_profit:' · 止盈',stop_loss:' · 止损'}[marker.operation] || '';
+  return [tradeExchangeLabel(marker.exchange) + ' 实际成交 · ' + window.BubbleChart.fillLabel(marker) + ' · ' + action + reason,
+    '时间 ' + when(marker.time) + '.' + String(marker.time % 1000).padStart(3,'0'),
+    '价格 ' + marker.rawPrice + '　数量 ' + marker.quantity, '来源 ' + source,
+    marker.effect === 'exit' && '期初仓位不足以区分减仓或全部平仓',
+    marker.closed && '平仓量 ' + marker.closed + '　反向开仓量 ' + marker.opened,
+    marker.order_id && '订单号 ' + marker.order_id, marker.trade_id && '成交号 ' + marker.trade_id,
+    marker.selected && '当前点击记录'].filter(Boolean).join('\n');
+}
+
+function drawFills(plot, points) {
+  // Index only nearby points when the pointer actually hits an execution.
+  const groups = new Map();
+  points.forEach(({marker,x,py,label}) => {
+    const color = marker.effect === 'reverse' ? '#a78bfa' : marker.phase === 'exit' ? '#f5c400' : marker.side === 'short' ? '#fb7185' : '#2dd4bf';
+    const tip = tradeMarkerTip(marker);
+    const group = svgNode('g', {'data-trade-marker':marker.id, 'data-tip':tip, role:'img', 'aria-label':tip, tabindex:0});
+    const cell = Math.round(x/10) + ':' + Math.round(py/10);
+    if (!groups.has(cell)) groups.set(cell,[]);
+    const neighbors = groups.get(cell);
+    neighbors.push(tip);
+    group.fillTips = neighbors;
+    if (label) {
+      const {cx,cy,width,text} = label;
+      group.append(svgNode('line',{x1:x,y1:py,x2:cx,y2:cy,stroke:color,'stroke-width':1.2}),
+        svgNode('rect',{x:cx-width/2,y:cy-10,width,height:20,rx:5,fill:color}),
+        svgNode('text',{x:cx,y:cy+4,'text-anchor':'middle','font-size':11,'font-weight':700,fill:'#07141d'},text));
+    }
+    const sign = marker.action === 'buy' ? 1 : -1;
+    group.append(svgNode('circle',{cx:x,cy:py,r:7,fill:color,stroke:marker.selected?'#f8fafc':'#07141d','stroke-width':marker.selected?3:1}),
+      svgNode('path',{d:'M'+x+' '+(py-4*sign)+'l4 '+7*sign+'h-8Z',fill:'#07141d','pointer-events':'none'}));
+    plot.appendChild(group);
+  });
 }
 
 function drawTradeMarkers(plot, markers, range, scale, y, left, candleRight, top, plotBottom) {
+  const fills = markers.filter(m => m.actual_order);
+  markers = markers.filter(m => !m.actual_order);
   const interval = intervalMilliseconds[chart.interval] || 900000;
   const collapsed = window.BubbleChart.keepFirstVisibleValueAreaLongOpen(
     window.BubbleChart.collapseTradeMarkers(markers, interval), range, scale
@@ -1509,13 +1508,15 @@ function drawTradeMarkers(plot, markers, range, scale, y, left, candleRight, top
   const signalMarkers = collapsed.filter(marker => marker.phase === 'signal');
   const alertMarkers = collapsed.filter(marker => marker.phase === 'alert');
   const alertSignalMarkers = collapsed.filter(marker => marker.phase === 'alert_signal');
-  const tradeMarkers = collapsed.filter(marker => !['signal', 'alert', 'alert_signal'].includes(marker.phase));
+  const points = window.BubbleChart.fillLayout(fills, range, scale, y, {left,right:candleRight,top,bottom:plotBottom},layout.markers.map(item => item.box));
+
   const visibleSignals = layout.markers.filter(item => item.marker.phase === 'signal').length;
   const visibleAlerts = layout.markers.filter(item => item.marker.phase === 'alert').length;
   const visibleAlertSignals = layout.markers.filter(item => item.marker.phase === 'alert_signal').length;
-  const visibleTrades = layout.markers.length - visibleSignals - visibleAlerts - visibleAlertSignals;
+
   return {
-    trade: { visible: visibleTrades, outside: tradeMarkers.length - visibleTrades },
+    points,
+    trade: { visible: points.length, outside: fills.length - points.length },
     signal: { visible: visibleSignals, outside: signalMarkers.length - visibleSignals },
     alert: { visible: visibleAlerts, outside: alertMarkers.length - visibleAlerts },
     alertSignal: { visible: visibleAlertSignals, outside: alertSignalMarkers.length - visibleAlertSignals }
@@ -1602,6 +1603,7 @@ function draw(view, map, signal, volume) {
   map = liquidationMapAtCurrentPrice(map, currentPrice);
   const svg = $('market-chart');
   svg.replaceChildren();
+  measure.view = null;
   const candles = visibleCandles();
   const renderedVolume = embeddedChart ? null : window.BubbleChart.currentSessionVolume(volume, symbol, Date.now());
   scheduleVolumeReset(renderedVolume ? Date.parse(renderedVolume.next_reset) : 0);
@@ -1677,6 +1679,7 @@ function draw(view, map, signal, volume) {
   svg.appendChild(svgNode('line', { x1: liquidationOverlayLeft - 4, y1: top, x2: liquidationOverlayLeft - 4, y2: plotBottom, stroke: '#315064', 'stroke-width': 1 }));
   svg.appendChild(svgNode('line', { x1: profileRight, y1: top, x2: profileRight, y2: plotBottom, stroke: '#527083', 'stroke-width': 1 }));
   const timeScale = chartTimeScale(candles, left, candleRight);
+  requestOlderFills(timeScale.start);
   svg.setAttribute('data-window-start', new Date(timeScale.start).toISOString());
   svg.setAttribute('data-window-end', new Date(timeScale.end).toISOString());
   if (timeScale) drawTimeGrid(svg, timeScale, top, plotBottom, height - 17, left, candleRight);
@@ -1746,7 +1749,7 @@ function draw(view, map, signal, volume) {
       ? ' · 最近30天历史预警 ' + visibleAlertRows.length + '条 / 屏内 ' + alertMarkers.visible + '组 · 策略信号 ' + visibleAlertSignalRows.length + '条 / 屏内 ' + alertSignalMarkers.visible + '组' + (historicalAlertView.truncated ? ' · 仅显示最近100条' : '')
       : '';
   const liquidationFilterText = chart.liquidationMinimumUSD > 0 ? ' · 金额≥$' + compact(chart.liquidationMinimumUSD) : '';
-  $('chart-context').textContent = context + liquidationFilterText + ' · 窗口已加载 ' + windowLiquidations.length + '笔 · 屏内气泡 ' + bubbles.points.length + '笔' + (bubbles.outside ? ' · 价格视野外 ' + bubbles.outside + '笔' : '') + tradeText + signalText + alertText + ' · ' + loadState;
+  $('chart-context').textContent = context + liquidationFilterText + ' · 窗口已加载 ' + windowLiquidations.length + '笔 · 屏内气泡 ' + bubbles.points.length + '笔' + (bubbles.outside ? ' · 价格视野外 ' + bubbles.outside + '笔' : '') + tradeText + (tradeView.warning ? ' · ' + tradeView.warning : '') + (tradeView.days === 90 && timeScale.start < tradeView.since ? ' · 成交仅显示近90天' : '') + signalText + alertText + ' · ' + loadState;
   if (!embeddedChart && bins.length) {
     const maximum = Math.max(...bins.map(item => item.total_usd), 1);
     const binWidth = map?.bin_width || (high - low) / Math.max(1, bins.length);
@@ -1839,6 +1842,11 @@ function draw(view, map, signal, volume) {
     drawLiquidationBiasArrow(svg, plot, map, currentPrice, y, low, high, layout);
     drawLiquidationRankLabels(svg, map, low, high, y, top, plotBottom, layout);
   }
+  if (!embeddedChart) {
+    drawFills(svg, markerCounts.points);
+    measure.view = {scale:timeScale, candles, y, low, high, left, candleRight, top, plotBottom};
+    renderMeasurement();
+  }
   bindTips(svg);
 }
 
@@ -1847,13 +1855,31 @@ function bindTips(svg) {
   chartTipsBound = true;
   const tooltip = $('tooltip');
   const hideSoon = () => { clearTimeout(tooltipHideTimer); tooltipHideTimer = setTimeout(() => { tooltip.style.display = 'none'; }, 200); };
+  const showFill = (element, x, y) => {
+    clearTimeout(tooltipHideTimer);
+    const tips = element.fillTips;
+    tooltip.textContent = tips.length > 1 ? '附近 ' + tips.length + ' 笔成交（滚动查看）\n\n' + tips.join('\n\n') : tips[0];
+    tooltip.style.display = 'block';
+    tooltip.style.left = Math.max(8,Math.min(innerWidth-tooltip.offsetWidth-8,x+12))+'px';
+    tooltip.style.top = Math.max(8,Math.min(innerHeight-tooltip.offsetHeight-8,y+12))+'px';
+  };
+  const inspect = event => {
+    const element = event.target.closest('[data-trade-marker]');
+    if (!element || measure.mode !== 'pan') return;
+    const rect = element.querySelector('circle').getBoundingClientRect();
+    showFill(element,rect.right,rect.top);
+  };
+  svg.addEventListener('focusin',inspect);
+  svg.addEventListener('focusout',hideSoon);
+  svg.addEventListener('click',inspect);
   svg.addEventListener('pointermove', event => {
-    if (chart.drag) { tooltip.style.display = 'none'; return; }
+    if (chart.drag || measure.mode !== 'pan') { tooltip.style.display = 'none'; return; }
     const tradeElement = event.target.closest('[data-trade-marker]');
-    const element = tradeElement || event.target.closest('[data-tip]');
+    if (tradeElement) return showFill(tradeElement,event.clientX,event.clientY);
+    const element = event.target.closest('[data-tip]');
     const point = svgPoint(event);
     const overlayElement = event.target.closest('[data-liquidation-overlay], [data-liquidation-rank], [data-wall], [data-volume-bar]');
-    const overlapping = tradeElement || overlayElement ? [] : (point.x >= dims.left && point.x <= dims.candleRight ? bubbleHits(point.x, point.y) : []);
+    const overlapping = overlayElement ? [] : (point.x >= dims.left && point.x <= dims.candleRight ? bubbleHits(point.x, point.y) : []);
     if (!element && !overlapping.length) { hideSoon(); return; }
     clearTimeout(tooltipHideTimer);
     tooltip.textContent = overlapping.length ? (overlapping.length > 1 ? '此处重叠 ' + overlapping.length + '笔（滚动查看）\n\n' : '') + overlapping.map(bubbleTip).join('\n\n') + '\n\n覆盖：本服务采集的 Binance 强平采样流，每交易对每秒最近一笔' : element.getAttribute('data-tip');
@@ -2565,11 +2591,138 @@ function installChartSizeControls() {
   });
 }
 
+const measure = {mode:'pan', view:null, selection:null, pointer:null};
+const measureNumber = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:10});
+const measurePct = n => (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+
+function selectMeasureMode(mode, clear = false) {
+  if (clear || measure.selection?.pending) measure.selection = null;
+  measure.pointer = null;
+  measure.mode = mode;
+  $('market-chart').classList.toggle('measuring',mode !== 'pan');
+  $('tooltip').style.display = 'none';
+  document.querySelectorAll('[data-measure]').forEach(button => {
+    const active = button.dataset.measure === mode;
+    button.classList.toggle('active',active);
+    button.setAttribute('aria-pressed',String(active));
+  });
+  renderMeasurement();
+}
+
+function measurementPoint(point) {
+  const {scale,candles,top,plotBottom,low,high,left,candleRight,y} = measure.view;
+  const x = Math.max(left,Math.min(candleRight-0.001,point.x));
+  const time = scale.start + Math.floor((x-left)/scale.step)*scale.duration;
+  const candle = candles.find(c => Date.parse(c.time) === time);
+  const py = Math.max(top,Math.min(plotBottom,point.y));
+  let price = high-(py-top)/(plotBottom-top)*(high-low);
+  if (candle && measure.mode === 'manual') {
+    const near = Math.abs(y(candle.high)-py) <= Math.abs(y(candle.low)-py) ? candle.high : candle.low;
+    if (Math.abs(y(near)-py) <= 12) price = near;
+  }
+  return {time,price};
+}
+
+function renderMeasurement() {
+  const svg = $('market-chart'), out = $('measure-result'), sel = measure.selection, view = measure.view;
+  $('measure-overlay')?.remove();
+  $('measure-clear').disabled = !sel;
+  if (!sel || !view) {
+    out.textContent = measure.mode === 'manual' ? '点选起点和终点，靠近影线自动吸附 · Esc 退出' :
+      measure.mode === 'range' ? '拖选 K 线，查看区间高低点和双向涨跌幅 · Esc 退出' : '';
+    return;
+  }
+  const {scale,y,left,candleRight,top,plotBottom} = view;
+  const x = t => scale.x(t + scale.duration/2);
+  const overlay = svgNode('g',{id:'measure-overlay','pointer-events':'none'});
+  const clip = svgNode('clipPath',{id:'measure-clip'});
+  clip.appendChild(svgNode('rect',{x:left,y:top,width:candleRight-left,height:plotBottom-top}));
+  const plot = svgNode('g',{'clip-path':'url(#measure-clip)'});
+  overlay.append(clip,plot);
+  svg.appendChild(overlay);
+  const fmt = price => measureNumber.format(price);
+  const dot = (time,price,color) => plot.appendChild(svgNode('circle',{cx:x(time),cy:y(price),r:5,fill:color,stroke:'#07141d','stroke-width':1.5}));
+  const {a,b} = sel;
+  out.replaceChildren();
+  const indicator = (title, value) => {
+    const tag = document.createElement('strong');
+    tag.className = value < 0 ? 'fall' : 'rise';
+    tag.textContent = title + measurePct(value);
+    out.append('　',tag);
+  };
+  if (sel.mode === 'manual') {
+    const delta = b.price-a.price;
+    const color = delta<0 ? '#fb7185' : '#2dd4bf';
+    plot.appendChild(svgNode('line',{x1:x(a.time),x2:x(b.time),y1:y(a.price),y2:y(b.price),stroke:color,'stroke-width':2,'stroke-dasharray':sel.pending?'5 3':'none'}));
+    dot(a.time,a.price,color);
+    dot(b.time,b.price,color);
+    out.append(fmt(a.price)+' → '+fmt(b.price)+'　价差 '+(delta>0?'+':'')+fmt(delta));
+    if (a.price>0) indicator('',delta/a.price*100);
+    if (sel.pending) out.append('　点选终点');
+    return;
+  }
+  const r = window.BubbleChart.measureCandles(chart.candles,a.time,b.time,scale.duration);
+  if (!r) { out.textContent = '选区内缺少 K 线'; return; }
+  const start = scale.x(r.first), end = scale.x(r.last+scale.duration);
+  plot.appendChild(svgNode('rect',{x:start,y:y(r.high),width:end-start,height:Math.max(1,y(r.low)-y(r.high)),
+    fill:'#38bdf8','fill-opacity':0.13,stroke:'#38bdf8','stroke-dasharray':'5 3'}));
+  dot(r.highTime,r.high,'#2dd4bf');
+  dot(r.lowTime,r.low,'#fb7185');
+  const minutes = r.span/60000;
+  const span = (minutes>=60 ? Math.floor(minutes/60)+'小时' : '') + (minutes%60 ? minutes%60+'分钟' : '');
+  out.append('高 '+fmt(r.high)+'　低 '+fmt(r.low)+'　价差 '+fmt(r.delta));
+  indicator('低→高 ',r.rise);
+  indicator('高→低 ',r.fall);
+  out.append('　'+r.count+' 根 · '+span+(r.gap?' · 缺少 K 线，结果不完整':'')+(r.live?' · 含未收盘 K 线':''));
+}
+
+function installMeasurement(svg) {
+  document.querySelectorAll('[data-measure]').forEach(button => button.addEventListener('click',() => selectMeasureMode(button.dataset.measure)));
+  $('measure-clear').addEventListener('click',() => selectMeasureMode(measure.mode,true));
+  document.addEventListener('keydown',event => {
+    if (event.key === 'Escape' && measure.mode !== 'pan') selectMeasureMode('pan',true);
+  });
+  svg.addEventListener('pointerdown',event => {
+    if (measure.mode === 'pan' || !measure.view || event.button !== 0 || !event.isPrimary) return;
+    const p = svgPoint(event), v = measure.view;
+    if (p.x<v.left || p.x>v.candleRight || p.y<v.top || p.y>v.plotBottom) return;
+    event.preventDefault();
+    const point = measurementPoint(p);
+    const second = measure.mode === 'manual' && measure.selection?.pending;
+    if (second) measure.selection.b = point;
+    else measure.selection = {mode:measure.mode,a:point,b:point,pending:true};
+    measure.pointer = {id:event.pointerId, x:event.clientX, y:event.clientY, second};
+    svg.setPointerCapture(event.pointerId);
+    renderMeasurement();
+  });
+  svg.addEventListener('pointermove',event => {
+    if (!measure.view || !measure.selection?.pending || !event.isPrimary) return;
+    measure.selection.b = measurementPoint(svgPoint(event));
+    renderMeasurement();
+  });
+  svg.addEventListener('pointerup',event => {
+    const pointer = measure.pointer;
+    if (pointer?.id !== event.pointerId || !measure.view) return;
+    measure.pointer = null;
+    const dragged = Math.hypot(event.clientX-pointer.x,event.clientY-pointer.y)>4;
+    if (measure.mode === 'range' || dragged || pointer.second) {
+      measure.selection.b = measurementPoint(svgPoint(event));
+      measure.selection.pending = false;
+      selectMeasureMode('pan');
+    }
+  });
+  svg.addEventListener('pointercancel',event => {
+    if (measure.pointer?.id === event.pointerId) selectMeasureMode('pan',true);
+  });
+}
+
 function installChartInteractions() {
   const svg = $('market-chart');
   const wrap = svg.parentElement;
+  installMeasurement(svg);
   svg.addEventListener('wheel', event => {
     event.preventDefault();
+    if (measure.pointer) return;
     const point = svgPoint(event);
     // One tick resizes a series by 12%. Wheel down widens the candle window and the price span,
     // which is the same direction the profile bars read as shrinking, so they take the reciprocal.
@@ -2590,6 +2743,7 @@ function installChartInteractions() {
     if (zoomPriceAxis(point, factor)) draw(cache.market, cache.map, cache.signal, cache.volume);
   }, { passive: false });
   svg.addEventListener('pointerdown', event => {
+    if (measure.mode !== 'pan' || event.target.closest('[data-trade-marker]')) return;
     const point = svgPoint(event);
     let mode = '';
     if (point.x >= dims.liquidationOverlayLeft && point.x <= dims.liquidationOverlayRight) mode = 'price';
@@ -2882,6 +3036,7 @@ document.querySelectorAll('button[data-interval]').forEach(button => {
   button.addEventListener('click', () => {
     if (chart.interval === button.dataset.interval) return;
     cancelAutomaticMarketBackfill(false);
+    selectMeasureMode('pan',true);
     chart.interval = button.dataset.interval;
     try { localStorage.setItem('liquidation.interval', chart.interval); } catch (_) { /* keep current interval */ }
     document.querySelectorAll('button[data-interval]').forEach(item => item.classList.toggle('active', item === button));
@@ -2966,6 +3121,7 @@ $('log-copy').addEventListener('click', async () => {
 
 installLiquidationControls();
 updateMarketBackfillButton();
+$('fill-retry').addEventListener('click', () => loadHistoricalTradeView(true));
 if (!embeddedChart) installChartSizeControls();
 if (!embeddedChart) installChartInteractions();
 if (embeddedChart) installEmbeddedChartInteractions();

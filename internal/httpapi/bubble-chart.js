@@ -51,6 +51,75 @@
     return Number.isFinite(parsed) ? parsed : NaN;
   }
 
+  function fillMarkers(rows, symbol, references = []) {
+    const selected = references.filter(m => m.selected && m.symbol === symbol);
+    const markers = new Map();
+    for (const row of rows) {
+      const time = Number(row.time), price = Number(row.price);
+      if (row.symbol !== symbol || !row.id || !Number.isFinite(time) || !Number.isFinite(price) || price <= 0) continue;
+      const match = selected.some(m => (!m.exchange || m.exchange === row.exchange) &&
+        (m.trade_id ? m.trade_id === row.trade_id : m.order_id ? m.order_id.split(',').includes(row.order_id) : m.time === time));
+      markers.set(row.id, { ...row, price, time, rawPrice: row.price, selected: match, actual_order: true,
+        phase: ['open','add'].includes(row.effect) ? 'entry' : 'exit' });
+    }
+    return Array.from(markers.values()).sort((a,b) => a.time - b.time);
+  }
+
+  function fillLabel(m) {
+    const side = m.side === 'long' ? '多' : m.side === 'short' ? '空' : '';
+    if (m.effect === 'reverse') return '平' + side + '开' + (side === '多' ? '空' : '多');
+    const verb = {open:'开', add:'加', reduce:'减', close:'平', exit:'减/平'}[m.effect];
+    return verb ? verb + side : '成交';
+  }
+
+  // Labels can disappear, but a fill never moves from its execution coordinates.
+  function fillLayout(markers, range, scale, y, bounds, occupied = []) {
+    const points = [];
+    const intersects = (a,b) => a.left < b.right+3 && a.right+3 > b.left && a.top < b.bottom+3 && a.bottom+3 > b.top;
+    const boxes = occupied.slice();
+    for (const marker of markers) {
+      if (marker.time < scale.start || marker.time >= scale.end || marker.price < range[0] || marker.price > range[1]) continue;
+      const x = scale.x(marker.time), py = y(marker.price);
+      points.push({marker, x, py});
+      boxes.push({left:x-6,right:x+6,top:py-6,bottom:py+6});
+    }
+    // Limit label candidates per screen cell even for thousands of executions.
+    const cells = new Set();
+    for (const point of points) {
+      const {marker, x, py} = point;
+      const cell = Math.floor(x/48) + ':' + Math.floor(py/24);
+      if (cells.has(cell)) continue;
+      cells.add(cell);
+      const text = fillLabel(marker) + ' ' + marker.rawPrice;
+      const width = 14 + Array.from(text).reduce((n,c) => n + (c.charCodeAt(0)>127 ? 12 : 7),0);
+      if (width > bounds.right-bounds.left) continue;
+      const cx = Math.max(bounds.left+width/2, Math.min(bounds.right-width/2,x));
+      const cy = py + (marker.action === 'buy' ? 27 : -27);
+      const box = {left:cx-width/2,right:cx+width/2,top:cy-10,bottom:cy+10};
+      if (box.top < bounds.top || box.bottom > bounds.bottom || boxes.some(other => intersects(box,other))) continue;
+      boxes.push(box);
+      point.label = {cx,cy,width,text};
+    }
+    return points;
+  }
+
+  function measureCandles(candles, start, end, duration) {
+    const first = Math.min(start,end), last = Math.max(start,end);
+    let high = -Infinity, low = Infinity, highTime, lowTime, count = 0, live = false;
+    for (const c of candles) {
+      const time = Date.parse(c.time);
+      if (!Number.isFinite(time) || time < first || time > last || !(c.high >= c.low && c.low > 0)) continue;
+      if (c.high > high) { high = c.high; highTime = time; }
+      if (c.low < low) { low = c.low; lowTime = time; }
+      count++;
+      if (c.complete === false) live = true;
+    }
+    if (!count) return null;
+    const span = last-first+duration, delta = high-low;
+    return {first,last,high,low,highTime,lowTime,delta,count,span,live,
+      gap: count*duration !== span, rise: delta/low*100, fall: -delta/high*100};
+  }
+
   function normalizeTradeMarkers(rows, symbol, selectedKey = '') {
     const target = normalizeMarketSymbol(symbol);
     if (!target || !Array.isArray(rows)) return [];
@@ -556,7 +625,7 @@
     }
   }
 
-  const exported = { candleRange, currentSessionVolume, normalizeMarketSymbol, tradeTime, normalizeTradeMarkers, normalizeSignalMarkers, normalizeAlertHistoryMarkers, chartSignalPreferenceKey, filterChartMarkers, collapseTradeMarkers, keepFirstVisibleValueAreaLongOpen, nextIntervalRefreshAt, tradeMarkerLabel, tradeMarkerPlacements, mergeEvents, windowEvents, radius, placements, hitIndex, timeGridTicks, WindowLoader };
+  const exported = { fillMarkers, fillLabel, fillLayout, measureCandles, candleRange, currentSessionVolume, normalizeMarketSymbol, tradeTime, normalizeTradeMarkers, normalizeSignalMarkers, normalizeAlertHistoryMarkers, chartSignalPreferenceKey, filterChartMarkers, collapseTradeMarkers, keepFirstVisibleValueAreaLongOpen, nextIntervalRefreshAt, tradeMarkerLabel, tradeMarkerPlacements, mergeEvents, windowEvents, radius, placements, hitIndex, timeGridTicks, WindowLoader };
   if (typeof module === 'object' && module.exports) module.exports = exported;
   else root.BubbleChart = exported;
 })(typeof window === 'object' ? window : globalThis);

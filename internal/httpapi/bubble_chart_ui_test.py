@@ -191,13 +191,23 @@ with sync_playwright() as playwright:
     baseline = context.request.get(base + "/api/v1/market?symbol=ETHUSDT&interval=1m").json()
     history_base = context.request.get(base + "/api/v1/liquidations?symbol=ETHUSDT&limit=1").json()
     state = {"fail": False, "history_fail": False, "empty": False, "wall_factor": 1, "datasets": {}, "market_fail_once": set(), "market_history_fail_once": set(), "history_active": 0, "history_max_active": 0, "market_active": 0, "market_max_active": 0, "history_delay_once": True, "backfill_delay_once": True, "chart_preferences": {key: True for key in chart_preference_keys}, "chart_preferences_updated_at": 1, "chart_preferences_fail_next": False, "anchor": int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)}
+    def fill(key, exchange, minutes, price, side, effect, source="", operation="", symbol="ETHUSDT"):
+        return {"id": key, "trade_id": key, "order_id": key.split("-")[0], "symbol": symbol, "exchange": exchange,
+                "time": state["anchor"] - minutes * 60000, "price": str(price), "quantity": "0.5",
+                "effect": effect, "side": side, "source": source, "operation": operation,
+                "action": "buy" if (side == "long") == (effect in ("open", "add")) else "sell"}
+
     history_rows = [
-        {"row_key": "history-eth-long", "exchange": "binance", "inst_id": "ETHUSDT", "side": "long", "entry_time": iso(state["anchor"] - 20 * intervals["1m"]), "entry_px": "2490", "exit_time": iso(state["anchor"] - 10 * intervals["1m"]), "exit_px": "2498", "entry_operation": "open", "entry_operation_source": "auto", "exit_operation": "take_profit", "exit_operation_source": "monitor", "entry_ord_id": "binance-open-1", "exit_ord_id": "binance-close-1"},
-        {"row_key": "history-eth-short", "exchange": "gate", "inst_id": "ETH_USDT", "side": "short", "entry_time": iso(state["anchor"] - 18 * intervals["1m"]), "entry_px": "2498", "exit_time": iso(state["anchor"] - 8 * intervals["1m"]), "exit_px": "2492", "entry_operation": "open", "entry_operation_source": "manual", "exit_operation": "stop_loss", "exit_operation_source": "exchange", "entry_ord_id": "gate-open-1", "exit_ord_id": "gate-close-1"},
-        {"row_key": "history-btc-long", "exchange": "okx", "inst_id": "BTC-USDT-SWAP", "side": "long", "entry_time": iso(state["anchor"] - 60 * intervals["1m"]), "entry_px": "2490", "exit_time": iso(state["anchor"] - 50 * intervals["1m"]), "exit_px": "2498", "entry_ord_id": "okx-open-1", "exit_ord_id": "okx-close-1"},
-    ]
-    open_history_rows = [
-        {"row_key": "open-eth-long", "exchange": "binance", "inst_id": "ETHUSDT", "side": "long", "entry_time": iso(state["anchor"] - 5 * intervals["1m"]), "entry_px": "2494", "entry_operation": "open", "entry_operation_source": "exchange", "entry_ord_id": "binance-open-live"},
+        fill("a-1", "binance", 20, 2490, "long", "open", "auto"),
+        fill("a-2", "binance", 20, 2490, "long", "add", "auto"),
+        fill("b", "binance", 10, 2498, "long", "reduce", "monitor", "take_profit"),
+        fill("c", "gate", 18, 2498, "short", "open", "manual"),
+        fill("d", "gate", 8, 2492, "short", "close", "", "stop_loss"),
+        fill("e", "binance", 5, 2494, "long", "close"),
+        fill("f", "binance", 80, 2490, "long", "open", symbol="BTCUSDT"),
+        fill("g", "binance", 40, 2500, "long", "close", symbol="BTCUSDT"),
+        fill("h", "okx", 40, 2500, "long", "close", symbol="BTCUSDT"),
+        fill("old", "binance", 45*1440, 2490, "long", "open"),
     ]
     signal_rows = [
         {"signal_id": "signal-eth-open-long", "market_strategy": "quantglass", "target_exchange": "binance", "coinpair": "ETHUSDT", "action": "long", "position_effect": "open", "position_side": "long", "accepted_at": iso(state["anchor"] - 30 * intervals["1m"]), "price": "2490", "status": "submitted"},
@@ -327,20 +337,15 @@ with sync_playwright() as playwright:
                 "upper_trigger": {"status": "reference", "target_price": 2510, "current_price": 2495, "distance_price": 15, "distance_percent": 0.6, "distance_atr": 1.5, "probability": 0, "probability_available": False},
                 "lower_trigger": {"status": "reference", "target_price": 2480, "current_price": 2495, "distance_price": 15, "distance_percent": 0.6, "distance_atr": 1.5, "probability": 0, "probability_available": False}
             })
-        elif parsed.path.endswith("/tvbot/analysis/trades"):
+        elif parsed.path.endswith("/tvbot/analysis/chart-fills"):
             if state["history_fail"]:
                 route.fulfill(status=503, json={"detail": "fixture TVBot history unavailable"})
             else:
-                page_size = max(1, int(query.get("page_size", 100)))
-                page_number = max(1, int(query.get("page", 1)))
-                start = (page_number - 1) * page_size
-                end = start + page_size
-                route.fulfill(json={"ok": True, "total": len(history_rows), "total_pages": (len(history_rows) + page_size - 1) // page_size, "trades": copy.deepcopy(history_rows[start:end])})
-        elif parsed.path.endswith("/tvbot/analysis/open-positions"):
-            if state["history_fail"]:
-                route.fulfill(status=503, json={"detail": "fixture TVBot history unavailable"})
-            else:
-                route.fulfill(json={"ok": True, "positions": copy.deepcopy(open_history_rows)})
+                since = state["anchor"] - int(query["pnl_days"]) * 86400000
+                until = int(query.get("before_ms", state["anchor"]))
+                rows = [r for r in history_rows if r["symbol"] == query["symbol"] and since <= r["time"] < until
+                        and (not query.get("exchange") or r["exchange"] == query["exchange"])]
+                route.fulfill(json={"fills": rows, "total_pages": 1, "since_ms": since, "until_ms": until})
         elif parsed.path.endswith("/tvbot/orders"):
             if state["history_fail"]:
                 route.fulfill(status=503, json={"detail": "fixture TVBot history unavailable"})
@@ -365,8 +370,7 @@ with sync_playwright() as playwright:
         page.route("**/api/v1/volume-profile?**", fixture)
         page.route("**/api/v1/volume-profile/backfill?**", fixture)
         page.route("**/api/v1/signals/latest?**", fixture)
-        page.route("**/tvbot/analysis/trades?**", fixture)
-        page.route("**/tvbot/analysis/open-positions?**", fixture)
+        page.route("**/tvbot/analysis/chart-fills?**", fixture)
         page.route("**/tvbot/orders?**", fixture)
         page.route("**/api/v1/alerts/timeline?**", fixture)
         page.route("**/api/v1/user/chart-signal-preferences", fixture)
@@ -526,6 +530,63 @@ with sync_playwright() as playwright:
 
     page.goto(base + "/bubbles", wait_until="domcontentloaded")
     idle()
+    if not production and os.getenv("BUBBLE_FILLS_CHECK"):
+        page.wait_for_function("() => tradeView.historyComplete && measure.view && !chart.loadingOlder", timeout=15000)
+        assert page.locator("[data-trade-marker]").count() == 6
+        assert page.locator("[data-trade-marker] text").count() < 6
+        assert page.evaluate("() => tradeView.days") == 30
+        expect(page.locator("#market-chart")).to_be_visible()
+        page.locator("[data-trade-marker='a-2'] circle").hover()
+        expect(page.locator("#tooltip")).to_contain_text("附近 2 笔成交")
+        expect(page.locator("#tooltip")).to_contain_text("加多")
+        page.mouse.move(0,0)
+        page.locator("[data-measure=manual]").click()
+        def chart_points():
+            page.locator("#market-chart").evaluate("e => e.scrollIntoView({block:'center',behavior:'instant'})")
+            return page.evaluate("""() => {
+          const v=measure.view, r=document.getElementById('market-chart').getBoundingClientRect();
+          const p=(i,field) => {
+            const c=v.candles.at(i);
+            return [r.x+v.scale.x(Date.parse(c.time)+v.scale.duration/2)*r.width/dims.width,
+                    r.y+v.y(c[field])*r.height/dims.height];
+          };
+          return [p(-35,'low'),p(-31,'high'),p(-35,'high')];
+        }""")
+        for i,j,expected in [(0,1,'+0.68%'), (2,0,'-0.68%')]:
+            page.locator("[data-measure=manual]").click()
+            points = chart_points()
+            page.mouse.click(*points[i])
+            page.mouse.click(*points[j])
+            expect(page.locator('#measure-result')).to_contain_text(expected)
+            expect(page.locator('[data-measure=pan]')).to_have_attribute('aria-pressed','true')
+        for i,j in [(0,1),(1,0),(0,2)]:
+            page.locator("[data-measure=range]").click()
+            points = chart_points()
+            page.mouse.move(*points[i])
+            page.mouse.down()
+            page.mouse.move(*points[j],steps=4)
+            page.mouse.up()
+            for value in ['低→高 +0.68%', '高→低 -0.68%', '1 根 · 1分钟' if j==2 else '5 根 · 5分钟']:
+                expect(page.locator('#measure-result')).to_contain_text(value)
+        page.locator('#measure-clear').click()
+        assert not page.locator('#measure-overlay').count()
+        page.locator('[data-measure=manual]').click()
+        page.mouse.click(*chart_points()[0])
+        page.keyboard.press("Escape")
+        assert not page.locator('#measure-overlay').count()
+        page.evaluate("() => requestOlderFills(Date.now()-45*86400000)")
+        page.wait_for_function("() => tradeView.days===90")
+        assert page.evaluate("() => tradeView.historyRows.length") == 7
+        page.evaluate("() => requestOlderFills(Date.now()-95*86400000)")
+        assert [q["pnl_days"] for path,q in requests if path.endswith("/analysis/chart-fills")] == ["30","90"]
+        page.set_viewport_size({"width":390,"height":844})
+        for mode in ("manual","range","pan"):
+            page.locator("[data-measure="+mode+"]").click()
+            expect(page.locator("[data-measure="+mode+"]")).to_have_attribute("aria-pressed","true")
+        assert not errors, errors
+        print("fills and measurement browser checks passed")
+        browser.close()
+        sys.exit(0)
     if signal_preferences_only and not production:
         page.wait_for_function("() => historicalSignalView.loaded && historicalAlertView.loaded && tradeView.historyLoaded", timeout=60000)
         verify_chart_signal_preferences()
@@ -563,8 +624,8 @@ with sync_playwright() as playwright:
         assert set(interval for _, interval, _ in snapshot_requests) == {"1m"}, snapshot_requests
         assert all(not before for _, _, before in snapshot_requests), snapshot_requests
         assert any(path.startswith("/liquidation/api/v1/market") for path, _ in requests), requests
-        assert any(path.startswith("/liquidation/tvbot/analysis/trades") for path, _ in requests), requests
-        assert not any(path.startswith("/api/v1/market") or path.startswith("/tvbot/analysis/trades") for path, _ in requests), requests
+        assert any(path.startswith("/liquidation/tvbot/analysis/chart-fills") for path, _ in requests), requests
+        assert not any(path.startswith("/api/v1/market") or path.startswith("/tvbot/analysis/chart-fills") for path, _ in requests), requests
         assert state["history_max_active"] == 1, state
         assert page.locator("#market-backfill-state").inner_text() == "后台回补完成：1 个周期"
         cached_counts = page.evaluate("() => ({one: chart.candles.length, states: marketIntervals.map(interval => marketHistoryState(symbol, interval).candles.length)})")
@@ -626,13 +687,13 @@ with sync_playwright() as playwright:
       alertSignalLabels: Array.from(document.querySelectorAll('[data-alert-signal-marker] text'), e => e.textContent),
       alertTips: Array.from(document.querySelectorAll('[data-alert-marker], [data-alert-signal-marker]'), e => e.dataset.tip),
       alertLegendHidden: document.getElementById('historical-alert-legend').classList.contains('hidden'),
-      alertSignalLegendHidden: document.getElementById('historical-alert-signal-legend').classList.contains('hidden'),
+      alertSignalLegendHidden: document.getElementById('aggressive-signal-legend').classList.contains('hidden'),
       legendHidden: document.getElementById('trade-marker-legend').classList.contains('hidden'),
       signalLegendHidden: document.getElementById('historical-signal-legend').classList.contains('hidden'),
       error: document.getElementById('api-errors').textContent
     })""")
     assert all(
-        re.fullmatch(r"(?:Entry (?:Long|Short)|Close (?:Long|Short)(?: (?:TP|SL|CLOSE)(?:/(?:TP|SL|CLOSE))*)?|开多|开空|平多|平空|止盈多|止盈空|止损多|止损空)(?:×\d+)?", label)
+        re.fullmatch(r"(?:[开加减平][多空]|减/平[多空]|平[多空]开[多空]|成交) [0-9.]+", label)
         for label in trade_view_status["labels"]
     ), trade_view_status
     assert "历史开平点" in trade_view_status["context"] or "历史交易点" in trade_view_status["error"], trade_view_status
@@ -662,11 +723,11 @@ with sync_playwright() as playwright:
           legend: document.getElementById('trade-marker-legend').textContent,
           legendHidden: document.getElementById('trade-marker-legend').classList.contains('hidden')
         })""")
-        assert default_trade_view["count"] == 5 and "历史开平点" in default_trade_view["context"], default_trade_view
-        assert set(default_trade_view["labels"]) == {"BUY", "SELL", "SELL TP", "BUY SL"}, default_trade_view
-        assert all(label in default_trade_view["legend"] for label in ("BUY", "SELL", "TP", "SL")), default_trade_view
-        assert any("Binance 下单信息" in tip for tip in default_trade_view["tips"]) and any("Gate 下单信息" in tip for tip in default_trade_view["tips"]), default_trade_view
-        assert any("状态 持仓中" in tip for tip in default_trade_view["tips"]), default_trade_view
+        assert default_trade_view["count"] == 6 and "历史开平点" in default_trade_view["context"], default_trade_view
+        assert len(default_trade_view["labels"]) < 6
+        assert all(label in default_trade_view["legend"] for label in ("开仓", "加仓", "减仓", "平仓"))
+        assert any("Binance 实际成交" in tip for tip in default_trade_view["tips"]) and any("Gate 实际成交" in tip for tip in default_trade_view["tips"])
+        assert any("来源未确认" in tip for tip in default_trade_view["tips"])
         assert any("成交监听" in tip for tip in default_trade_view["tips"]), default_trade_view
         assert not default_trade_view["legendHidden"], default_trade_view
         verify_chart_signal_preferences()
@@ -880,14 +941,14 @@ with sync_playwright() as playwright:
           windowStart: document.getElementById('market-chart').dataset.windowStart,
           windowEnd: document.getElementById('market-chart').dataset.windowEnd
         })""")
-        assert trade_view["count"] == 6 and "历史开平点" in trade_view["context"], trade_view
-        assert len(trade_view["markers"]) == 6 and not trade_view["legendHidden"], trade_view
+        page.wait_for_function("() => tradeView.historyComplete")
+        trade_view["markers"] = page.locator("[data-trade-marker]").evaluate_all("nodes => nodes.map(e => ({tip:e.dataset.tip}))")
+        assert len(trade_view["markers"]) == 2 and not trade_view["legendHidden"], trade_view
         tips = "\n".join(item["tip"] for item in trade_view["markers"])
-        assert "买入" in tips and "卖出" in tips and "当前点击记录" in tips and "OKX 下单信息" in tips, tips
+        assert "买入" in tips and "卖出" in tips and "当前点击记录" in tips and "OKX" not in tips, tips
         assert ms(trade_view["windowStart"]) <= trade_focus <= ms(trade_view["windowEnd"]), trade_view
-        marker_box = page.locator('[data-trade-marker]').first.bounding_box()
-        page.mouse.move(marker_box["x"] + marker_box["width"] / 2, marker_box["y"] + marker_box["height"] / 2)
-        expect(page.locator("#tooltip")).to_contain_text("Binance 下单信息")
+        page.locator("[data-trade-marker] circle").first.hover()
+        expect(page.locator("#tooltip")).to_contain_text("Binance 实际成交")
         expect(page.locator("#tooltip")).to_contain_text("买入")
     page.locator("#chart-latest").click()
     idle()
@@ -1014,30 +1075,24 @@ with sync_playwright() as playwright:
     assert page.evaluate("() => localStorage.getItem('liquidation.theme')") == "light"
     if not production:
         progressive_setup = page.evaluate("""() => {
-          const closedRows = tradeView.historyRows.filter(row => !row.open_position);
-          const openRows = tradeView.historyRows.filter(row => row.open_position);
+          const rows = tradeView.historyRows.slice();
+          resetTradeHistory();
+          const packet = {since_ms:Date.now()-30*86400000, until_ms:Date.now(), total_pages:2};
           let releasePageTwo;
           const pendingPageTwo = new Promise(resolve => { releasePageTwo = resolve; });
-          window.__releaseHistoryPageTwo = () => releasePageTwo({total_pages: 2, trades: closedRows.slice(1)});
-          tradeView.historyRows = [];
-          tradeView.openHistoryCount = 0;
-          tradeView.historyLoaded = false;
-          tradeView.historyComplete = false;
-          tradeView.historyLoading = false;
-          tradeView.historyError = '';
+          window.__releaseHistoryPageTwo = () => releasePageTwo({...packet,fills:rows.slice(1)});
           tvbotJSON = async path => {
-            if (path.startsWith('analysis/trades?')) {
-              const pageNumber = Number(new URLSearchParams(path.split('?')[1]).get('page') || 1);
-              if (pageNumber === 1) return {total_pages: 2, trades: closedRows.slice(0, 1)};
+            if (path.startsWith('analysis/chart-fills?')) {
+              const pageNumber = Number(new URLSearchParams(path.split('?')[1]).get('page'));
+              if (pageNumber === 1) return {...packet,fills:rows.slice(0,1)};
               if (pageNumber === 2) return pendingPageTwo;
             }
-            if (path.startsWith('analysis/open-positions?')) return {positions: openRows};
             throw new Error('unexpected fixture request: ' + path);
           };
           void loadHistoricalTradeView();
-          return {closedRows: closedRows.length, openRows: openRows.length};
+          return rows.length;
         }""")
-        assert progressive_setup["closedRows"] >= 2 and progressive_setup["openRows"] >= 1, progressive_setup
+        assert progressive_setup >= 2
         page.wait_for_function("""() => tradeView.historyLoaded && tradeView.historyLoading && !tradeView.historyComplete &&
           Number(document.getElementById('market-chart').dataset.tradeMarkerCount) > 0 &&
           document.getElementById('chart-context').textContent.includes('其余记录加载中')""", timeout=15000)
@@ -1046,7 +1101,7 @@ with sync_playwright() as playwright:
           count: Number(document.getElementById('market-chart').dataset.tradeMarkerCount),
           context: document.getElementById('chart-context').textContent
         })""")
-        assert "BUY" in progressive_view["labels"] and "SELL" in progressive_view["labels"], progressive_view
+        assert progressive_view["count"] == 1, progressive_view
         assert progressive_view["count"] > 0 and "其余记录加载中" in progressive_view["context"], progressive_view
         page.evaluate("() => window.__releaseHistoryPageTwo()")
         page.wait_for_function("() => tradeView.historyComplete && !tradeView.historyLoading", timeout=15000)

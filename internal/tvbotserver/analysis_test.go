@@ -327,8 +327,8 @@ func TestAnalysisSplitEndpointsUseCachedSnapshotAndPaginate(t *testing.T) {
 		}},
 	}
 	full.RawTrades = []analysisTrade{
-		{Exchange: trading.ExchangeOKX, APIID: "default", InstID: "BTC-USDT-SWAP", OrdID: "same-order", TradeID: "first", FillPnl: "2.5", Fee: "-0.1", FillTS: now.Add(-time.Minute).UnixMilli()},
-		{Exchange: trading.ExchangeOKX, APIID: "default", InstID: "BTC-USDT-SWAP", OrdID: "same-order", TradeID: "second", FillPnl: "-1", Fee: "-0.2", FillTS: now.UnixMilli()},
+		{Exchange: trading.ExchangeOKX, APIID: "default", InstID: "BTC-USDT-SWAP", OrdID: "same-order", TradeID: "first", FillSz: "1", FillPx: "100", Side: "buy", FillPnl: "2.5", Fee: "-0.1", FillTS: now.Add(-time.Minute).UnixMilli()},
+		{Exchange: trading.ExchangeOKX, APIID: "default", InstID: "BTC-USDT-SWAP", OrdID: "same-order", TradeID: "second", FillSz: "1", FillPx: "102", Side: "buy", FillPnl: "-1", Fee: "-0.2", FillTS: now.UnixMilli()},
 		{Exchange: trading.ExchangeOKX, APIID: "default", InstID: "BTC-USDT-SWAP", TradeID: "old", FillTS: now.Add(-25 * time.Hour).UnixMilli()},
 	}
 	cacheKey := analysisCacheKey("default", "", config.EnvDemo, 3, 1440)
@@ -363,6 +363,18 @@ func TestAnalysisSplitEndpointsUseCachedSnapshotAndPaginate(t *testing.T) {
 	}
 	if page.Trades[0].ExitTS != positions[20].ExitTS {
 		t.Fatalf("page ordering mismatch: got=%d want=%d", page.Trades[0].ExitTS, positions[20].ExitTS)
+	}
+
+	for i, want := range []string{"second", "first"} {
+		rr := httptest.NewRecorder()
+		srv.handleChartFills(rr, httptest.NewRequest(http.MethodGet, "/tvbot/analysis/chart-fills?symbol=BTCUSDT&price_days=3&pnl_minutes=1440&exchange=okx&page_size=1&page="+strconv.Itoa(i+1), nil))
+		var result struct {
+			Fills []chartFill `json:"fills"`
+			Total int         `json:"total"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &result); err != nil || rr.Code != 200 || result.Total != 2 || len(result.Fills) != 1 || result.Fills[0].TradeID != want {
+			t.Fatalf("chart pagination: status=%d page=%d result=%+v", rr.Code, i+1, result)
+		}
 	}
 
 	recordsRR := httptest.NewRecorder()

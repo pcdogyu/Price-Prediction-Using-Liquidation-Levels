@@ -329,12 +329,12 @@ func TestBubbleChartHasManualChartHeightControls(t *testing.T) {
 	}
 	for _, marker := range []string{
 		"tvbotAPI",
-		"const pageSize = 100;",
-		"tvbotJSON('analysis/trades?' + query + '&page=1&page_size=' + pageSize)",
-		"analysis/open-positions?' + query",
-		"appendRows(firstPage?.trades, 'closed', 1)",
-		"appendRows(openRows, 'open')",
-		"Promise.allSettled(pages.map",
+		"analysis/chart-fills?",
+		"requestOlderFills(timeScale.start)",
+		"window.BubbleChart.fillMarkers",
+		"window.BubbleChart.fillLayout",
+		"window.BubbleChart.measureCandles",
+		"installMeasurement(svg)",
 		"tradeView.historyComplete = true",
 		"历史开平点",
 		"tradeView.historyRows",
@@ -348,7 +348,7 @@ func TestBubbleChartHasManualChartHeightControls(t *testing.T) {
 	if strings.Contains(string(dashboardJS), "K线形态") || strings.Contains(body, "△ 形态") || strings.Contains(body, "空心箭头为K线形态") {
 		t.Fatal("bubble chart should not display candlestick pattern labels")
 	}
-	for _, marker := range []string{"Entry / Close Long / Short", "TP / SL", "持仓中"} {
+	for _, marker := range []string{"实际成交 · 开仓 / 加仓 / 减仓 / 平仓", "手动测量", "区间测量", "measure-result"} {
 		if !strings.Contains(body, marker) {
 			t.Fatalf("bubble chart legend missing historical trade label %q", marker)
 		}

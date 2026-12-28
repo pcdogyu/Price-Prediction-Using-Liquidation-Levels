@@ -537,6 +537,7 @@ type analysisSymbolStats struct {
 }
 
 type analysisTrade struct {
+	SourceConfirmed   bool                      `json:"source_confirmed,omitempty"`
 	closingCycle      int                       `json:"-"`
 	Exchange          string                    `json:"exchange"`
 	APIID             string                    `json:"api_id,omitempty"`
@@ -3641,6 +3642,7 @@ func mergeAnalysisTradeText(dst *analysisTrade, src analysisTrade) {
 }
 
 type analysisOrderMeta struct {
+	SourceConfirmed   bool
 	Leverage          int
 	PositionEffect    string
 	PositionSide      string
@@ -3686,6 +3688,7 @@ func enrichAnalysisTradesWithEvents(cfg config.Config, trades []analysisTrade, r
 			}
 			if meta.OperationSource != "" {
 				trade.OperationSource = meta.OperationSource
+				trade.SourceConfirmed = meta.SourceConfirmed
 			}
 			if meta.Strategy != "" {
 				trade.Strategy = meta.Strategy
@@ -3703,6 +3706,7 @@ func enrichAnalysisTradesWithEvents(cfg config.Config, trades []analysisTrade, r
 			}
 			if trade.OperationSource == "" && meta.OperationSource != "" {
 				trade.OperationSource = meta.OperationSource
+				trade.SourceConfirmed = meta.SourceConfirmed
 			}
 		}
 		// OKX fill history does not include leverage. Keep the recorded order
@@ -3754,7 +3758,7 @@ func analysisOrderMetaIndex(records []storage.OrderRecord) map[string]analysisOr
 		}
 		positionEffect := normalizeAnalysisPositionEffect(firstNonEmptyString(rec.Result.PositionEffect, rec.PositionEffect))
 		positionSide := normalizeAnalysisPositionSide(firstNonEmptyString(rec.Result.PositionSide, rec.PositionSide))
-		operation, operationSource := analysisOrderOperation(rec, positionEffect)
+		operation, operationSource, confirmed := analysisOrderOrigin(rec, positionEffect)
 		for _, ordID := range splitAnalysisOrderIDs(rec.Result.OrdID) {
 			for _, apiID := range analysisRecordAPIIDs(rec) {
 				key := analysisOrderKey(exchange, apiID, instID, ordID)
@@ -3763,6 +3767,7 @@ func analysisOrderMetaIndex(records []storage.OrderRecord) map[string]analysisOr
 				}
 				if _, exists := out[key]; !exists {
 					out[key] = analysisOrderMeta{
+						SourceConfirmed:   confirmed,
 						Leverage:          leverage,
 						PositionEffect:    positionEffect,
 						PositionSide:      positionSide,
@@ -3848,6 +3853,11 @@ func mergeAnalysisStrategy(dst *string, src string) {
 }
 
 func analysisOrderOperation(rec storage.OrderRecord, positionEffect string) (string, string) {
+	op, source, _ := analysisOrderOrigin(rec, positionEffect)
+	return op, source
+}
+
+func analysisOrderOrigin(rec storage.OrderRecord, positionEffect string) (string, string, bool) {
 	var raw struct {
 		Condition   string `json:"condition"`
 		Text        string `json:"text"`
@@ -3866,9 +3876,9 @@ func analysisOrderOperation(rec storage.OrderRecord, positionEffect string) (str
 	operation := normalizeAnalysisTradeOperation(intent, positionEffect)
 	source := normalizeAnalysisTradeSource(strings.Join([]string{raw.Source, raw.Condition, raw.Text}, " "))
 	if source == "" && operation != "" {
-		source = "auto"
+		return operation, "auto", false
 	}
-	return operation, source
+	return operation, source, true
 }
 
 func normalizeAnalysisTradeOperation(raw, positionEffect string) string {
