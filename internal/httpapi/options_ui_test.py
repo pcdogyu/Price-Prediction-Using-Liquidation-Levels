@@ -62,7 +62,14 @@ with sync_playwright() as playwright:
         assert login.status in (302, 303)
         page.route("**/api/v1/user/theme", lambda route: route.fulfill(json={"theme": "light"}))
 
-    response = context.request.get(base + "/api/v1/options", timeout=180000 if production else 30000)
+    if production:
+        # A second request can straddle a minute boundary. Compare the chart
+        # with the exact response it consumed, including during collection.
+        with page.expect_response(base + "/api/v1/options?hours=24", timeout=180000) as request:
+            page.goto(base + "/options", wait_until="domcontentloaded")
+        response = request.value
+    else:
+        response = context.request.get(base + "/api/v1/options")
     assert response.status == 200
     baseline = response.json()
     assert baseline["data"]["hours"] == 24
@@ -100,14 +107,15 @@ with sync_playwright() as playwright:
         page.locator("#options-refresh").click()
         loaded()
 
-    page.goto(base + "/options", wait_until="domcontentloaded")
+    if not production:
+        page.goto(base + "/options", wait_until="domcontentloaded")
     loaded()
     expect(page.locator('.app-links a[aria-current=page]')).to_have_text("期权")
     assert page.locator("#options-hours").input_value() == "24"
     expect(page.locator("#options-window")).to_contain_text("窗口 24 小时")
     rendered = int(page.locator("#options-chart").get_attribute("data-points"))
     expected = sum(len(s["points"]) for s in baseline["data"]["series"])
-    assert rendered >= expected if production else rendered == expected
+    assert rendered == expected, (rendered, expected)
     assert page.evaluate("() => window.__testIntervals.some(item => item.ms === 60000)")
     assert page.locator("#options-hours").get_attribute("max") == "8760"
     expect(page.locator("#options-window")).to_contain_text("分钟数据保留 365 天")
@@ -222,9 +230,14 @@ with sync_playwright() as playwright:
     # Both themes and narrow viewports must retain the legend, readable text, and contained table.
     if production:
         page.locator("#options-hours").fill("8760")
-        page.locator("#options-hours").dispatch_event("change")
+        with page.expect_response(base + "/api/v1/options?hours=8760&compact=1", timeout=180000) as request:
+            page.locator("#options-hours").dispatch_event("change")
         loaded()
         expect(page.locator("#options-window")).to_contain_text("窗口 8760 小时")
+        annual = request.value.json()["data"]
+        assert annual["hours"] == 8760
+        annual_count = sum(len(s["points"]) for s in annual["series"])
+        expect(page.locator("#options-chart")).to_have_attribute("data-points", str(annual_count))
         print(page.locator("#options-status").inner_text())
     mode = "live" if production else "fixture"
     for width in (1440, 390):
