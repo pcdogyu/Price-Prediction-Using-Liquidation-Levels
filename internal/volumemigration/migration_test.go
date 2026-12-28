@@ -79,3 +79,35 @@ func TestMigrateUnifiedSQLiteSkipsMissingSource(t *testing.T) {
 		t.Fatalf("missing source migrated=%v err=%v", migrated, err)
 	}
 }
+
+func TestSplitVolumeSnapshotsIntoLegacyTarget(t *testing.T) {
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "main.db"), filepath.Join(dir, "volume.db")
+	const schema = `CREATE TABLE volume_profile_snapshots(symbol TEXT NOT NULL,ts INTEGER NOT NULL,session_ts INTEGER NOT NULL,val REAL NOT NULL,vah REAL NOT NULL,total_volume_usd REAL NOT NULL,complete INTEGER NOT NULL,PRIMARY KEY(symbol,ts));`
+	for path, setup := range map[string]string{
+		source: `ALTER TABLE volume_profile_snapshots ADD COLUMN poc REAL; INSERT INTO volume_profile_snapshots VALUES('ETHUSDT',121,1,99,101,500,1,100.25);`,
+		target: `INSERT INTO volume_profile_snapshots VALUES('ETHUSDT',61,1,99,101,200,1);`,
+	} {
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(schema + setup)
+		db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if migrated, err := MigrateUnifiedSQLite(t.Context(), target, source); err != nil || !migrated {
+		t.Fatalf("migrated=%v, err=%v", migrated, err)
+	}
+	db, err := sql.Open("sqlite", target+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM volume_profile_snapshots WHERE (ts=61 AND poc IS NULL) OR (ts=121 AND poc=100.25)`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("expected old and new samples, got %d: %v", count, err)
+	}
+}

@@ -35,6 +35,7 @@ var unifiedTVBotTables = []string{
 	"coinpair_blocks",
 	"coinpair_block_events",
 	"tvbot_scheduled_runs",
+	"tvbot_quantglass_snapshots",
 }
 
 // MigrateSQLite copies the legacy tvbot tables into the unified database in a

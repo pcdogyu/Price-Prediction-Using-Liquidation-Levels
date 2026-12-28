@@ -311,10 +311,10 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 	upgrade := tvbotupgrade.NewManager(nil, tvbotupgrade.WithStatusFile(statusPath))
 
 	handler := &tvbotserver.Server{
-		QuantGlassLiquidationProvider: appStore.HasQuantGlassLiquidation,
-		ConfigStore:                   rootConfigStore,
-		Orders:                        orders,
-		Token:                         tvbotsecurity.NewTokenService(secrets.TVTokenSecret),
+		QuantGlassTotalsProvider: appStore.QuantGlassLiquidations,
+		ConfigStore:              rootConfigStore,
+		Orders:                   orders,
+		Token:                    tvbotsecurity.NewTokenService(secrets.TVTokenSecret),
 		Executor: tvbotserver.ExchangeExecutor{
 			OKX:         tvbotokx.Trader{CredentialProvider: okxCredentials, HTTPClient: &http.Client{Timeout: 15 * time.Second}, Logger: logger},
 			OKXLive:     tvbotokx.Trader{CredentialProvider: okxLiveCredentials, HTTPClient: &http.Client{Timeout: 15 * time.Second}, Logger: logger},

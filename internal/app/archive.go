@@ -269,7 +269,12 @@ func (a *archiveAccumulator) flushUntil(ctx context.Context, until time.Time, in
 		}
 		profile := volumeprofile.Build(a.symbol, a.session, levels, a.next, a.next, true)
 		if profile.VAL != nil && profile.VAH != nil {
-			if err := a.save(ctx, domain.VolumeProfileSnapshot{Symbol: a.symbol, Time: a.next, SessionStart: a.session.Start, VAL: *profile.VAL, VAH: *profile.VAH, TotalVolumeUSD: profile.TotalVolumeUSD, Complete: true}); err != nil {
+			snapshot := domain.VolumeProfileSnapshot{Symbol: a.symbol, Time: a.next, SessionStart: a.session.Start, VAL: *profile.VAL, VAH: *profile.VAH, TotalVolumeUSD: profile.TotalVolumeUSD, Complete: true}
+			// The archive clock is the historical cutoff, not today's wall time.
+			if poc, ok, _ := quantGlassPOCFromProfile(profile, a.next); ok {
+				snapshot.POC = &poc
+			}
+			if err := a.save(ctx, snapshot); err != nil {
 				return err
 			}
 		}

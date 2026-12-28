@@ -141,8 +141,8 @@ func main() {
 		log.Error("initialize trading dashboard failed", "error", err)
 		os.Exit(1)
 	}
-	bridge.Handler.QuantGlassPOCProvider = svc.QuantGlassPOC
-	bridge.Handler.QuantGlassValueAreaProvider = svc.QuantGlassValueArea
+	bridge.Handler.QuantGlassProfileProvider = svc.QuantGlassProfile
+	svc.SetQuantGlassVolumeSymbolsProvider(bridge.QuantGlassVolumeSymbols)
 	svc.SetTVBotRetentionPruner(func(ctx context.Context, tradeMonitorBefore, analysisCacheBefore time.Time) (int64, int64, error) {
 		return bridge.PruneTVBotRetention(ctx, tradeMonitorBefore, analysisCacheBefore)
 	})
@@ -167,7 +167,7 @@ func main() {
 	bridge.Handler.SetAlertWatchPolicyChangedHandler(svc.RefreshTenantAlertWatches)
 	bridge.Handler.SetGammaProvider(func(ctx context.Context, symbol string) tvbotserver.GammaSnapshot {
 		gamma := svc.CurrentGamma(ctx, symbol)
-		return tvbotserver.GammaSnapshot{State: gamma.State, Value: gamma.Gamma}
+		return tvbotserver.GammaSnapshot{State: gamma.State, Value: gamma.Gamma, UpdatedAt: gamma.UpdatedAt}
 	})
 	bridge.Handler.SetGammaFlipProviders(
 		func(ctx context.Context, symbol string) domain.GammaFlipSnapshot {

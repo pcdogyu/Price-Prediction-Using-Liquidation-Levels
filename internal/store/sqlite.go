@@ -30,6 +30,8 @@ type Store struct {
 	settingsDB *sql.DB
 	authDB     *sql.DB
 
+	legacyVolumeSnapshots bool // OpenReadOnly cannot add the nullable POC column.
+
 	volumeStatementsMu sync.Mutex
 	volumeLevelUpsert  *sql.Stmt
 	volumeCursorSelect *sql.Stmt
@@ -54,7 +56,9 @@ func OpenReadOnly(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, marketDB: db, alertsDB: db, optionsDB: db, volumeDB: db, modelsDB: db, settingsDB: db, authDB: db}, nil
+	s := &Store{db: db, marketDB: db, alertsDB: db, optionsDB: db, volumeDB: db, modelsDB: db, settingsDB: db, authDB: db}
+	s.legacyVolumeSnapshots = !hasColumnOn(context.Background(), db, "volume_profile_snapshots", "poc")
+	return s, nil
 }
 
 // OpenWithMarketDatabase keeps the unified database as the default while
@@ -636,7 +640,7 @@ CREATE TABLE IF NOT EXISTS volume_profile_levels(symbol TEXT NOT NULL,session_ts
 CREATE INDEX IF NOT EXISTS volume_profile_levels_retention_time ON volume_profile_levels(session_ts);
 CREATE TABLE IF NOT EXISTS volume_profile_cursors(symbol TEXT NOT NULL,session_ts INTEGER NOT NULL,last_agg_id INTEGER NOT NULL,last_trade_ts INTEGER NOT NULL,complete INTEGER NOT NULL,updated_ts INTEGER NOT NULL,PRIMARY KEY(symbol,session_ts));
 CREATE INDEX IF NOT EXISTS volume_profile_cursors_retention_time ON volume_profile_cursors(session_ts);
-CREATE TABLE IF NOT EXISTS volume_profile_snapshots(symbol TEXT NOT NULL,ts INTEGER NOT NULL,session_ts INTEGER NOT NULL,val REAL NOT NULL,vah REAL NOT NULL,total_volume_usd REAL NOT NULL,complete INTEGER NOT NULL,PRIMARY KEY(symbol,ts));
+CREATE TABLE IF NOT EXISTS volume_profile_snapshots(symbol TEXT NOT NULL,ts INTEGER NOT NULL,session_ts INTEGER NOT NULL,val REAL NOT NULL,vah REAL NOT NULL,total_volume_usd REAL NOT NULL,complete INTEGER NOT NULL,poc REAL,PRIMARY KEY(symbol,ts));
 CREATE INDEX IF NOT EXISTS volume_profile_snapshots_symbol_ts ON volume_profile_snapshots(symbol,ts);
 CREATE INDEX IF NOT EXISTS volume_profile_snapshots_retention_time ON volume_profile_snapshots(ts);
 CREATE TABLE IF NOT EXISTS volume_archive_imports(symbol TEXT NOT NULL,day TEXT NOT NULL,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',updated_ts INTEGER NOT NULL,PRIMARY KEY(symbol,day));
@@ -653,6 +657,11 @@ CREATE TABLE IF NOT EXISTS user_chart_signal_preferences(username TEXT PRIMARY K
 CREATE TABLE IF NOT EXISTS background_symbol_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),payload BLOB NOT NULL,updated_ts INTEGER NOT NULL);`
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return err
+	}
+	if s.volume() == s.db {
+		if err := migrateVolumeSnapshotPOC(ctx, s.db); err != nil {
+			return err
+		}
 	}
 	if s.settingsDB == s.db {
 		if err := s.migrateUserChartSignalPreferenceColumns(ctx); err != nil {
@@ -1175,15 +1184,36 @@ func (s *Store) LiquidationDelta(ctx context.Context, symbol string, from, to ti
 // HasQuantGlassLiquidation accepts either a recent large individual event or
 // a rolling sum of observed same-side events. Future/late receipts are excluded.
 func (s *Store) HasQuantGlassLiquidation(ctx context.Context, symbol, side string, at time.Time) (bool, error) {
-	var found bool
-	err := s.market().QueryRowContext(ctx, `SELECT
-        COALESCE(MAX(CASE WHEN event_ts>=? AND notional_usd>=200000 THEN 1 ELSE 0 END),0)=1
-        OR COALESCE(SUM(notional_usd),0)>500000
-        FROM liquidations WHERE exchange='binance' AND symbol=? AND position_side=?
-        AND event_ts>=? AND event_ts<=? AND received_ts<=?`,
-		at.Add(-10*time.Minute).UnixMilli(), symbol, side, at.Add(-30*time.Minute).UnixMilli(),
-		at.UnixMilli(), at.UnixMilli()).Scan(&found)
-	return found, err
+	totals, err := s.QuantGlassLiquidations(ctx, symbol, at)
+	return err == nil && totals.Matches(side), err
+}
+
+// QuantGlassLiquidations reads both directions in the same SQLite snapshot.
+// The trade gate and the decision record use these exact aggregates.
+func (s *Store) QuantGlassLiquidations(ctx context.Context, symbol string, at time.Time) (domain.QuantGlassLiquidations, error) {
+	result := domain.QuantGlassLiquidations{At: at.UTC()}
+	rows, err := s.market().QueryContext(ctx, `SELECT position_side,COUNT(*),SUM(notional_usd),
+        MAX(CASE WHEN event_ts>=? THEN notional_usd ELSE 0 END)
+        FROM liquidations WHERE exchange='binance' AND symbol=? AND position_side IN ('long','short')
+        AND event_ts>=? AND event_ts<=? AND received_ts<=? GROUP BY position_side`,
+		at.Add(-10*time.Minute).UnixMilli(), symbol, at.Add(-30*time.Minute).UnixMilli(), at.UnixMilli(), at.UnixMilli())
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var side string
+		var stats domain.QuantGlassLiquidationSide
+		if err := rows.Scan(&side, &stats.Events30m, &stats.Total30mUSD, &stats.Largest10mUSD); err != nil {
+			return result, err
+		}
+		if side == "long" {
+			result.Long = stats
+		} else {
+			result.Short = stats
+		}
+	}
+	return result, rows.Err()
 }
 
 func (s *Store) Liquidations(ctx context.Context, symbol string, from, before time.Time, limit int, minimumUSD float64) ([]domain.LiquidationEvent, bool, error) {
@@ -1415,8 +1445,16 @@ var volumeLevelUpsertSQL = func() [volumeLevelBatchSize + 1]string {
 }()
 
 func (s *Store) VolumeProfileLevels(ctx context.Context, symbol string, sessionStart time.Time) ([]volumeprofile.Level, int64, time.Time, bool, error) {
+	// The levels and their data-through cursor describe one aggregate-trade
+	// batch. Pin the same SQLite snapshot for both reads, then release it
+	// before computing the profile or writing a periodic/decision snapshot.
+	tx, err := s.volume().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, time.Time{}, false, err
+	}
+	defer tx.Rollback()
 	key := sessionStart.UTC().UnixMilli()
-	rows, err := s.volume().QueryContext(ctx, `SELECT price,volume_usd FROM volume_profile_levels WHERE symbol=? AND session_ts=? ORDER BY price`, symbol, key)
+	rows, err := tx.QueryContext(ctx, `SELECT price,volume_usd FROM volume_profile_levels WHERE symbol=? AND session_ts=? ORDER BY price`, symbol, key)
 	if err != nil {
 		return nil, 0, time.Time{}, false, err
 	}
@@ -1434,7 +1472,7 @@ func (s *Store) VolumeProfileLevels(ctx context.Context, symbol string, sessionS
 	}
 	var lastID, lastMS int64
 	var complete int
-	err = s.volume().QueryRowContext(ctx, `SELECT last_agg_id,last_trade_ts,complete FROM volume_profile_cursors WHERE symbol=? AND session_ts=?`, symbol, key).Scan(&lastID, &lastMS, &complete)
+	err = tx.QueryRowContext(ctx, `SELECT last_agg_id,last_trade_ts,complete FROM volume_profile_cursors WHERE symbol=? AND session_ts=?`, symbol, key).Scan(&lastID, &lastMS, &complete)
 	if errors.Is(err, sql.ErrNoRows) {
 		return levels, 0, time.Time{}, false, nil
 	}
@@ -1479,13 +1517,19 @@ func (s *Store) SaveVolumeProfileSnapshots(ctx context.Context, snapshots []doma
 		return err
 	}
 	defer tx.Rollback()
-	statement, err := tx.PrepareContext(ctx, `INSERT INTO volume_profile_snapshots(symbol,ts,session_ts,val,vah,total_volume_usd,complete) VALUES(?,?,?,?,?,?,?) ON CONFLICT(symbol,ts) DO UPDATE SET session_ts=excluded.session_ts,val=excluded.val,vah=excluded.vah,total_volume_usd=excluded.total_volume_usd,complete=excluded.complete`)
+	statement, err := tx.PrepareContext(ctx, `
+INSERT INTO volume_profile_snapshots(symbol,ts,session_ts,val,vah,total_volume_usd,complete,poc)
+VALUES(?,?,?,?,?,?,?,?)
+ON CONFLICT(symbol,ts) DO UPDATE SET
+  session_ts=excluded.session_ts,val=excluded.val,vah=excluded.vah,
+  total_volume_usd=excluded.total_volume_usd,complete=excluded.complete,
+  poc=COALESCE(excluded.poc,volume_profile_snapshots.poc)`)
 	if err != nil {
 		return err
 	}
 	defer statement.Close()
 	for _, snapshot := range snapshots {
-		if _, err = statement.ExecContext(ctx, snapshot.Symbol, snapshot.Time.UTC().UnixMilli(), snapshot.SessionStart.UTC().UnixMilli(), snapshot.VAL, snapshot.VAH, snapshot.TotalVolumeUSD, boolInt(snapshot.Complete)); err != nil {
+		if _, err = statement.ExecContext(ctx, snapshot.Symbol, snapshot.Time.UTC().UnixMilli(), snapshot.SessionStart.UTC().UnixMilli(), snapshot.VAL, snapshot.VAH, snapshot.TotalVolumeUSD, boolInt(snapshot.Complete), snapshot.POC); err != nil {
 			return err
 		}
 	}
@@ -1493,7 +1537,11 @@ func (s *Store) SaveVolumeProfileSnapshots(ctx context.Context, snapshots []doma
 }
 
 func (s *Store) VolumeProfileSnapshots(ctx context.Context, symbol string, from, before time.Time) ([]domain.VolumeProfileSnapshot, error) {
-	rows, err := s.volume().QueryContext(ctx, `SELECT ts,session_ts,val,vah,total_volume_usd,complete FROM volume_profile_snapshots WHERE symbol=? AND ts>=? AND ts<? ORDER BY ts`, symbol, from.UTC().UnixMilli(), before.UTC().UnixMilli())
+	poc := "poc"
+	if s.legacyVolumeSnapshots {
+		poc = "NULL"
+	}
+	rows, err := s.volume().QueryContext(ctx, `SELECT ts,session_ts,val,vah,total_volume_usd,complete,`+poc+` FROM volume_profile_snapshots WHERE symbol=? AND ts>=? AND ts<? ORDER BY ts`, symbol, from.UTC().UnixMilli(), before.UTC().UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -1504,7 +1552,7 @@ func (s *Store) VolumeProfileSnapshots(ctx context.Context, symbol string, from,
 		var timestamp, session int64
 		var complete int
 		snapshot.Symbol = symbol
-		if err = rows.Scan(&timestamp, &session, &snapshot.VAL, &snapshot.VAH, &snapshot.TotalVolumeUSD, &complete); err != nil {
+		if err = rows.Scan(&timestamp, &session, &snapshot.VAL, &snapshot.VAH, &snapshot.TotalVolumeUSD, &complete, &snapshot.POC); err != nil {
 			return nil, err
 		}
 		snapshot.Time = time.UnixMilli(timestamp).UTC()

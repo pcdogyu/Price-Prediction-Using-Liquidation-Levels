@@ -17,8 +17,9 @@ const gammaNegativeCode = "gamma_negative"
 
 // GammaSnapshot is the Deribit value for the traded pair.
 type GammaSnapshot struct {
-	State string
-	Value *float64
+	State     string     `json:"state"`
+	Value     *float64   `json:"value"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
 type GammaProvider func(context.Context, string) GammaSnapshot

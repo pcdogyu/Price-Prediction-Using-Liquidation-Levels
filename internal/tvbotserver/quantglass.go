@@ -21,6 +21,11 @@ const quantGlassStrategy = "quantglass"
 // ExecuteQuantGlass receives a claimed ten-minute slot from the in-process
 // scheduler. It submits at most one market order and never reverses in-place.
 func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGlassConfig, imbalance, referencePrice float64, slot time.Time) (string, string) {
+	decision := s.ExecuteQuantGlassWithSnapshot(ctx, settings, imbalance, referencePrice, slot)
+	return decision.Status, decision.Reason
+}
+
+func (s *Server) executeQuantGlass(ctx context.Context, settings config.QuantGlassConfig, imbalance, referencePrice float64, slot time.Time, decision *QuantGlassDecision) (string, string) {
 	if s.ConfigStore == nil || s.Orders == nil {
 		return "failed", "strategy storage unavailable"
 	}
@@ -33,6 +38,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		return "skipped", "invalid QuantGlass symbol or add deviation"
 	}
 	env := trading.NormalizeTradeEnv(initialTarget.TargetTradeEnv)
+	decision.Environment = env
 	if env != trading.TradeEnvDemo && env != trading.TradeEnvLive || trading.NormalizeExchange(initialTarget.TargetExchange) != trading.ExchangeBinance || strings.TrimSpace(initialTarget.TargetAPIID) == "" {
 		return "skipped", "Binance trading account is not selected"
 	}
@@ -54,6 +60,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	if err != nil {
 		return "failed", "could not read exchange filters, mark price or position mode"
 	}
+	decision.MarkPrice, decision.MarkReadAt, decision.Hedge = &price, s.now(), hedge
 
 	pending, err := client.OpenOrders(ctx, symbol)
 	if err != nil {
@@ -68,17 +75,26 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	if err != nil {
 		return "failed", "could not read current Binance position"
 	}
+	decision.Positions = []QuantGlassPosition{}
+	for _, position := range positions {
+		if position.Symbol == symbol {
+			decision.Positions = append(decision.Positions, QuantGlassPosition{Side: position.PositionSide,
+				Amount: position.PositionAmt, EntryPrice: position.EntryPrice, UpdatedMS: position.UpdateTime})
+		}
+	}
 	// Prefer an eligible add to the sole existing position. Never open a
 	// second hedge leg. The original signal is retained for fallback closes.
 	heldSide, entryPrice, dual, err := quantGlassHeldSide(symbol, hedge, positions)
 	if err != nil {
 		return "failed", err.Error()
 	}
-	var gamma GammaSnapshot
-	if settings.OpenEnabled && s.GammaProvider != nil {
-		gamma = s.GammaProvider(ctx, symbol)
+	decision.EvaluatedAt = s.now()
+	if settings.OpenEnabled {
+		decision.GammaChecked = true
+		s.readQuantGlassGamma(ctx, decision)
 	}
-	gammaSign := gamma.sign()
+	gamma := decision.Gamma
+	gammaSign := decision.GammaSign
 	// Only range entries accumulate consecutive signals. A valid trend
 	// breakout with the required liquidation qualifies in its own slot.
 	requiredEntrySignals := 0
@@ -88,6 +104,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	case -1:
 		requiredEntrySignals = 1
 	}
+	decision.RequiredEntry = requiredEntrySignals
 	if settings.OpenEnabled && s.Logger != nil {
 		s.Logger.Info("QuantGlass entry regime", "symbol", symbol, "slot", slot.UTC(), "gamma_sign", gammaSign, "gamma_state", gamma.State, "mark_price", price, "required_entry_signals", requiredEntrySignals)
 	}
@@ -99,6 +116,14 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		return readErr == nil && quantGlassSamePositionSnapshot(symbol, positions, current)
 	}
 	execute := func(plan binance.QuantGlassOrder, direction string) (string, string) {
+		decision.Plan, decision.Side, decision.Quantity = "open", plan.PositionSide, plan.Request.Quantity
+		if plan.Closing {
+			decision.Plan = "close"
+		} else if plan.Adding {
+			decision.Plan = "add"
+		} else if requiredEntrySignals == 1 {
+			decision.EntryCount = 1
+		}
 		// A range signal can count toward a subsequent first entry even
 		// when it first closes an opposing position.
 		trackEntryConfirmation := !plan.Adding && settings.OpenEnabled && requiredEntrySignals > 1
@@ -118,6 +143,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 				previous = quantGlassConfirmation{Count: state.Level, LastSlot: state.UpdatedAt}
 			}
 			next := advanceQuantGlassConfirmation(previous, slot, true, "consecutive")
+			decision.EntryCount = next.Count
 			entryConfirmation = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, Level: next.Count, UpdatedAt: next.LastSlot}
 			if err := s.Orders.UpsertPyramidState(entryConfirmation); err != nil {
 				return "failed", "could not save QuantGlass entry confirmation"
@@ -179,6 +205,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 					previous = quantGlassConfirmation{Count: state.Level, LastSlot: state.UpdatedAt}
 				}
 				next := advanceQuantGlassConfirmation(previous, slot, true, settings.EffectiveConfirmationMode())
+				decision.CloseCount = next.Count
 				state = storage.PyramidState{TargetExchange: stateKey.TargetExchange, TradeEnv: stateKey.TradeEnv, APIID: stateKey.APIID, Coinpair: stateKey.Coinpair, PositionSide: stateKey.PositionSide, Level: next.Count, UpdatedAt: next.LastSlot}
 				if err := s.Orders.UpsertPyramidState(state); err != nil {
 					return "failed", "could not save QuantGlass confirmation"
@@ -365,6 +392,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 			}
 			return "failed", message.Error()
 		}
+		decision.Submitted = true
 		result.OrdID = strconv.FormatInt(ack.OrderID, 10)
 		if err := s.Orders.MarkSubmitted(record.SignalID, result, s.now()); err != nil {
 			return "partial", "Binance accepted the order but the audit update failed"

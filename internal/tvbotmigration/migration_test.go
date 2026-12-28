@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	tvbotstorage "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotstorage"
 	_ "modernc.org/sqlite"
 )
 
@@ -155,6 +157,48 @@ func TestMigrateUnifiedSQLiteSkipsMissingSource(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("missing source should not create target, stat err=%v", err)
+	}
+}
+
+func TestMigrateUnifiedSQLitePreservesQuantGlassSnapshotsAndClaims(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "unified.db"), filepath.Join(dir, "tvbot.db")
+	slot := time.Date(2026, 12, 28, 8, 10, 0, 0, time.UTC)
+	open := func(path string) *tvbotstorage.OrderStore {
+		t.Helper()
+		s, err := tvbotstorage.NewSQLiteOrderStore(path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open(source)
+	if ok, err := s.ClaimScheduledRun(ctx, "quantglass", slot.Format(time.RFC3339), slot); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	const data = `{"gamma":-0.08,"poc":1550}`
+	if err := s.FinishQuantGlassRun(ctx, slot, "ETHUSDT", "skipped", "decision", slot.Add(time.Second), []byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} {
+		if migrated, err := MigrateUnifiedSQLite(ctx, target, source); err != nil || migrated != want {
+			t.Fatalf("split = %v, want %v, err = %v", migrated, want, err)
+		}
+	}
+	for _, path := range []string{source, target} {
+		s := open(path)
+		defer s.Close()
+		got, err := s.QuantGlassSnapshots(ctx, "ETHUSDT", slot, slot.Add(time.Minute), 5)
+		if err != nil || len(got) != 1 || !got[0].Slot.Equal(slot) || got[0].Status != "skipped" || string(got[0].Payload) != data {
+			t.Fatalf("snapshot after split: %+v, %v", got, err)
+		}
+		if ok, err := s.ClaimScheduledRun(ctx, "quantglass", slot.Format(time.RFC3339), slot); err != nil || ok {
+			t.Fatalf("duplicate claim after split: %v, %v", ok, err)
+		}
 	}
 }
 

@@ -98,6 +98,7 @@ type VolumeProfileSnapshot struct {
 	SessionStart   time.Time
 	VAL            float64
 	VAH            float64
+	POC            *float64 // Nil for historical rows without a measured point of control.
 	TotalVolumeUSD float64
 	Complete       bool
 }

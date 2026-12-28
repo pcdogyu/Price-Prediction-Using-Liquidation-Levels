@@ -63,6 +63,8 @@ type Server struct {
 	GammaProvider                 GammaProvider
 	GammaFlipProvider             GammaFlipSnapshotProvider
 	GammaFlipHistoryProvider      GammaFlipHistoryProvider
+	QuantGlassProfileProvider     QuantGlassProfileProvider
+	QuantGlassTotalsProvider      QuantGlassTotalsProvider
 	QuantGlassLiquidationProvider func(context.Context, string, string, time.Time) (bool, error)
 	QuantGlassPOCProvider         func(context.Context, string) (float64, bool, error)
 	QuantGlassValueAreaProvider   func(context.Context, string) (val, vah float64, available bool, err error)

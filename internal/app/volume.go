@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -66,6 +67,7 @@ func (s *Service) startVolumeProfiles(ctx context.Context) {
 	s.volumeMu.Unlock()
 	go s.volumeProfileLoop(ctx)
 	s.startVolumeBackfillWorkers(ctx)
+	go s.volumeSnapshotLoop(ctx)
 	go s.marketCandleLoop(ctx)
 }
 
@@ -149,8 +151,6 @@ func (s *Service) volumeProfileLoop(ctx context.Context) {
 
 	flush := time.NewTicker(2 * time.Second)
 	defer flush.Stop()
-	snapshot := time.NewTicker(time.Minute)
-	defer snapshot.Stop()
 	batch := make([]domain.AggregateTrade, 0, 2000)
 	for {
 		select {
@@ -178,10 +178,6 @@ func (s *Service) volumeProfileLoop(ctx context.Context) {
 					s.log.Warn("aggregate trade batch failed", "error", err)
 				}
 				batch = batch[:0]
-			}
-		case now := <-snapshot.C:
-			if now.UTC().Minute()%5 == 0 {
-				s.saveCurrentVolumeSnapshots(ctx, time.Now().UTC())
 			}
 		}
 	}
@@ -1091,15 +1087,95 @@ func (s *Service) volumeRequestedSymbol(symbol string) bool {
 	return ok
 }
 
-func (s *Service) saveCurrentVolumeSnapshots(ctx context.Context, at time.Time) {
+// SetQuantGlassVolumeSymbolsProvider supplies the configured pairs across tenants.
+// Only symbols cross into the shared market-data service.
+func (s *Service) SetQuantGlassVolumeSymbolsProvider(provider func(context.Context) ([]string, error)) {
+	s.volumeMu.Lock()
+	s.volumeMinuteProvider = provider
+	s.volumeMu.Unlock()
+}
+
+// Keep configuration reads and snapshot writes off the live trade consumer.
+func (s *Service) volumeSnapshotLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	configured := s.refreshQuantGlassVolumeSymbols(ctx, nil)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case tick := <-ticker.C:
+			configured = s.refreshQuantGlassVolumeSymbols(ctx, configured)
+			symbols := s.volumeSnapshotSymbols(tick, configured)
+			s.saveCurrentVolumeSnapshots(ctx, symbols)
+		}
+	}
+}
+
+func (s *Service) refreshQuantGlassVolumeSymbols(ctx context.Context, previous []string) []string {
+	s.volumeMu.Lock()
+	provider := s.volumeMinuteProvider
+	s.volumeMu.Unlock()
+	if provider == nil {
+		return nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	symbols, err := provider(readCtx)
+	cancel()
+	if err != nil {
+		// Configuration errors can contain tenant names. Log only the impact.
+		if s.log != nil && ctx.Err() == nil {
+			s.log.Warn("QuantGlass volume settings unavailable, keeping previous symbols")
+		}
+		symbols = previous
+	}
+	for _, symbol := range symbols {
+		// A configured pair may be outside both bootstrap and ranked candidates.
+		if err := s.EnsureVolumeProfile(ctx, symbol, false); err != nil && s.log != nil && ctx.Err() == nil {
+			s.log.Warn("QuantGlass volume profile registration failed", "symbol", symbol, "error", err)
+		}
+	}
+	return symbols
+}
+
+func (s *Service) volumeSnapshotSymbols(tick time.Time, configured []string) []string {
+	if tick.UTC().Minute()%5 != 0 {
+		return configured
+	}
+	// Process the configured pairs first, exactly once even on a five-minute tick.
+	symbols := slices.Clone(configured)
 	for _, symbol := range s.volumeProfileSymbols() {
+		if !slices.Contains(configured, symbol) {
+			symbols = append(symbols, symbol)
+		}
+	}
+	return symbols
+}
+
+func (s *Service) saveCurrentVolumeSnapshots(ctx context.Context, symbols []string) {
+	for _, symbol := range symbols {
 		profile, err := s.VolumeProfile(ctx, symbol)
-		if err != nil || profile.State != "ok" || !volumeProfileFreshAt(profile, at) || profile.VAL == nil || profile.VAH == nil {
+		if err != nil {
+			if s.log != nil && ctx.Err() == nil {
+				s.log.Warn("volume profile snapshot read failed", "symbol", symbol, "error", err)
+			}
+			continue
+		}
+		// Live trades keep arriving while scanning a long five-minute watch list.
+		// Check each profile against its own read time, not the start of the scan.
+		levels := quantGlassProfileAt(profile, time.Now().UTC())
+		if levels.VAL == nil || levels.VAH == nil || levels.POC == nil {
 			continue
 		}
 		// Timestamp the profile at the last source trade it contains. Using the
 		// polling time would let later trades leak into historical as-of lookups.
-		_ = s.store.SaveVolumeProfileSnapshot(ctx, domain.VolumeProfileSnapshot{Symbol: symbol, Time: profile.DataThrough, SessionStart: profile.SessionStart, VAL: *profile.VAL, VAH: *profile.VAH, TotalVolumeUSD: profile.TotalVolumeUSD, Complete: true})
+		err = s.store.SaveVolumeProfileSnapshot(ctx, domain.VolumeProfileSnapshot{
+			Symbol: symbol, Time: profile.DataThrough, SessionStart: profile.SessionStart,
+			VAL: *levels.VAL, VAH: *levels.VAH, POC: levels.POC, TotalVolumeUSD: profile.TotalVolumeUSD, Complete: true,
+		})
+		if err != nil && s.log != nil && ctx.Err() == nil {
+			s.log.Warn("volume profile snapshot write failed", "symbol", symbol, "error", err)
+		}
 	}
 }
 

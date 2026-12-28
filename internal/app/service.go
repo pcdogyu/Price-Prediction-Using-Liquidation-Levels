@@ -106,6 +106,7 @@ type Service struct {
 	marketLiveInput        chan domain.AggregateTrade
 	volumeRequested        map[string]struct{}
 	volumeStreamSymbols    map[string]struct{}
+	volumeMinuteProvider   func(context.Context) ([]string, error)
 	volumePending          map[string]struct{}
 	volumeBackfillError    map[string]string
 	volumeBackfillRetryAt  map[string]time.Time

@@ -103,12 +103,13 @@ type OrderStore struct {
 }
 
 type orderState struct {
-	Dedupe              map[string]string `json:"dedupe"`
-	Orders              []OrderRecord     `json:"orders"`
-	CoinpairBlocks      []CoinpairBlock   `json:"coinpair_blocks,omitempty"`
-	CoinpairBlockEvents map[string]bool   `json:"coinpair_block_events,omitempty"`
-	ScheduledRuns       map[string]bool   `json:"scheduled_runs,omitempty"`
-	PyramidStates       []PyramidState    `json:"pyramid_states,omitempty"`
+	Dedupe              map[string]string             `json:"dedupe"`
+	Orders              []OrderRecord                 `json:"orders"`
+	CoinpairBlocks      []CoinpairBlock               `json:"coinpair_blocks,omitempty"`
+	CoinpairBlockEvents map[string]bool               `json:"coinpair_block_events,omitempty"`
+	ScheduledRuns       map[string]bool               `json:"scheduled_runs,omitempty"`
+	QuantGlassSnapshots map[string]QuantGlassSnapshot `json:"quantglass_snapshots,omitempty"`
+	PyramidStates       []PyramidState                `json:"pyramid_states,omitempty"`
 }
 
 func NewOrderStore(path string) (*OrderStore, error) {
@@ -1385,6 +1386,15 @@ func (s *OrderStore) migrateSQLite() error {
 			PRIMARY KEY(run_key, run_date)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tvbot_scheduled_runs_started ON tvbot_scheduled_runs(started_at)`,
+		`CREATE TABLE IF NOT EXISTS tvbot_quantglass_snapshots (
+			slot_ts INTEGER PRIMARY KEY,
+			symbol TEXT NOT NULL,
+			status TEXT NOT NULL,
+			message TEXT NOT NULL,
+			finished_at TEXT NOT NULL,
+			payload TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_tvbot_quantglass_snapshots_symbol ON tvbot_quantglass_snapshots(symbol, slot_ts)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

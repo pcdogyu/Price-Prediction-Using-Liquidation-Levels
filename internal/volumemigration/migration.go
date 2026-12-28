@@ -160,6 +160,19 @@ func copyTable(ctx context.Context, tx *sql.Tx, table string) error {
 	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS main.`+quoteIdent(table)+" "+schema[open:]); err != nil {
 		return err
 	}
+	// An existing destination may predate the nullable POC column, even if
+	// the source has already collected new samples. Preserve the old rows.
+	if table == "volume_profile_snapshots" {
+		var hasPOC bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('volume_profile_snapshots', 'main') WHERE name='poc')`).Scan(&hasPOC); err != nil {
+			return err
+		}
+		if !hasPOC {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE main.volume_profile_snapshots ADD COLUMN poc REAL`); err != nil {
+				return err
+			}
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `PRAGMA legacy.table_info(`+quoteIdent(table)+`)`)
 	if err != nil {
 		return err

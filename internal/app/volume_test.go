@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -150,6 +151,61 @@ func TestVolumeProfileSymbolsIncludesActiveAlertCandidates(t *testing.T) {
 	}
 }
 
+func TestQuantGlassVolumeSnapshotSchedule(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "minute-volume.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := &Service{
+		store: st, volumeContext: ctx,
+		cfg:                 config.Config{BootstrapSymbols: []string{"BTCUSDT", "ETHUSDT"}},
+		candidates:          []string{"ETHUSDT", "DOGEUSDT"},
+		volumeBackfillQueue: make(chan string, 8), volumePriorityQueue: make(chan string, 8),
+	}
+	selected := []string{"ETHUSDT", "SOLUSDT"}
+	var readErr error
+	svc.SetQuantGlassVolumeSymbolsProvider(func(context.Context) ([]string, error) {
+		return selected, readErr
+	})
+	// SOL is outside both bootstrap and the watch list. It must still receive
+	// live trades and join the backfill queue before its first minute tick.
+	configured := svc.refreshQuantGlassVolumeSymbols(ctx, nil)
+	if !svc.volumeRequestedSymbol("SOLUSDT") || !slices.Contains(svc.collectorAggregateSymbols(), "SOLUSDT") || len(svc.volumePriorityQueue) != 2 {
+		t.Fatal("missing QuantGlass registration or priority backfill")
+	}
+	start := time.Date(2026, 12, 28, 11, 0, 0, 0, time.UTC)
+	counts := map[string]int{}
+	for i := 1; i <= 10; i++ {
+		configured = svc.refreshQuantGlassVolumeSymbols(ctx, configured)
+		for _, symbol := range svc.volumeSnapshotSymbols(start.Add(time.Duration(i)*time.Minute), configured) {
+			counts[symbol]++
+		}
+	}
+	if len(counts) != 4 || counts["BTCUSDT"] != 2 || counts["DOGEUSDT"] != 2 || counts["ETHUSDT"] != 10 || counts["SOLUSDT"] != 10 {
+		t.Fatalf("unexpected snapshot counts: %v", counts)
+	}
+	if len(svc.volumePriorityQueue) != 2 {
+		t.Fatalf("duplicate backfill registration: %d", len(svc.volumePriorityQueue))
+	}
+	selected, readErr = nil, errors.New("tenant temporarily unavailable")
+	configured = svc.refreshQuantGlassVolumeSymbols(ctx, configured)
+	if !slices.Equal(configured, []string{"ETHUSDT", "SOLUSDT"}) {
+		t.Fatalf("lost configured pairs on read failure: %v", configured)
+	}
+	selected, readErr = []string{"BTCUSDT"}, nil
+	configured = svc.refreshQuantGlassVolumeSymbols(ctx, configured)
+	if got := svc.volumeSnapshotSymbols(start.Add(time.Minute), configured); !slices.Equal(got, selected) {
+		t.Fatalf("changed pair did not take effect: %v", got)
+	}
+	selected = nil
+	configured = svc.refreshQuantGlassVolumeSymbols(ctx, configured)
+	if got := svc.volumeSnapshotSymbols(start.Add(time.Minute), configured); len(got) != 0 {
+		t.Fatalf("ordinary pairs received a minute tick: %v", got)
+	}
+}
+
 func TestCurrentVolumeSnapshotUsesLastSourceTradeAndSkipsStaleProfile(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "volume-snapshot-asof.db"))
@@ -176,6 +232,9 @@ func TestCurrentVolumeSnapshotUsesLastSourceTradeAndSkipsStaleProfile(t *testing
 				symbol = "ETHUSDT"
 			}
 			tradeTime := now.Add(-tc.age)
+			if tc.want > 0 && tradeTime.Before(session.Start) {
+				tradeTime = session.Start
+			}
 			if err := st.ApplyAggregateTrades(ctx, symbol, session.Start, []domain.AggregateTrade{{
 				ID: int64(tc.age.Seconds()), Symbol: symbol, Time: tradeTime, Price: 100, Quantity: 2, PriceText: "100",
 			}}, true); err != nil {
@@ -192,7 +251,7 @@ func TestCurrentVolumeSnapshotUsesLastSourceTradeAndSkipsStaleProfile(t *testing
 			if tc.want > 0 && (profile.State != "ok" || !volumeProfileFreshAt(profile, now)) {
 				t.Fatalf("profile=%+v err=%v fresh=%v", profile, profileErr, volumeProfileFreshAt(profile, now))
 			}
-			svc.saveCurrentVolumeSnapshots(ctx, now)
+			svc.saveCurrentVolumeSnapshots(ctx, []string{symbol})
 			rows, err := st.VolumeProfileSnapshots(ctx, symbol, session.Start, now.Add(time.Second))
 			if err != nil {
 				t.Fatal(err)
@@ -202,6 +261,9 @@ func TestCurrentVolumeSnapshotUsesLastSourceTradeAndSkipsStaleProfile(t *testing
 			}
 			if tc.want > 0 && !rows[0].Time.Equal(tradeTime.Truncate(time.Millisecond)) {
 				t.Fatalf("snapshot time=%s, want last source trade %s", rows[0].Time, tradeTime)
+			}
+			if tc.want > 0 && (rows[0].POC == nil || *rows[0].POC != 100 || rows[0].VAL != *profile.VAL || rows[0].VAH != *profile.VAH) {
+				t.Fatalf("saved volume profile does not match measured levels: %+v", rows[0])
 			}
 		})
 	}

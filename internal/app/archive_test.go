@@ -25,6 +25,9 @@ func TestArchiveSnapshotsDoNotUseFutureTrades(t *testing.T) {
 	if len(snapshots) != 1 || !snapshots[0].Time.Equal(day.Add(5*time.Minute)) || snapshots[0].VAH >= 150 {
 		t.Fatalf("first snapshot contains future trade: %#v", snapshots)
 	}
+	if snapshots[0].POC == nil || *snapshots[0].POC != 100 {
+		t.Fatal("archive POC must reflect only the trade before the cutoff")
+	}
 }
 
 func TestArchiveAccumulatorRefreshesSessionAtBoundary(t *testing.T) {

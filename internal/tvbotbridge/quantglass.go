@@ -2,13 +2,16 @@ package tvbotbridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/coinglass"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/engine"
 	tvbotconfig "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
+	tvbotserver "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotserver"
 	tvbottrading "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbottrading"
 )
 
@@ -175,12 +178,38 @@ func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result c
 		if direction != "up" && direction != "down" {
 			signal = 0
 		}
-		status, message := scoped.ExecuteQuantGlass(runCtx, settings, signal, m.MarkPrice, slot)
+		decision := scoped.ExecuteQuantGlassWithSnapshot(runCtx, settings, signal, m.MarkPrice, slot)
 		cancel()
-		if err := scope.Orders.FinishScheduledRun(context.WithoutCancel(ctx), key, stamp, status, message, b.schedulerNow()); err != nil {
-			b.logDailyPositionClose("QuantGlass slot outcome could not be saved", "slot", stamp, "error", err)
+		status, message := decision.Status, decision.Reason
+		finished := b.schedulerNow()
+		record := quantGlassSlotSnapshot{QuantGlassDecision: decision, StartedAt: now, FinishedAt: finished,
+			CoinGlass: m.QuantGlass, CapturedAt: result.CapturedAt}
+		payload, saveErr := json.Marshal(record)
+		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if saveErr == nil {
+			saveErr = scope.Orders.FinishQuantGlassRun(writeCtx, slot, settings.Symbol, status, message, finished, payload)
+		}
+		stop()
+		if saveErr != nil {
+			// Preserve the original run diagnostic without ever re-evaluating
+			// or resubmitting a claimed trade when snapshot storage fails.
+			b.logDailyPositionClose("QuantGlass decision snapshot could not be saved", "slot", stamp, "symbol", settings.Symbol, "error", saveErr)
+			fallbackCtx, cancelFallback := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err := scope.Orders.FinishScheduledRun(fallbackCtx, key, stamp, status, message, finished)
+			cancelFallback()
+			if err != nil {
+				b.logDailyPositionClose("QuantGlass slot outcome could not be saved", "slot", stamp, "error", err)
+			}
 		}
 		b.logDailyPositionClose("QuantGlass slot processed", "slot", stamp, "symbol", settings.Symbol, "status", status, "result", message,
 			"reference_price", m.MarkPrice, "coinglass_direction", direction, "imbalance", imbalance)
 	}
+}
+
+type quantGlassSlotSnapshot struct {
+	tvbotserver.QuantGlassDecision
+	StartedAt  time.Time             `json:"started_at"`
+	FinishedAt time.Time             `json:"finished_at"`
+	CapturedAt time.Time             `json:"coinglass_captured_at,omitzero"`
+	CoinGlass  *engine.CoinGlassBias `json:"coinglass"`
 }
