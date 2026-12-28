@@ -11,6 +11,47 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestVolumeSnapshotRetentionIndependentOfMarketHistory(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2028, 3, 1, 3, 30, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+	cutoff := now.AddDate(0, 0, -365)
+	for _, mode := range []string{"unified", "split"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			volumePath := ""
+			if mode == "split" {
+				volumePath = filepath.Join(dir, "volume.db")
+			}
+			st, err := OpenWithMarketAndAlertsAndOptionsAndVolumeDatabase(filepath.Join(dir, "main.db"), "", "", "", volumePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			for symbol, interval := range map[string]time.Duration{"ETHUSDT": time.Minute, "BTCUSDT": 5 * time.Minute} {
+				poc := 100.25
+				for _, at := range []time.Time{cutoff.Add(-time.Millisecond), cutoff, cutoff.Add(interval), now.AddDate(0, 0, -181)} {
+					snapshot := domain.VolumeProfileSnapshot{Symbol: symbol, Time: at, SessionStart: at.Truncate(24 * time.Hour), VAL: 99, VAH: 101, POC: &poc, Complete: true}
+					if err := st.SaveVolumeProfileSnapshot(ctx, snapshot); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := st.PruneBefore(ctx, now.AddDate(0, 0, -180)); err != nil {
+				t.Fatal(err)
+			}
+			if removed, err := st.PruneVolumeProfileSnapshots(ctx, now); err != nil || removed != 2 {
+				t.Fatalf("removed %d expired snapshots, want 2: %v", removed, err)
+			}
+			for _, symbol := range []string{"ETHUSDT", "BTCUSDT"} {
+				rows, err := st.VolumeProfileSnapshots(ctx, symbol, cutoff.Add(-time.Hour), now)
+				if err != nil || len(rows) != 3 || !rows[0].Time.Equal(cutoff) || rows[0].VAL != 99 || rows[0].VAH != 101 || rows[0].POC == nil || *rows[0].POC != 100.25 {
+					t.Fatalf("%s retained snapshots=%+v err=%v", symbol, rows, err)
+				}
+			}
+		})
+	}
+}
+
 func TestVolumeSnapshotPOCMigratesWithoutReplacingOldSamples(t *testing.T) {
 	for _, mode := range []string{"unified", "split"} {
 		t.Run(mode, func(t *testing.T) {

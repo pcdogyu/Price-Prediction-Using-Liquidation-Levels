@@ -6,6 +6,9 @@ import "time"
 // live with their own feature constants; these describe the on-disk leftovers
 // that would otherwise grow without bound.
 const (
+	// VolumeProfileSnapshotRetentionDays applies to VAL, VAH and POC at both
+	// sampling intervals, independently of the general market history window.
+	VolumeProfileSnapshotRetentionDays = 365
 	// BookSnapshotRetentionDays keeps raw order-book depth long enough for
 	// short-term wall analysis without allowing the high-volume table to grow
 	// indefinitely.

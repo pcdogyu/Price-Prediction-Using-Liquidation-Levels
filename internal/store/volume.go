@@ -3,7 +3,15 @@ package store
 import (
 	"context"
 	"database/sql"
+	"time"
+
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
+
+func (s *Store) PruneVolumeProfileSnapshots(ctx context.Context, now time.Time) (int64, error) {
+	cutoff := now.UTC().AddDate(0, 0, -domain.VolumeProfileSnapshotRetentionDays)
+	return s.pruneBatches(ctx, "volume_profile_snapshots", "ts", cutoff.UnixMilli())
+}
 
 // An additive migration keeps all existing samples and their original times.
 // A legacy VAL/VAH pair alone does not determine the POC.

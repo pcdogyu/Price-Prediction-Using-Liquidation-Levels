@@ -612,6 +612,12 @@ func (s *Service) runDailyMaintenanceCycle(ctx context.Context) error {
 		failed = true
 		s.log.Warn("market retention cleanup failed", "error", err)
 	}
+	if removed, err := s.store.PruneVolumeProfileSnapshots(ctx, started); err == nil {
+		s.log.Info("volume profile snapshot cleanup", "removed", removed, "retention_days", domain.VolumeProfileSnapshotRetentionDays)
+	} else if ctx.Err() == nil {
+		failed = true
+		s.log.Warn("volume profile snapshot cleanup failed", "error", err)
+	}
 	if err := s.store.PruneDashboard(ctx, started); err != nil && ctx.Err() == nil {
 		failed = true
 		s.log.Warn("dashboard retention cleanup failed", "error", err)

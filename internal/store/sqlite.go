@@ -1598,7 +1598,6 @@ func (s *Store) PruneBefore(ctx context.Context, before time.Time) error {
 		{"candles", "ts"},
 		{"predictions", "ts"},
 		{"liquidations", "event_ts"},
-		{"volume_profile_snapshots", "ts"},
 	} {
 		if _, err := s.pruneBatches(ctx, q.table, q.column, cutoff); err != nil {
 			return err

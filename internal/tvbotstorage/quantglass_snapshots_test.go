@@ -63,6 +63,13 @@ func TestQuantGlassSnapshotsBySlot(t *testing.T) {
 				s = open(path)
 			}
 			defer s.Close()
+			if backend == "sqlite" {
+				// Strategy decisions must survive routine cleanup even after a year.
+				cutoff := slot.AddDate(0, 0, 366)
+				if _, _, err := s.PruneRetention(ctx, cutoff, cutoff); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if claimed, err := s.ClaimScheduledRun(ctx, "quantglass", slot.UTC().Format(time.RFC3339), slot); err != nil || claimed {
 				t.Fatalf("duplicate claim=%v err=%v", claimed, err)
 			}
