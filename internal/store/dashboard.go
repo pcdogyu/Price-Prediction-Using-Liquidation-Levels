@@ -17,8 +17,8 @@ import (
 
 func (s *Store) migrateDashboard(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `
-CREATE INDEX IF NOT EXISTS liquidation_time_page ON liquidations(exchange,event_ts DESC,id DESC);
-CREATE INDEX IF NOT EXISTS liquidation_symbol_page ON liquidations(exchange,symbol,event_ts DESC,id DESC);
+CREATE INDEX IF NOT EXISTS liquidation_time_page ON liquidations(exchange,event_ts,id);
+CREATE INDEX IF NOT EXISTS liquidation_symbol_page ON liquidations(exchange,symbol,event_ts,id);
 CREATE TABLE IF NOT EXISTS wall_events(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,ts INTEGER NOT NULL,ended_ts INTEGER,payload BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS wall_event_time ON wall_events(symbol,ts DESC,id DESC);
 CREATE INDEX IF NOT EXISTS wall_events_retention_time ON wall_events(ts);
@@ -92,7 +92,7 @@ func (s *Store) LiquidationHistory(ctx context.Context, f domain.LiquidationFilt
 		args = append(args, ct.UnixMilli(), ci)
 	}
 	args = append(args, f.Limit+1)
-	rows, err := s.market().QueryContext(ctx, `SELECT id,exchange,symbol,position_side,event_ts,received_ts,price,quantity,notional_usd,coverage FROM liquidations WHERE `+where+` ORDER BY event_ts DESC,id DESC LIMIT ?`, args...)
+	rows, err := s.liquidations().QueryContext(ctx, `SELECT id,exchange,symbol,position_side,event_ts,received_ts,price,quantity,notional_usd,coverage FROM liquidations WHERE `+where+` ORDER BY event_ts DESC,id DESC LIMIT ?`, args...)
 	if err != nil {
 		return out, err
 	}
@@ -122,14 +122,14 @@ func (s *Store) LiquidationHistory(ctx context.Context, f domain.LiquidationFilt
 		return out, nil
 	}
 	var oldest sql.NullInt64
-	if err = s.market().QueryRowContext(ctx, `SELECT MIN(event_ts) FROM liquidations WHERE exchange='binance'`).Scan(&oldest); err != nil {
+	if err = s.liquidations().QueryRowContext(ctx, `SELECT MIN(event_ts) FROM liquidations WHERE exchange='binance'`).Scan(&oldest); err != nil {
 		return out, err
 	}
 	if oldest.Valid {
 		t := time.UnixMilli(oldest.Int64).UTC()
 		out.AvailableFrom = &t
 	}
-	rows, err = s.market().QueryContext(ctx, `SELECT DISTINCT symbol FROM liquidations WHERE exchange='binance' ORDER BY symbol`)
+	rows, err = s.liquidations().QueryContext(ctx, `SELECT DISTINCT symbol FROM liquidations WHERE exchange='binance' ORDER BY symbol`)
 	if err != nil {
 		return out, err
 	}
@@ -162,7 +162,7 @@ func (s *Store) LiquidationHistory(ctx context.Context, f domain.LiquidationFilt
 		}
 		w, a := liquidationWhere(sf)
 		p := domain.LiquidationPeriod{Label: window.label}
-		err = s.market().QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN position_side='long' THEN notional_usd ELSE 0 END),0),COALESCE(SUM(CASE WHEN position_side='short' THEN notional_usd ELSE 0 END),0),COUNT(*) FROM liquidations WHERE `+w, a...).Scan(&p.LongUSD, &p.ShortUSD, &p.Count)
+		err = s.liquidations().QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN position_side='long' THEN notional_usd ELSE 0 END),0),COALESCE(SUM(CASE WHEN position_side='short' THEN notional_usd ELSE 0 END),0),COUNT(*) FROM liquidations WHERE `+w, a...).Scan(&p.LongUSD, &p.ShortUSD, &p.Count)
 		if err != nil {
 			return out, err
 		}
@@ -364,6 +364,9 @@ func (s *Store) SaveMarketMetric(ctx context.Context, m domain.MarketMetric) err
 	}
 	fields := map[string]json.RawMessage{}
 	if len(old) > 0 {
+		if old, err = decodeMetric(old); err != nil {
+			return err
+		}
 		if err = json.Unmarshal(old, &fields); err != nil {
 			return err
 		}
@@ -385,6 +388,10 @@ func (s *Store) SaveMarketMetric(ctx context.Context, m domain.MarketMetric) err
 	if err != nil {
 		return err
 	}
+	b, err = encodeMetric(b)
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO market_metrics(symbol,ts,payload) VALUES(?,?,?) ON CONFLICT(symbol,ts) DO UPDATE SET payload=excluded.payload`, m.Symbol, m.Time.UnixMilli(), b)
 	if err != nil {
 		return err
@@ -402,6 +409,9 @@ func (s *Store) MarketMetrics(ctx context.Context, symbol string, from, to time.
 		var b []byte
 		var m domain.MarketMetric
 		if err = rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		if b, err = decodeMetric(b); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(b, &m); err != nil {

@@ -159,7 +159,15 @@ systemctl start liquidation-predictor.service
 
 迁移只复制 TVBot 表，不删除统一库中的旧表；确认独立库的订单、成交、生命周期和监控状态完整后，后续版本再单独安排旧表清理。若迁移失败，保持旧服务配置即可回退到统一库。
 
-市场数据可以在下一维护窗口从统一数据库拆分到 `APP_MARKET_DATABASE` 指定的独立 SQLite 文件。当前边界只包含 `candles`、`liquidations`、`wall_events`、`book_snapshots` 和 `market_metrics`；Gamma、预测、回测、成交量分布和报警表仍保留在主库。确认服务已停止后，只传递非敏感路径执行一次：
+### 独立爆仓库与行情指标压缩
+
+新版应用可同时读取历史 JSON 和带版本字节的 zlib 无损压缩记录。字典 `internal/store/metric_dictionary.txt` 属于 v1 格式，必须保持不变。指标合并先解压，同一时间点只覆盖传入的非空字段。数据保留周期不变。已完成爆仓拆分的 `market.db` 用迁移标识匹配同目录的 `liquidations.db`，爆仓记录使用独立连接，两个分页索引按时间和 ID 升序写入，逆向读取最新记录。运维时两个文件须配套使用。已有压缩记录时不要启动不支持此格式的旧二进制。
+
+首次从独立行情库迁移时，先升级到兼容版本。以服务用户运行 `python3 deploy/migrate-market.py prepare /var/lib/liquidation-predictor`，保持服务运行。脚本在同一文件系统的 `.market-move` 中构建目标表，逐批对比原始列和解压后的内容，检查目标库，并通过触发器跟踪迁移期间的行变化。仅支持标准行情库结构，运行中不要并行清理、重建或改动库结构。准备完成后用同样参数把 `prepare` 换成 `catchup` 追平变化。停止 `liquidation-predictor.service` 后执行 `finish`，再启动服务。最终步骤会核对配对标识、同步尾部变化并切换文件。验证通过前保留 `.market-move/previous.db`，它是切换时原文件的链接。切换后新写入的数据只存在新库中，不能直接用旧库覆盖。核对新库数据、进程、读写和健康状态后再移除旧文件和准备标记。
+
+### 从统一库迁移到行情库
+
+统一数据库可先拆分出 `APP_MARKET_DATABASE` 指定的独立 SQLite 文件。首次拆分包含 `candles`、`liquidations`、`wall_events`、`book_snapshots` 和 `market_metrics`。后续如需单独存储爆仓数据，再执行上面的独立爆仓库迁移。确认服务已停止后，只传递非敏感路径执行一次：
 
 ```bash
 systemctl stop liquidation-predictor.service

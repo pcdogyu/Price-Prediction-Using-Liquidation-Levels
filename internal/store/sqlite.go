@@ -21,14 +21,15 @@ import (
 )
 
 type Store struct {
-	db         *sql.DB
-	marketDB   *sql.DB
-	alertsDB   *sql.DB
-	optionsDB  *sql.DB
-	volumeDB   *sql.DB
-	modelsDB   *sql.DB
-	settingsDB *sql.DB
-	authDB     *sql.DB
+	db            *sql.DB
+	marketDB      *sql.DB
+	liquidationDB *sql.DB
+	alertsDB      *sql.DB
+	optionsDB     *sql.DB
+	volumeDB      *sql.DB
+	modelsDB      *sql.DB
+	settingsDB    *sql.DB
+	authDB        *sql.DB
 
 	legacyVolumeSnapshots bool // OpenReadOnly cannot add the nullable POC column.
 
@@ -57,6 +58,10 @@ func OpenReadOnly(path string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, marketDB: db, alertsDB: db, optionsDB: db, volumeDB: db, modelsDB: db, settingsDB: db, authDB: db}
+	if err := s.openLiquidations(path, true); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
 	s.legacyVolumeSnapshots = !hasColumnOn(context.Background(), db, "volume_profile_snapshots", "poc")
 	return s, nil
 }
@@ -410,6 +415,10 @@ func OpenWithMarketAndAlertsAndOptionsAndVolumeAndModelsAndSettingsAndAuthDataba
 		return nil, err
 	}
 	if s.marketDB != s.db {
+		if err = s.openLiquidations(marketPath, false); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
 		if err = s.migrateMarket(context.Background()); err != nil {
 			_ = s.Close()
 			return nil, err
@@ -503,9 +512,12 @@ func (s *Store) auth() *sql.DB {
 	return s.authDB
 }
 
-func (s *Store) Close() error {
+func (s *Store) Close() (err error) {
 	if s == nil {
 		return nil
+	}
+	if s.liquidationDB != nil {
+		defer func() { err = errors.Join(err, s.liquidationDB.Close()) }()
 	}
 	s.volumeStatementsMu.Lock()
 	volumeStatements := []*sql.Stmt{s.volumeLevelUpsert, s.volumeCursorSelect, s.volumeCursorUpsert}
@@ -578,6 +590,11 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) Ping(ctx context.Context) error {
+	if s.liquidationDB != nil {
+		if err := s.liquidationDB.PingContext(ctx); err != nil {
+			return err
+		}
+	}
 	if err := s.db.PingContext(ctx); err != nil {
 		return err
 	}
@@ -1099,12 +1116,12 @@ func (s *Store) ExchangeSymbolBounds(ctx context.Context, exchange, symbol strin
 }
 
 func (s *Store) InsertLiquidation(ctx context.Context, e domain.LiquidationEvent) error {
-	_, err := s.market().ExecContext(ctx, `INSERT OR IGNORE INTO liquidations(id,exchange,symbol,position_side,event_ts,received_ts,price,quantity,notional_usd,coverage) VALUES(?,?,?,?,?,?,?,?,?,?)`, e.ID, e.Exchange, e.Symbol, e.PositionSide, e.EventTime.UnixMilli(), e.ReceivedAt.UnixMilli(), e.Price, e.Quantity, e.NotionalUSD, e.Coverage)
+	_, err := s.liquidations().ExecContext(ctx, `INSERT OR IGNORE INTO liquidations(id,exchange,symbol,position_side,event_ts,received_ts,price,quantity,notional_usd,coverage) VALUES(?,?,?,?,?,?,?,?,?,?)`, e.ID, e.Exchange, e.Symbol, e.PositionSide, e.EventTime.UnixMilli(), e.ReceivedAt.UnixMilli(), e.Price, e.Quantity, e.NotionalUSD, e.Coverage)
 	return err
 }
 
 func (s *Store) LiquidationTotals(ctx context.Context, symbol string, since time.Time) (longUSD, shortUSD float64, err error) {
-	rows, e := s.market().QueryContext(ctx, `SELECT position_side,COALESCE(SUM(notional_usd),0) FROM liquidations WHERE exchange='binance' AND symbol=? AND event_ts>=? GROUP BY position_side`, symbol, since.UnixMilli())
+	rows, e := s.liquidations().QueryContext(ctx, `SELECT position_side,COALESCE(SUM(notional_usd),0) FROM liquidations WHERE exchange='binance' AND symbol=? AND event_ts>=? GROUP BY position_side`, symbol, since.UnixMilli())
 	if e != nil {
 		return 0, 0, e
 	}
@@ -1146,7 +1163,7 @@ func (s *Store) LiquidationDelta(ctx context.Context, symbol string, from, to ti
 	for i, point := range points {
 		index[point.Time.UnixMilli()] = i
 	}
-	rows, err := s.market().QueryContext(ctx, `
+	rows, err := s.liquidations().QueryContext(ctx, `
 		SELECT CAST(event_ts / ? AS INTEGER) * ?,
 			COALESCE(SUM(CASE WHEN position_side='long' THEN notional_usd ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN position_side='short' THEN notional_usd ELSE 0 END),0),
@@ -1192,7 +1209,7 @@ func (s *Store) HasQuantGlassLiquidation(ctx context.Context, symbol, side strin
 // The trade gate and the decision record use these exact aggregates.
 func (s *Store) QuantGlassLiquidations(ctx context.Context, symbol string, at time.Time) (domain.QuantGlassLiquidations, error) {
 	result := domain.QuantGlassLiquidations{At: at.UTC()}
-	rows, err := s.market().QueryContext(ctx, `SELECT position_side,COUNT(*),SUM(notional_usd),
+	rows, err := s.liquidations().QueryContext(ctx, `SELECT position_side,COUNT(*),SUM(notional_usd),
         MAX(CASE WHEN event_ts>=? THEN notional_usd ELSE 0 END)
         FROM liquidations WHERE exchange='binance' AND symbol=? AND position_side IN ('long','short')
         AND event_ts>=? AND event_ts<=? AND received_ts<=? GROUP BY position_side`,

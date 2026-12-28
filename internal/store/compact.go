@@ -23,6 +23,17 @@ func (s *Store) Compact(ctx context.Context, minimumFreeBytes int64) (CompactRep
 	if err != nil {
 		return report, err
 	}
+	if s.liquidationDB != nil {
+		extra, err := compactDatabase(ctx, s.liquidationDB, minimumFreeBytes)
+		if err != nil {
+			return report, err
+		}
+		report.Compacted = report.Compacted || extra.Compacted
+		report.FreeBytes += extra.FreeBytes
+		report.BytesBefore += extra.BytesBefore
+		report.BytesAfter += extra.BytesAfter
+		report.Elapsed += extra.Elapsed
+	}
 	if s.marketDB != nil && s.marketDB != s.db {
 		marketReport, marketErr := compactDatabase(ctx, s.marketDB, minimumFreeBytes)
 		if marketErr != nil {
