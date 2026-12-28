@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -982,13 +983,47 @@ func (s *Service) VolumeProfile(ctx context.Context, symbol string) (domain.Volu
 
 const currentVolumeProfileCacheDuration = 2 * time.Second
 
+func (s *Service) quantGlassVolumeProfile(ctx context.Context, symbol string) (domain.VolumeProfile, error) {
+	if err := s.EnsureVolumeProfile(ctx, symbol, false); err != nil {
+		return domain.VolumeProfile{}, err
+	}
+	return s.currentVolumeProfile(ctx, symbol)
+}
+
+func quantGlassProfileFreshAt(profile domain.VolumeProfile, now time.Time) bool {
+	return profile.Source == domain.DataSourceBinanceUSDM && profile.State == "ok" &&
+		!now.Before(profile.SessionStart) && now.Before(profile.SessionEnd) &&
+		!profile.DataThrough.IsZero() && now.Sub(profile.DataThrough) <= 30*time.Second &&
+		!profile.DataThrough.After(now.Add(5*time.Second))
+}
+
+// QuantGlassValueArea returns the current session's confirmed Binance VAL and VAH.
+func (s *Service) QuantGlassValueArea(ctx context.Context, symbol string) (val, vah float64, available bool, err error) {
+	profile, err := s.quantGlassVolumeProfile(ctx, symbol)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	val, vah, available = quantGlassValueAreaFromProfile(profile, time.Now().UTC())
+	return val, vah, available, nil
+}
+
+func quantGlassValueAreaFromProfile(profile domain.VolumeProfile, now time.Time) (float64, float64, bool) {
+	if !quantGlassProfileFreshAt(profile, now) || profile.SessionStart.IsZero() ||
+		profile.DataThrough.Before(profile.SessionStart) || !profile.DataThrough.Before(profile.SessionEnd) ||
+		profile.VAL == nil || profile.VAH == nil {
+		return 0, 0, false
+	}
+	val, vah := *profile.VAL, *profile.VAH
+	if !(0 < val && val < vah && vah <= math.MaxFloat64) {
+		return 0, 0, false
+	}
+	return val, vah, true
+}
+
 // QuantGlassPOC uses the current Binance aggregate-trade volume profile. The
 // profile is unavailable until its session replay is complete and fresh.
 func (s *Service) QuantGlassPOC(ctx context.Context, symbol string) (float64, bool, error) {
-	if err := s.EnsureVolumeProfile(ctx, symbol, false); err != nil {
-		return 0, false, err
-	}
-	profile, err := s.currentVolumeProfile(ctx, symbol)
+	profile, err := s.quantGlassVolumeProfile(ctx, symbol)
 	if err != nil {
 		return 0, false, err
 	}
@@ -996,7 +1031,7 @@ func (s *Service) QuantGlassPOC(ctx context.Context, symbol string) (float64, bo
 }
 
 func quantGlassPOCFromProfile(profile domain.VolumeProfile, now time.Time) (float64, bool, error) {
-	if profile.Source != domain.DataSourceBinanceUSDM || profile.State != "ok" || now.Before(profile.SessionStart) || !now.Before(profile.SessionEnd) || profile.DataThrough.IsZero() || now.Sub(profile.DataThrough) > 30*time.Second || profile.DataThrough.After(now.Add(5*time.Second)) {
+	if !quantGlassProfileFreshAt(profile, now) {
 		return 0, false, nil
 	}
 	for _, bin := range profile.Bins {

@@ -33,12 +33,16 @@ func TestQuantGlassIndependentAddPriceBoundaries(t *testing.T) {
 	}
 }
 
-func TestQuantGlassIndependentAddAndReverseFallback(t *testing.T) {
+type quantGlassHedgeBroker struct {
+	snapshot    string
+	requests    []url.Values
+	rejectOrder bool
+}
+
+func newQuantGlassHedgeServer(t *testing.T, settings config.QuantGlassConfig) (*Server, *quantGlassHedgeBroker) {
+	t.Helper()
 	srv := newTestServer(t)
-	settings := config.QuantGlassConfig{Symbol: "ETHUSDT", OpenEnabled: true, CloseEnabled: true, EntryConfirmationCount: 3, LongAddDeviationPct: 2, ShortAddDeviationPct: 1}
-	snapshot := `[{"symbol":"ETHUSDT","positionSide":"SHORT","positionAmt":"-0.1","entryPrice":"100"}]`
-	var requests []url.Values
-	var rejectOrder bool
+	state := &quantGlassHedgeBroker{snapshot: "[]"}
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/fapi/v1/exchangeInfo":
@@ -50,25 +54,25 @@ func TestQuantGlassIndependentAddAndReverseFallback(t *testing.T) {
 		case "/fapi/v1/openOrders", "/fapi/v1/userTrades":
 			fmt.Fprint(w, `[]`)
 		case "/fapi/v3/positionRisk":
-			fmt.Fprint(w, snapshot)
+			fmt.Fprint(w, state.snapshot)
 		case "/fapi/v1/order":
 			if err := r.ParseForm(); err != nil {
 				t.Error(err)
 				return
 			}
-			requests = append(requests, cloneValues(r.Form))
-			if rejectOrder {
+			state.requests = append(state.requests, cloneValues(r.Form))
+			if state.rejectOrder {
 				w.WriteHeader(http.StatusInternalServerError)
 				fmt.Fprint(w, `{"code":-1000,"msg":"test error"}`)
 				return
 			}
-			fmt.Fprintf(w, `{"orderId":%d,"status":"FILLED"}`, len(requests))
+			fmt.Fprintf(w, `{"orderId":%d,"status":"FILLED"}`, len(state.requests))
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer broker.Close()
+	t.Cleanup(broker.Close)
 	cfg := srv.ConfigStore.Get()
 	cfg.Trading.QuantGlass = settings
 	cfg.Trading.TargetExchange, cfg.Trading.TargetTradeEnv, cfg.Trading.TargetAPIID = "binance", "demo", "main"
@@ -79,6 +83,14 @@ func TestQuantGlassIndependentAddAndReverseFallback(t *testing.T) {
 	if _, err := srv.BinanceCredentials.UpdateAccount(binance.CredentialAccountUpdate{ID: "main", Active: true, Credentials: binance.Credentials{APIKey: "test-key", SecretKey: "test-only"}}); err != nil {
 		t.Fatal(err)
 	}
+	return srv, state
+}
+
+func TestQuantGlassIndependentAddAndReverseFallback(t *testing.T) {
+	settings := config.QuantGlassConfig{Symbol: "ETHUSDT", OpenEnabled: true, CloseEnabled: true, EntryConfirmationCount: 3, LongAddDeviationPct: 2, ShortAddDeviationPct: 1}
+	srv, broker := newQuantGlassHedgeServer(t, settings)
+	srv.GammaProvider = testQuantGlassPositiveGamma
+	broker.snapshot = `[{"symbol":"ETHUSDT","positionSide":"SHORT","positionAmt":"-0.1","entryPrice":"100"}]`
 	now := time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)
 	srv.Now = func() time.Time { return now }
 	srv.QuantGlassLiquidationProvider = func(_ context.Context, symbol, side string, _ time.Time) (bool, error) {
@@ -89,20 +101,20 @@ func TestQuantGlassIndependentAddAndReverseFallback(t *testing.T) {
 	}
 	check := func(direction string, ref float64, status, side, positionSide string) {
 		t.Helper()
-		before := len(requests)
+		before := len(broker.requests)
 		got, reason := srv.ExecuteQuantGlass(context.Background(), settings, testQuantGlassImbalance(direction), ref, now)
 		if got != status {
 			t.Fatalf("got %s: %s, want %s", got, reason, status)
 		}
 		if side != "" {
-			if len(requests) != before+1 {
-				t.Fatalf("expected exactly one order, got %d", len(requests)-before)
+			if len(broker.requests) != before+1 {
+				t.Fatalf("expected exactly one order, got %d", len(broker.requests)-before)
 			}
-			req := requests[len(requests)-1]
+			req := broker.requests[len(broker.requests)-1]
 			if req.Get("side") != side || req.Get("positionSide") != positionSide {
 				t.Fatalf("unexpected order %s %s", req.Get("side"), req.Get("positionSide"))
 			}
-		} else if len(requests) != before {
+		} else if len(broker.requests) != before {
 			t.Fatal("unexpected order")
 		}
 		now = now.Add(10 * time.Minute)
@@ -110,16 +122,16 @@ func TestQuantGlassIndependentAddAndReverseFallback(t *testing.T) {
 	check("", 0, "submitted", "SELL", "SHORT")     // no CoinGlass and no entry confirmation
 	check("up", 90, "submitted", "SELL", "SHORT")  // excessive drift does not block add
 	check("up", 101, "submitted", "SELL", "SHORT") // add beats valid reverse close
-	snapshot = `[{"symbol":"ETHUSDT","positionSide":"SHORT","positionAmt":"-0.3","entryPrice":"100.5"}]`
+	broker.snapshot = `[{"symbol":"ETHUSDT","positionSide":"SHORT","positionAmt":"-0.3","entryPrice":"100.5"}]`
 	check("down", 101, "skipped", "", "")         // updated average prevents add
 	check("up", 101, "submitted", "BUY", "SHORT") // close remains possible
-	snapshot = `[{"symbol":"ETHUSDT","positionSide":"SHORT","positionAmt":"-0.3","entryPrice":"100"},{"symbol":"ETHUSDT","positionSide":"LONG","positionAmt":"0.2","entryPrice":"110"}]`
+	broker.snapshot = `[{"symbol":"ETHUSDT","positionSide":"SHORT","positionAmt":"-0.3","entryPrice":"100"},{"symbol":"ETHUSDT","positionSide":"LONG","positionAmt":"0.2","entryPrice":"110"}]`
 	check("", 0, "skipped", "", "")               // both sides prohibit add
 	check("up", 101, "submitted", "BUY", "SHORT") // original hedge close
-	snapshot = `[{"symbol":"ETHUSDT","positionSide":"SHORT","positionAmt":"-0.1","entryPrice":"100"}]`
+	broker.snapshot = `[{"symbol":"ETHUSDT","positionSide":"SHORT","positionAmt":"-0.1","entryPrice":"100"}]`
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return false, nil }
 	check("up", 101, "submitted", "BUY", "SHORT") // failed add filter falls through to reverse close
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
-	rejectOrder = true
+	broker.rejectOrder = true
 	check("up", 101, "failed", "SELL", "SHORT") // never close after unconfirmed add order
 }

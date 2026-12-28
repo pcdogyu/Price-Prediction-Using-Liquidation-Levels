@@ -135,8 +135,22 @@ func (s *Server) negativeGammaCloseActive(ctx context.Context, cfg tvbotconfig.C
 }
 
 func (snapshot GammaSnapshot) negative() bool {
+	return snapshot.sign() < 0
+}
+
+// Zero and unusable snapshots have no directional regime.
+func (snapshot GammaSnapshot) sign() int {
 	state := strings.ToLower(strings.TrimSpace(snapshot.State))
-	return (state == "ok" || state == "partial") && snapshot.Value != nil && !math.IsNaN(*snapshot.Value) && !math.IsInf(*snapshot.Value, 0) && *snapshot.Value < 0
+	if (state != "ok" && state != "partial") || snapshot.Value == nil || math.IsNaN(*snapshot.Value) || math.IsInf(*snapshot.Value, 0) {
+		return 0
+	}
+	if *snapshot.Value < 0 {
+		return -1
+	}
+	if *snapshot.Value > 0 {
+		return 1
+	}
+	return 0
 }
 
 // manualAlertOrderBypassesGamma identifies order requests created by the

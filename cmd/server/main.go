@@ -142,6 +142,7 @@ func main() {
 		os.Exit(1)
 	}
 	bridge.Handler.QuantGlassPOCProvider = svc.QuantGlassPOC
+	bridge.Handler.QuantGlassValueAreaProvider = svc.QuantGlassValueArea
 	svc.SetTVBotRetentionPruner(func(ctx context.Context, tradeMonitorBefore, analysisCacheBefore time.Time) (int64, int64, error) {
 		return bridge.PruneTVBotRetention(ctx, tradeMonitorBefore, analysisCacheBefore)
 	})

@@ -21,8 +21,13 @@ func testQuantGlassImbalance(direction string) float64 {
 	return map[string]float64{"up": .15, "down": -.15}[direction]
 }
 
+func testQuantGlassPositiveGamma(context.Context, string) GammaSnapshot {
+	return GammaSnapshot{State: "ok", Value: new(0.2)}
+}
+
 func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 	srv := newTestServer(t)
+	srv.GammaProvider = testQuantGlassPositiveGamma
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	var mu sync.Mutex
 	position := "0"
@@ -193,6 +198,7 @@ func TestQuantGlassSubmitsOneMinimumOrFullClosePerSlot(t *testing.T) {
 
 func TestQuantGlassConfirmationPositionChange(t *testing.T) {
 	srv := newTestServer(t)
+	srv.GammaProvider = testQuantGlassPositiveGamma
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	dbPath := filepath.Join(t.TempDir(), "orders.db")
 	store, err := storage.NewSQLiteOrderStore(dbPath, "")
@@ -305,6 +311,7 @@ func TestQuantGlassConfirmationPositionChange(t *testing.T) {
 
 func TestQuantGlassSOLEntryIntervalAndLimit(t *testing.T) {
 	srv := newTestServer(t)
+	srv.GammaProvider = testQuantGlassPositiveGamma
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	position := "0"
 	var submissions int
@@ -382,6 +389,7 @@ func TestQuantGlassSOLEntryIntervalAndLimit(t *testing.T) {
 
 func TestQuantGlassEntryConfirmationPersistsAndResets(t *testing.T) {
 	srv := newTestServer(t)
+	srv.GammaProvider = testQuantGlassPositiveGamma
 	srv.QuantGlassLiquidationProvider = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 	dbPath := filepath.Join(t.TempDir(), "entries.db")
 	store, err := storage.NewSQLiteOrderStore(dbPath, "")

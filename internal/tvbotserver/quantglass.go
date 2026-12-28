@@ -74,22 +74,33 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	if err != nil {
 		return "failed", err.Error()
 	}
+	var gamma GammaSnapshot
+	if settings.OpenEnabled && s.GammaProvider != nil {
+		gamma = s.GammaProvider(ctx, symbol)
+	}
+	gammaSign := gamma.sign()
+	if settings.OpenEnabled && s.Logger != nil {
+		s.Logger.Info("QuantGlass entry regime", "symbol", symbol, "slot", slot.UTC(), "gamma_sign", gammaSign, "gamma_state", gamma.State, "mark_price", price)
+	}
 	strength := math.Abs(imbalance)
-	var addStatus, addReason string
-	submissionStarted := false
-	addEvaluated := false
+	var entryStatus, entryReason string
+	var submissionStarted, positionChanged, recheckBeforeSubmission bool
 	recheckPosition := func() bool {
 		current, readErr := client.Positions(ctx, symbol)
 		return readErr == nil && quantGlassSamePositionSnapshot(symbol, positions, current)
 	}
 	execute := func(plan binance.QuantGlassOrder, direction string) (string, string) {
-		// Track the signal even when it first closes an opposing position. A close
-		// remains independent of entry confirmation and can never reverse in-place.
+		// Only in a positive Gamma regime can a CoinGlass close signal also
+		// count toward a subsequent first entry. Trend votes require both
+		// a breakout and a qualifying liquidation in the same slot.
 		var entryConfirmation storage.PyramidState
-		if !plan.Adding && settings.OpenEnabled && settings.EffectiveEntryConfirmationCount() > 1 {
+		if !plan.Adding && settings.OpenEnabled && (!plan.Closing || gammaSign > 0) && settings.EffectiveEntryConfirmationCount() > 1 {
 			entrySide := "long"
 			if direction == "down" {
 				entrySide = "short"
+			}
+			if gammaSign < 0 {
+				entrySide = "trend-" + entrySide
 			}
 			stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: fmt.Sprintf("quantglass-entry-confirm-%s-%d", entrySide, settings.EntryConfirmationRevision)}
 			state, found, readErr := s.Orders.GetPyramidState(stateKey)
@@ -218,15 +229,10 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 			if !plan.Adding && settings.EffectiveEntryConfirmationCount() > 1 && entryConfirmation.Level < settings.EffectiveEntryConfirmationCount() {
 				return "skipped", fmt.Sprintf("QuantGlass entry confirmation %d/%d", entryConfirmation.Level, settings.EffectiveEntryConfirmationCount())
 			}
-			if s.QuantGlassLiquidationProvider == nil {
-				return "failed", "QuantGlass liquidation data unavailable"
-			}
-			matched, err := s.QuantGlassLiquidationProvider(ctx, symbol, plan.PositionSide, s.now())
-			if err != nil {
-				return "failed", "could not read QuantGlass liquidation data"
-			}
-			if !matched {
-				return "skipped", "QuantGlass requires same-side liquidation: single >=200000 USDT in 10 minutes or total >500000 USDT in 30 minutes"
+			if gammaSign > 0 {
+				if status, reason := s.checkQuantGlassLiquidation(ctx, symbol, plan.PositionSide); reason != "" {
+					return status, reason
+				}
 			}
 			localOpenings, err := s.activeLocalEntrySymbols(signal, apiID, s.now())
 			if err != nil {
@@ -295,7 +301,8 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 				addState.Level = state.Level + 1
 			}
 		}
-		if (plan.Adding || addEvaluated && plan.Closing) && !recheckPosition() {
+		if recheckBeforeSubmission && !recheckPosition() {
+			positionChanged = true
 			return "skipped", "QuantGlass position changed or unavailable before submission"
 		}
 		latest := s.ConfigStore.Get().Trading
@@ -358,46 +365,58 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		}
 		return "submitted", fmt.Sprintf("%s %s %s; Binance order %s", effect, plan.PositionSide, plan.Request.Quantity, result.OrdID)
 	}
-	if settings.OpenEnabled && heldSide != "" && !dual {
-		if quantGlassAddPriceMatched(settings, heldSide, price, entryPrice) {
-			addingDirection := "up"
-			if heldSide == "short" {
-				addingDirection = "down"
-			}
-			addPlan, planErr := binance.PlanQuantGlassOrder(info, price, settings.NotionalUSD, hedge, addingDirection == "up", positions)
+	// Adds and negative-Gamma first entries are independent of CoinGlass.
+	// With a position, a blocked add still allows the original close path.
+	if settings.OpenEnabled && !dual && (heldSide != "" || gammaSign <= 0) {
+		entrySide := heldSide
+		switch {
+		case gammaSign == 0:
+			entryStatus, entryReason = "skipped", "QuantGlass entry paused: Gamma is zero or unavailable"
+		case heldSide != "" && !quantGlassAddPriceMatched(settings, heldSide, price, entryPrice):
+			entryStatus, entryReason = "skipped", "QuantGlass add price deviation not reached or entry price unavailable"
+		case gammaSign < 0:
+			// Profile and liquidation lookups may outlive this position
+			// snapshot, even when we fall back to a CoinGlass close.
+			recheckBeforeSubmission = true
+			entrySide, entryStatus, entryReason = s.quantGlassTrendEntry(ctx, symbol, heldSide, price)
+		}
+		if entryReason == "" {
+			plan, planErr := binance.PlanQuantGlassOrder(info, price, settings.NotionalUSD, hedge, entrySide == "long", positions)
 			if planErr != nil {
-				addStatus, addReason = "skipped", planErr.Error()
-			} else if addPlan.Adding && !addPlan.Closing {
-				addEvaluated = true
-				addStatus, addReason = execute(addPlan, addingDirection)
-				// Once the audit/submission path begins, never attempt a
-				// second order in this slot, even on rejection or timeout.
-				if submissionStarted || addStatus == "submitted" || addStatus == "partial" || addReason == "QuantGlass position changed or unavailable before submission" {
-					return addStatus, addReason
-				}
+				entryStatus, entryReason = "skipped", planErr.Error()
+			} else if plan.Closing || plan.Adding != (heldSide != "") || plan.PositionSide != entrySide {
+				return "failed", "QuantGlass position changed during entry planning"
 			} else {
-				return "failed", "QuantGlass position changed during add planning"
+				direction := "up"
+				if entrySide == "short" {
+					direction = "down"
+				}
+				recheckBeforeSubmission = true
+				entryStatus, entryReason = execute(plan, direction)
 			}
-		} else {
-			addStatus, addReason = "skipped", "QuantGlass add price deviation not reached or entry price unavailable"
+		}
+		// Never fall back to a CoinGlass entry when flat, or place a second
+		// order after starting submission, even on rejection or timeout.
+		if heldSide == "" || submissionStarted || positionChanged {
+			return entryStatus, entryReason
 		}
 	}
 	if !(strength >= 0.15 && strength <= 1) {
-		if addReason != "" {
-			return addStatus, addReason
+		if entryReason != "" {
+			return entryStatus, entryReason
 		}
 		return "skipped", "no supported directional signal"
 	}
 	if !(referencePrice > 0) || math.IsInf(referencePrice, 0) {
-		if addReason != "" {
-			return addStatus, addReason
+		if entryReason != "" {
+			return entryStatus, entryReason
 		}
 		return "skipped", "CoinGlass reference price is unavailable"
 	}
 	const maximumMarkPriceDrift = 0.0025
 	if math.Abs(price-referencePrice) > referencePrice*maximumMarkPriceDrift {
-		if addReason != "" {
-			return addStatus, addReason
+		if entryReason != "" {
+			return entryStatus, entryReason
 		}
 		return "skipped", "Binance mark price moved more than 0.25% from the CoinGlass snapshot"
 	}
@@ -411,8 +430,8 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 	}
 	// A CoinGlass same-side signal must not bypass independent add rules.
 	if plan.Adding {
-		if addReason != "" {
-			return addStatus, addReason
+		if entryReason != "" {
+			return entryStatus, entryReason
 		}
 		return "skipped", "QuantGlass independent add is not allowed"
 	}
@@ -420,6 +439,47 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		return "skipped", "QuantGlass additions prohibited with both sides held"
 	}
 	return execute(plan, direction)
+}
+
+func (s *Server) quantGlassTrendEntry(ctx context.Context, symbol, heldSide string, price float64) (side, status, reason string) {
+	if s.QuantGlassValueAreaProvider == nil {
+		return "", "skipped", "QuantGlass trend entry requires current Binance VAL/VAH"
+	}
+	val, vah, available, err := s.QuantGlassValueAreaProvider(ctx, symbol)
+	if err != nil {
+		return "", "failed", "could not read QuantGlass Binance VAL/VAH"
+	}
+	if !available || !(val > 0 && val < vah && vah <= math.MaxFloat64) {
+		return "", "skipped", "QuantGlass trend entry requires current Binance VAL/VAH"
+	}
+	var liquidatedSide string
+	switch {
+	case price < val:
+		side, liquidatedSide = "short", "long"
+	case price > vah:
+		side, liquidatedSide = "long", "short"
+	default:
+		return "", "skipped", "QuantGlass trend entry requires mark price below VAL or above VAH"
+	}
+	if heldSide != "" && heldSide != side {
+		return "", "skipped", "QuantGlass trend direction opposes held position"
+	}
+	status, reason = s.checkQuantGlassLiquidation(ctx, symbol, liquidatedSide)
+	return side, status, reason
+}
+
+func (s *Server) checkQuantGlassLiquidation(ctx context.Context, symbol, liquidatedSide string) (status, reason string) {
+	if s.QuantGlassLiquidationProvider == nil {
+		return "failed", "QuantGlass liquidation data unavailable"
+	}
+	matched, err := s.QuantGlassLiquidationProvider(ctx, symbol, liquidatedSide, s.now())
+	if err != nil {
+		return "failed", "could not read QuantGlass liquidation data"
+	}
+	if !matched {
+		return "skipped", fmt.Sprintf("QuantGlass requires %s liquidation: single >=200000 USDT in 10 minutes or total >500000 USDT in 30 minutes", liquidatedSide)
+	}
+	return "", ""
 }
 
 // Returns the sole held side and its exchange entry price (not break-even).

@@ -181,6 +181,6 @@ func (b *Bridge) RunQuantGlassSlot(ctx context.Context, slot time.Time, result c
 			b.logDailyPositionClose("QuantGlass slot outcome could not be saved", "slot", stamp, "error", err)
 		}
 		b.logDailyPositionClose("QuantGlass slot processed", "slot", stamp, "symbol", settings.Symbol, "status", status, "result", message,
-			"reference_price", m.MarkPrice, "direction", direction, "imbalance", imbalance)
+			"reference_price", m.MarkPrice, "coinglass_direction", direction, "imbalance", imbalance)
 	}
 }
