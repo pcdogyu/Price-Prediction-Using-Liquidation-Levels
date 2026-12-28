@@ -2893,7 +2893,7 @@ const tvbotHTML = `<!doctype html>
         <label>反向信号确认次数<input id="qg-count" type="number" min="1" max="144" step="1" required></label>
         <label>反向平仓最低强度差（%）<input id="qg-close-imbalance" type="number" min="15" max="99" step="1" required aria-describedby="qg-close-note"></label>
         <label>持仓更新后等待（分钟）<input id="qg-close-delay" type="number" min="0" max="10080" step="1" required aria-describedby="qg-close-note"></label>
-        <label>首次开仓信号确认次数<input id="qg-entry-count" type="number" min="1" max="144" step="1" required></label>
+        <label>震荡行情首次开仓确认次数<input id="qg-entry-count" type="number" min="1" max="144" step="1" required></label>
         <label>开仓及加仓间隔（分钟）<input id="qg-interval" type="number" min="0" max="10080" step="1" required></label>
         <label>平仓后等待（分钟，0 为关闭）<input id="qg-cooldown" type="number" min="0" max="10080" step="1" required></label>
         <label>加多价格偏离（%）<input id="qg-long-deviation" type="number" min="0.01" max="99" step="any" required></label>
@@ -2902,9 +2902,9 @@ const tvbotHTML = `<!doctype html>
         <label class="check"><input id="qg-open" type="checkbox">启用按方向开仓</label>
         <label class="check"><input id="qg-close" type="checkbox">启用反向平仓</label>
       </div>
-      <p class="muted"><strong>震荡行情（Gamma &gt; 0）</strong>　首次开仓按 CoinGlass 新快照方向，加仓独立判断。开多、加多须有多单爆仓，开空、加空须有空单爆仓。</p>
-      <p class="muted"><strong>趋势行情（Gamma &lt; 0）</strong>　币安标记价严格低于 VAL 且多单爆仓时开空或加空，严格高于 VAH 且空单爆仓时开多或加多。无需 CoinGlass 方向。价值区缺失或过期时暂停开仓和加仓。</p>
-      <p class="muted">Gamma 为零、缺失、无效或过期时暂停开仓和加仓。SOLUSDT 暂无 Gamma，暂不入场。首次开仓按行情分别连续确认。两种行情均要求同币对指定方向最近 10 分钟单笔爆仓至少 200,000 USDT，或最近 30 分钟累计大于 500,000 USDT。</p>
+      <p class="muted"><strong>震荡行情（Gamma &gt; 0）</strong>　首次开仓按 CoinGlass 新快照方向和设置的次数连续确认，加仓独立判断。开多、加多须有多单爆仓，开空、加空须有空单爆仓。</p>
+      <p class="muted"><strong>趋势行情（Gamma &lt; 0）</strong>　币安标记价严格低于 VAL 且多单爆仓时开空或加空，严格高于 VAH 且空单爆仓时开多或加多。无需 CoinGlass 方向。首次开仓满足条件和风控后当次下单，无需连续确认。价值区缺失或过期时暂停开仓和加仓。</p>
+      <p class="muted">Gamma 为零、缺失、无效或过期时暂停开仓和加仓。SOLUSDT 暂无 Gamma，暂不入场。两种行情均要求同币对指定方向最近 10 分钟单笔爆仓至少 200,000 USDT，或最近 30 分钟累计大于 500,000 USDT。</p>
       <p class="muted">加仓还须满足币安标记价相对持仓均价的偏离要求（加多向下、加空向上）。加仓优先于反向平仓，双向持仓禁止加仓。CoinGlass 反向平仓不受 Gamma、入场间隔和爆仓金额限制。全局负 Gamma 策略选“忽略”时仍可能自动平仓。</p>
       <p id="qg-close-note" class="muted">反向平仓每 10 分钟检查一次。开仓、加仓等持仓更新后，等待期结束才开始计数。上下两侧加权清算强度差的绝对值占合计的比例须达到门槛。弱信号会打断连续确认，累计确认保留已有次数。默认 15%、等待 0 分钟。提高门槛或延长等待可能推迟亏损仓位的退出，不影响开仓和加仓。</p>
       <p class="muted">反向平仓还要求币安标记价：平多高于、平空低于当前成交量 POC（最高成交量区间的中点）。POC 使用当前成交量分布时段；数据缺失或过期时仍按原反向信号平仓。</p>

@@ -69,9 +69,9 @@
         <div class="alerts-order-signal-actions"><span id="alerts-order-signal-summary" class="muted">—</span><button id="alerts-order-signal-save" type="submit">保存策略开关</button></div>
       </div>
       <p class="muted alerts-note">每类实时信号按本页开关独立发送平仓和开仓指令。交易所刷单策略的自动 Telegram 报警、交易指令和 TVBot 自动开仓均按本行配置的北京时间区间执行，开始时间包含、结束时间不包含；Gamma 小于 0 时按“下单设置”的 Gamma 开仓策略执行：选择“忽略”会跳过本次刷单开仓，并发送对应策略持仓的 close-only，是否发送平仓仍由交易所刷单平仓开关决定；历史记录中的“触发下单”会按信号保存的 open/close 效果执行，手动仅平仓且检测不到对应仓位时自动转为同方向开仓。</p>
-      <p class="muted alerts-note"><strong>QuantGlass 震荡行情（Gamma &gt; 0）</strong>　首次开仓按 CoinGlass 新快照方向，加仓独立判断。开多、加多须有多单爆仓，开空、加空须有空单爆仓。</p>
-      <p class="muted alerts-note"><strong>趋势行情（Gamma &lt; 0）</strong>　币安标记价严格低于 VAL 且多单爆仓时开空或加空，严格高于 VAH 且空单爆仓时开多或加多。无需 CoinGlass 方向。价值区缺失或过期时暂停开仓和加仓。</p>
-      <p class="muted alerts-note">Gamma 为零、缺失、无效或过期时暂停开仓和加仓。SOLUSDT 暂无 Gamma，暂不入场。首次开仓按行情分别连续确认。两种行情均要求同币对指定方向最近 10 分钟单笔爆仓至少 200,000 USDT，或最近 30 分钟累计大于 500,000 USDT。加仓还须满足持仓均价偏离（默认多空各 1%），优先于反向平仓。双向持仓禁止加仓。</p>
+      <p class="muted alerts-note"><strong>QuantGlass 震荡行情（Gamma &gt; 0）</strong>　首次开仓按 CoinGlass 新快照方向和设置的次数连续确认，加仓独立判断。开多、加多须有多单爆仓，开空、加空须有空单爆仓。</p>
+      <p class="muted alerts-note"><strong>趋势行情（Gamma &lt; 0）</strong>　币安标记价严格低于 VAL 且多单爆仓时开空或加空，严格高于 VAH 且空单爆仓时开多或加多。无需 CoinGlass 方向。首次开仓满足条件和风控后当次下单，无需连续确认。价值区缺失或过期时暂停开仓和加仓。</p>
+      <p class="muted alerts-note">Gamma 为零、缺失、无效或过期时暂停开仓和加仓。SOLUSDT 暂无 Gamma，暂不入场。两种行情均要求同币对指定方向最近 10 分钟单笔爆仓至少 200,000 USDT，或最近 30 分钟累计大于 500,000 USDT。加仓还须满足持仓均价偏离（默认多空各 1%），优先于反向平仓。双向持仓禁止加仓。</p>
       <p class="muted alerts-note">震荡行情首次开仓和所有反向平仓均要求 CoinGlass 新快照参考价上下 2% 内清算强度差至少 15%，币安标记价偏差不超过 0.25%。反向平仓不受 Gamma 和爆仓金额限制，持仓更新后等待期结束才开始确认。全局负 Gamma 策略选“忽略”时仍可能自动平仓。</p>
       <p id="alerts-quantglass-note" class="muted alerts-note">单笔名义金额仅用于开仓和加仓。金额 0 使用交易所最小市价单，其他金额按交易所下限和数量步长向上取整。入场限制、确认次数、平仓最低强度差和等待时间可在下单设置中调整。</p>
       <p class="muted alerts-note">反向平仓要求币安标记价平多高于、平空低于当前成交量 POC（最高成交量区间中点）；POC 数据缺失或过期时仍按原反向信号平仓。</p>

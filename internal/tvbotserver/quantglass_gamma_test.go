@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
 	config "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
+	storage "github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotstorage"
 )
 
 func TestQuantGlassGammaOrders(t *testing.T) {
@@ -137,7 +139,7 @@ func TestQuantGlassNoGammaOnlyAllowsClose(t *testing.T) {
 }
 
 func TestQuantGlassTrendConfirmationIsolation(t *testing.T) {
-	settings := config.QuantGlassConfig{Symbol: "ETHUSDT", OpenEnabled: true, EntryConfirmationCount: 2}
+	settings := config.QuantGlassConfig{Symbol: "ETHUSDT", OpenEnabled: true, EntryConfirmationCount: 6}
 	srv, broker := newQuantGlassHedgeServer(t, settings)
 	now := srv.now()
 	srv.Now = func() time.Time { return now }
@@ -147,30 +149,56 @@ func TestQuantGlassTrendConfirmationIsolation(t *testing.T) {
 	check := func(want, detail string) {
 		t.Helper()
 		now = now.Add(10 * time.Minute)
+		wantOrders := len(broker.requests)
 		status, reason := srv.ExecuteQuantGlass(t.Context(), settings, -.25, 101, now)
 		if status != want || !strings.Contains(reason, detail) {
 			t.Fatalf("got %s: %s, want %s containing %q", status, reason, want, detail)
 		}
+		if want == "submitted" {
+			wantOrders++
+		}
+		if len(broker.requests) != wantOrders {
+			t.Fatalf("got %d orders, want %d", len(broker.requests), wantOrders)
+		}
 	}
-	check("skipped", "1/2")
+	check("skipped", "1/6")
+	rangeSlot := now
 	srv.GammaProvider = func(context.Context, string) GammaSnapshot { return GammaSnapshot{State: "ok", Value: new(-0.2)} }
+	val, vah := 102.0, 103.0
 	var areaErr error
 	srv.QuantGlassValueAreaProvider = func(context.Context, string) (float64, float64, bool, error) {
-		return 102, 103, true, areaErr
+		return val, vah, true, areaErr
 	}
-	check("skipped", "1/2") // range and trend cannot share a vote
 	matched = false
 	check("skipped", "long liquidation")
 	matched = true
-	check("skipped", "1/2")
 	areaErr = errors.New("offline")
 	check("failed", "VAL/VAH")
 	areaErr = nil
-	check("skipped", "1/2")
 	check("submitted", "open short")
-	if len(broker.requests) != 1 {
-		t.Fatalf("got %d orders", len(broker.requests))
+	val, vah = 99, 100
+	check("submitted", "open long")
+	if broker.requests[0].Get("side") != "SELL" || broker.requests[1].Get("side") != "BUY" {
+		t.Fatal("expected an immediate short below VAL and long above VAH")
 	}
+
+	// Neither trend order may advance or reset the existing range vote.
+	key := storage.PyramidStateKey{TargetExchange: "binance", TradeEnv: "demo", APIID: "main", Coinpair: settings.Symbol, PositionSide: "quantglass-entry-confirm-short-0"}
+	vote, found, err := srv.Orders.GetPyramidState(key)
+	if err != nil || !found || vote.Level != 1 || !vote.UpdatedAt.Equal(rangeSlot) {
+		t.Fatalf("range confirmation changed: %+v, found=%v, err=%v", vote, found, err)
+	}
+	for _, side := range []string{"long", "trend-short", "trend-long"} {
+		key.PositionSide = "quantglass-entry-confirm-" + side + "-0"
+		if _, found, err := srv.Orders.GetPyramidState(key); err != nil || found {
+			t.Fatalf("unexpected confirmation for %s: found=%v err=%v", side, found, err)
+		}
+	}
+	srv.GammaProvider = testQuantGlassPositiveGamma
+	for i := 1; i < settings.EntryConfirmationCount; i++ {
+		check("skipped", fmt.Sprintf("%d/6", i))
+	}
+	check("submitted", "open short")
 }
 
 func TestQuantGlassTrendRechecksPositionBeforeEntryOrFallbackClose(t *testing.T) {

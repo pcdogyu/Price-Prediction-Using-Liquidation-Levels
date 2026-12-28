@@ -79,8 +79,17 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		gamma = s.GammaProvider(ctx, symbol)
 	}
 	gammaSign := gamma.sign()
+	// Only range entries accumulate consecutive signals. A valid trend
+	// breakout with the required liquidation qualifies in its own slot.
+	requiredEntrySignals := 0
+	switch gammaSign {
+	case 1:
+		requiredEntrySignals = settings.EffectiveEntryConfirmationCount()
+	case -1:
+		requiredEntrySignals = 1
+	}
 	if settings.OpenEnabled && s.Logger != nil {
-		s.Logger.Info("QuantGlass entry regime", "symbol", symbol, "slot", slot.UTC(), "gamma_sign", gammaSign, "gamma_state", gamma.State, "mark_price", price)
+		s.Logger.Info("QuantGlass entry regime", "symbol", symbol, "slot", slot.UTC(), "gamma_sign", gammaSign, "gamma_state", gamma.State, "mark_price", price, "required_entry_signals", requiredEntrySignals)
 	}
 	strength := math.Abs(imbalance)
 	var entryStatus, entryReason string
@@ -90,17 +99,14 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 		return readErr == nil && quantGlassSamePositionSnapshot(symbol, positions, current)
 	}
 	execute := func(plan binance.QuantGlassOrder, direction string) (string, string) {
-		// Only in a positive Gamma regime can a CoinGlass close signal also
-		// count toward a subsequent first entry. Trend votes require both
-		// a breakout and a qualifying liquidation in the same slot.
+		// A range signal can count toward a subsequent first entry even
+		// when it first closes an opposing position.
+		trackEntryConfirmation := !plan.Adding && settings.OpenEnabled && requiredEntrySignals > 1
 		var entryConfirmation storage.PyramidState
-		if !plan.Adding && settings.OpenEnabled && (!plan.Closing || gammaSign > 0) && settings.EffectiveEntryConfirmationCount() > 1 {
+		if trackEntryConfirmation {
 			entrySide := "long"
 			if direction == "down" {
 				entrySide = "short"
-			}
-			if gammaSign < 0 {
-				entrySide = "trend-" + entrySide
 			}
 			stateKey := storage.PyramidStateKey{TargetExchange: trading.ExchangeBinance, TradeEnv: env, APIID: apiID, Coinpair: symbol, PositionSide: fmt.Sprintf("quantglass-entry-confirm-%s-%d", entrySide, settings.EntryConfirmationRevision)}
 			state, found, readErr := s.Orders.GetPyramidState(stateKey)
@@ -226,8 +232,8 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 					return "skipped", fmt.Sprintf("QuantGlass post-close cooldown active until %s", state.UpdatedAt.Add(time.Duration(minutes)*time.Minute).Format(time.RFC3339))
 				}
 			}
-			if !plan.Adding && settings.EffectiveEntryConfirmationCount() > 1 && entryConfirmation.Level < settings.EffectiveEntryConfirmationCount() {
-				return "skipped", fmt.Sprintf("QuantGlass entry confirmation %d/%d", entryConfirmation.Level, settings.EffectiveEntryConfirmationCount())
+			if trackEntryConfirmation && entryConfirmation.Level < requiredEntrySignals {
+				return "skipped", fmt.Sprintf("QuantGlass entry confirmation %d/%d", entryConfirmation.Level, requiredEntrySignals)
 			}
 			if gammaSign > 0 {
 				if status, reason := s.checkQuantGlassLiquidation(ctx, symbol, plan.PositionSide); reason != "" {
@@ -325,7 +331,7 @@ func (s *Server) ExecuteQuantGlass(ctx context.Context, settings config.QuantGla
 			}
 		}
 		if !plan.Closing {
-			if !plan.Adding && settings.EffectiveEntryConfirmationCount() > 1 {
+			if trackEntryConfirmation {
 				entryConfirmation.Level = 0
 				if err := s.Orders.UpsertPyramidState(entryConfirmation); err != nil {
 					_ = s.Orders.MarkFailed(record.SignalID, errors.New("could not reset QuantGlass entry confirmation"), s.now())
