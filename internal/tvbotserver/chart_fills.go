@@ -55,9 +55,10 @@ func (s *Server) handleChartFills(w http.ResponseWriter, r *http.Request) {
 		until = before
 	}
 	fills, invalid := chartFills(resp.RawTrades, symbol, exchange, since, until)
-	// Chart rows are compact. Avoid reloading a large projection for every 100 fills.
+	// Chart rows are compact. A single response avoids repeatedly decoding the
+	// entire account-wide trade projection for typical 90-day windows.
 	page := positiveIntQuery(r, "page", 1)
-	size := min(positiveIntQuery(r, "page_size", 500), 1000)
+	size := min(positiveIntQuery(r, "page_size", 500), 5000)
 	total := len(fills)
 	pages := (total + size - 1) / size
 	start := total
@@ -68,7 +69,11 @@ func (s *Server) handleChartFills(w http.ResponseWriter, r *http.Request) {
 	if resp.BinanceAPIID != "" && (exchange == "" || exchange == "binance") {
 		state := globalBinanceAnalysisFillSyncManager.status(binanceAnalysisFillSyncKey(s.Orders, resp.BinanceAPIID, resp.Env)).State
 		syncing = syncing || state == "syncing"
-		partial = partial || state == "failed"
+		// A concurrent 30-day refresh may have taken the account's shared sync
+		// slot. Never report full coverage for an older window in that case.
+		coverage, found, err := s.Orders.LoadBinanceAnalysisFillSyncState(resp.BinanceAPIID, symbol)
+		gap := err != nil || !found || coverage.CoveredSinceMS > since
+		partial = partial || (gap && !syncing) || (state == "failed" && coverage.LastSyncedMS < now.Add(-analysisCacheTTL).UnixMilli())
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{

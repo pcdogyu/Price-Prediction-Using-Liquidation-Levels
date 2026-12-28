@@ -345,8 +345,9 @@ async function loadHistoricalTradeView(recheck = false) {
   const controller = new AbortController();
   const current = () => tradeView.controller === controller;
   const days = tradeView.requestedDays;
+  if (days > tradeView.days) tradeView.syncTries = 0;
   const extending = !recheck && tradeView.days === 30 && days === 90;
-  const query = new URLSearchParams({symbol, price_days:1, pnl_days:days, page_size:1000});
+  const query = new URLSearchParams({symbol, price_days:1, pnl_days:days, page_size:5000});
   if (tradeView.exchange) query.set('exchange',tradeView.exchange);
   if (extending) query.set('before_ms',tradeView.since);
   Object.assign(tradeView, {controller, historyLoading:true, historyComplete:false, historyError:''});
@@ -375,11 +376,11 @@ async function loadHistoricalTradeView(recheck = false) {
       tradeView.historyLoaded = true;
       render();
     }
-    for (let page=2; page<=first.total_pages; page+=3) {
-      const batch = Array.from({length: Math.min(3, first.total_pages-page+1)}, (_,i) => fetchPage(page+i));
-      const packets = await Promise.all(batch);
+    // Each page may read a large shared account snapshot. Avoid concurrent reads.
+    for (let page=2; page<=first.total_pages; page++) {
+      const packet = await fetchPage(page);
       if (!current()) return;
-      packets.forEach(append);
+      append(packet);
     }
     if (Number.isInteger(first.total) && loaded.size !== first.total + (extending ? tradeView.historyRows.length : 0)) {
       throw new TypeError('分页期间成交记录已更新');
@@ -390,8 +391,9 @@ async function loadHistoricalTradeView(recheck = false) {
     tradeView.days = days;
     tradeView.since = first.since_ms;
     tradeView.warning = first.partial ? '近' + days + '天部分成交数据可能缺失' : first.syncing ? '成交同步中，暂显示缓存' : '';
-    if ((first.syncing || first.partial) && tradeView.syncTries++ < 5) {
-      tradeView.syncTimer = setTimeout(() => loadHistoricalTradeView(true), 15000);
+    if ((first.syncing || first.partial) && tradeView.syncTries < 4) {
+      const delay = [30000,60000,90000,150000][tradeView.syncTries++];
+      tradeView.syncTimer = setTimeout(() => loadHistoricalTradeView(true), delay);
     } else if (!tradeView.warning) tradeView.syncTries = 0;
   } catch (error) {
     if (!current() || error?.name === 'AbortError') return;
