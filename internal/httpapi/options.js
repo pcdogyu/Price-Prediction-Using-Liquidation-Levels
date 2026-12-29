@@ -251,7 +251,11 @@
       const point=series.latest;
       const sourceTime=Date.parse(point?.source_to)>0?point.source_to:point?.time;
       const state=[labels[series.state]||series.state,series.last_error?'本次采集失败 · 保留上次成功数据：'+series.last_error:point?.warning||''].filter(Boolean).join(' · ');
-      return '<tr><td>'+escape(series.symbol)+'</td><td>'+escape(series.underlying)+'</td><td class="'+(series.underlying==='BTC'?'options-btc':'options-eth')+'">'+gamma(point?.gamma)+'</td><td>'+escape(point?point.contracts+' / '+point.selected_contracts+'（有持仓 '+point.eligible_contracts+'）':'—')+'</td><td class="'+(series.state==='ok'?'buy':'warning')+'">'+escape(state)+'</td><td title="采集完成 '+escape(when(point?.time))+'">'+when(sourceTime)+'</td></tr>';
+      const breakdown=point?.inverse_contracts || point?.usdc_contracts
+        ? '反向 '+(point.inverse_contracts || 0)+' · USDC '+(point.usdc_contracts || 0)
+        : '有持仓 '+point?.eligible_contracts;
+      const coverage=point?point.contracts+' / '+point.selected_contracts+'（'+breakdown+'）':'—';
+      return '<tr><td>'+escape(series.symbol)+'</td><td>'+escape(series.underlying)+'</td><td class="'+(series.underlying==='BTC'?'options-btc':'options-eth')+'">'+gamma(point?.gamma)+'</td><td>'+escape(coverage)+'</td><td class="'+(series.state==='ok'?'buy':'warning')+'">'+escape(state)+'</td><td title="采集完成 '+escape(when(point?.time))+'">'+when(sourceTime)+'</td></tr>';
     }).join('');
     draw(data);
   }
