@@ -7,6 +7,20 @@
   <div id="options-error" class="error-box" role="alert" hidden></div>
   <div id="options-alert" role="alert" class="options-alert" hidden></div>
   <div class="options-grid" id="options-insights" aria-label="期权实时分析">正在读取期权链与交割数据…</div>
+  <section class="surface gamma-paper" id="gamma-cross" aria-labelledby="paper-title">
+    <header><h2 id="paper-title">Gamma 零轴穿越 · 模拟下单</h2><span class="muted" id="paper-time" role="status">正在回放历史样本…</span></header>
+    <p>上穿零轴开多，下穿开空。反向时平仓并反手，每个币对和数据源独立模拟，均不提交实盘订单。</p>
+    <p class="option-notice" id="paper-notice"></p>
+    <div class="table-scroll"><table><thead><tr><th>币对 / 信号</th><th>胜率</th><th>盈利 / 已平仓</th><th>净收益</th><th>最大回撤</th><th>模拟持仓 / 开仓价</th><th>实测起止时间</th><th>中断 / 缺价</th></tr></thead><tbody id="paper-rows"></tbody></table></div>
+    <details><summary class="alerts-panel-summary">近期模拟成交</summary>
+      <div class="table-scroll"><table><thead><tr><th>币对 / 信号</th><th>方向</th><th>开仓时间</th><th>开仓价</th><th>平仓时间</th><th>平仓价</th><th>净收益</th></tr></thead><tbody id="paper-trades"></tbody></table></div>
+      <p class="muted">每组显示最近 12 笔已平仓交易。<a href="{{BASE}}api/v1/options/gamma-cross?all=1" download="gamma-cross.json">下载全部已平仓明细（JSON）</a></p>
+    </details>
+    <details><summary class="alerts-panel-summary">回测口径与数据缺口</summary>
+      <p>固定回看 365 天，与下方图表窗口无关。以信号可用后下一分钟的币安永续开盘价模拟，1 倍本金、单仓复利，单边手续费 0.05%、滑点 0.02%，不计资金费。胜率按扣费后盈利笔数计算，收益与回撤仅按已平仓权益统计。</p>
+      <p>第一条非零值只确定方向。触零后回到同一侧不交易。仅使用完整实测值，币安旧记录从采样开始预留两分钟再确认。Deribit 旧数据包含半小时采样，BTC 更换合约口径后重新判断。间隔过长、口径切换或缺少成交价时中断持仓，中断和未平仓交易均不计胜率。</p>
+    </details>
+  </section>
   <section class="surface">
     <h2>Deribit Gamma · 归一化时间曲线</h2>
     <form id="options-filters" class="options-toolbar"><label for="options-hours">窗口小时</label><input id="options-hours" name="hours" type="number" min="1" max="8760" title="1 至 8760 小时（365 天）" step="1" value="24" required><button id="options-refresh" type="submit">刷新</button><span id="options-status" class="muted" role="status">等待采集数据</span></form>

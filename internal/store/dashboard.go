@@ -485,7 +485,7 @@ func (s *Store) GammaFlipHistory(ctx context.Context, symbol string, from, to ti
 	return out, rows.Err()
 }
 
-const gammaFlipHistoryRetentionDays = 30
+const gammaFlipHistoryRetentionDays = domain.OptionGammaRetentionDays
 
 func (s *Store) PruneGammaFlipHistory(ctx context.Context, now time.Time) (int64, error) {
 	cutoff := now.UTC().AddDate(0, 0, -gammaFlipHistoryRetentionDays).UnixMilli()

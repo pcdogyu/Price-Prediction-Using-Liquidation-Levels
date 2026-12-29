@@ -19,7 +19,7 @@ func TestGammaFlipHistoryPersistsAndExpires(t *testing.T) {
 
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	flip := 65000.0
-	for _, at := range []time.Time{now.Add(-31 * 24 * time.Hour), now.Add(-5 * time.Minute), now} {
+	for _, at := range []time.Time{now.Add(-366 * 24 * time.Hour), now.Add(-365 * 24 * time.Hour), now.Add(-31 * 24 * time.Hour), now.Add(-5 * time.Minute), now} {
 		view := domain.GammaView{Symbol: "BTCUSDT", State: "ok", Time: at, SpotPrice: 64000, NetGEXUSD: 12.5, GammaFlip: &flip, FlipState: "ok", Contracts: 10, ExpectedContracts: 10}
 		if err := st.SaveGamma(ctx, view); err != nil {
 			t.Fatal(err)
@@ -35,5 +35,9 @@ func TestGammaFlipHistoryPersistsAndExpires(t *testing.T) {
 	removed, err := st.PruneGammaFlipHistory(ctx, now)
 	if err != nil || removed != 1 {
 		t.Fatalf("pruned=%d err=%v, want one expired point", removed, err)
+	}
+	retained, err := st.GammaFlipHistory(ctx, "BTCUSDT", now.Add(-365*24*time.Hour), now)
+	if err != nil || len(retained) != 3 || !retained[0].Time.Equal(now.Add(-365*24*time.Hour)) {
+		t.Fatal("365-day boundary", retained, err)
 	}
 }

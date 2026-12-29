@@ -206,7 +206,7 @@ type GammaView struct {
 
 // GammaFlipSnapshot is the compact, time-indexed part of a Binance options
 // Gamma view needed to explain and replay trading decisions. It intentionally
-// omits the full strike/expiry arrays so retaining a month of snapshots stays
+// omits the full strike/expiry arrays so retaining a year of snapshots stays
 // small.
 type GammaFlipSnapshot struct {
 	Symbol            string    `json:"symbol"`

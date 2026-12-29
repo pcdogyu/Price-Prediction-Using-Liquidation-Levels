@@ -20,6 +20,7 @@ const (
 const DeribitGammaMethod = "BTC 合并全部未到期且有持仓的反向期权和 USDC 线性期权，升级前的历史点仍按原先的前 80 个合约计算。ETH 仍按 OI 选取前 80 个未到期且有持仓的反向期权。归一化 Gamma = (CALL Gamma 之和 − PUT Gamma 之和) / 全部样本 Gamma 绝对值之和，范围 −1～1。OI 仅用于选样，不参与加权。该指标不代表美元 GEX 或做市商真实净仓。"
 
 type OptionGammaPoint struct {
+	ObservedAt        time.Time `json:"observed_at,omitzero"`
 	Symbol            string    `json:"symbol"`
 	Underlying        string    `json:"underlying"`
 	Source            string    `json:"source"`

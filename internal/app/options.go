@@ -22,6 +22,7 @@ func (s *Service) recordOptionGamma(ctx context.Context, symbol string, point do
 		return
 	}
 	if err == nil {
+		point.ObservedAt = time.Now().UTC()
 		err = s.store.SaveOptionGamma(ctx, point)
 	}
 	attempt := optionGammaAttempt{at: time.Now().UTC()}

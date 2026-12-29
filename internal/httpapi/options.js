@@ -287,8 +287,54 @@
     draw(data);
   }
 
+  const paperReturn = n => valid(n) ? '<b class="'+tone(n)+'">'+signed(n)+'%</b>' : '—';
+  const paperSide = side => side==='long' ? '<b class="buy">多</b>' : '<b class="sell">空</b>';
+  const paperName = row => '<strong>'+escape(row.symbol)+'</strong><small>'+(row.source==='deribit'?'Deribit Gamma':'币安净 GEX')+'</small>';
+  function renderPaper(report) {
+    const rows=report.results;
+    $('paper-time').textContent='365 天回测 · 更新于 '+when(report.to);
+    const warnings=[];
+    if (rows.some(r=>!r.first || Date.parse(r.first)-Date.parse(report.from)>900000))
+      warnings.push('历史不足一年，仅统计现有实测区间。');
+    if (rows.some(r=>r.closed<20)) warnings.push('部分组少于 20 笔平仓，胜率可能大幅波动。');
+    if (Date.now()-Date.parse(report.to)>180000) warnings.push('回放更新延迟，请核对时间。');
+    $('paper-notice').textContent=warnings.join(' ');
+    $('paper-rows').innerHTML=rows.map(r=>{
+      const win=valid(r.win_pct)?'<strong>'+fmt(r.win_pct)+'%</strong><i style="width:'+Math.min(100,Math.max(0,r.win_pct))+'%"></i>':'—';
+      const open=r.open?paperSide(r.open.side)+' '+fmt(r.open.price)+'<small>'+stamp(r.open.filled)+'</small>':'空仓';
+      return '<tr><td>'+paperName(r)+'</td><td class="paper-win">'+win+'</td><td>'+escape(r.wins)+' / '+escape(r.closed)+'</td><td>'+paperReturn(r.net_pct)+'</td><td>'+
+        (valid(r.drawdown_pct)?fmt(r.drawdown_pct)+'%':'—')+'</td><td>'+open+'</td><td>'+stamp(r.first)+'<small>至 '+stamp(r.last)+' · '+escape(r.samples)+' 点</small></td><td>'+escape(r.interrupted)+' / '+escape(r.missing_price)+'</td></tr>';
+    }).join('');
+    $('paper-trades').innerHTML=rows.flatMap(r=>r.trades.map(t=>({r,t}))).sort((a,b)=>Date.parse(b.t.exit_time)-Date.parse(a.t.exit_time)).map(({r,t})=>
+      '<tr><td>'+paperName(r)+'</td><td>'+paperSide(t.entry.side)+'</td><td>'+stamp(t.entry.filled)+'</td><td>'+fmt(t.entry.price)+'</td><td>'+stamp(t.exit_time)+'</td><td>'+fmt(t.exit_price)+'</td><td>'+paperReturn(t.net_pct)+'</td></tr>'
+    ).join('') || '<tr><td colspan="7">尚无已平仓交易</td></tr>';
+  }
+  let paperRequest;
+  async function loadPaper() {
+    paperRequest?.abort();
+    const request=paperRequest=new AbortController();
+    try {
+      const response=await fetch(base+'api/v1/options/gamma-cross',{signal:request.signal,cache:'no-store',credentials:'same-origin'});
+      if (response.status===202) {
+        $('paper-time').textContent='正在构建回测，稍后自动刷新';
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const report=await response.json();
+      if (!request.signal.aborted) renderPaper(report);
+    } catch {
+      if (!request.signal.aborted) {
+        $('paper-time').textContent='回测暂不可用，下次刷新将重试';
+        $('paper-rows').replaceChildren();
+        $('paper-trades').replaceChildren();
+        $('paper-notice').textContent='';
+      }
+    }
+  }
+
   async function load(automatic=false) {
     if (!$('options-filters').reportValidity()) return;
+    loadPaper();
     controller?.abort(); controller=new AbortController();
     const current=++sequence;
     const signal=controller.signal;

@@ -151,7 +151,7 @@ func TestOptionsAuthenticationAndSubpath(t *testing.T) {
 	srv, st := testService(t, config.Config{BasePath: "/liquidation/", AuthUsername: "fixture", AuthPasswordHash: hash}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	defer st.Close()
 	// Nginx strips the external base path before forwarding requests.
-	for _, path := range []string{"/options", "/api/v1/options", "/api/v1/options/history?symbol=BTCUSDT"} {
+	for _, path := range []string{"/options", "/api/v1/options", "/api/v1/options/history?symbol=BTCUSDT", "/api/v1/options/gamma-cross"} {
 		w := httptest.NewRecorder()
 		srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		want := 401

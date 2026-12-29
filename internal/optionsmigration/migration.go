@@ -15,7 +15,7 @@ import (
 
 // Tables is the explicit options/Gamma boundary for this database split.
 // Authentication, market history, alerts, and TVBot data remain elsewhere.
-var Tables = []string{"gamma_latest", "deribit_gamma_history", "gamma_flip_history", "option_chain_history", "option_plan_history"}
+var Tables = []string{"gamma_latest", "deribit_gamma_history", "gamma_flip_history", "option_chain_history", "option_plan_history", "gamma_paper_orders"}
 
 // MigrateUnifiedSQLite copies only options/Gamma tables from sourcePath to
 // targetPath. The source is never modified and a committed marker makes

@@ -42,6 +42,7 @@ type GammaPolicyResolver func(tenantID string) string
 type TVBotRetentionPruner func(ctx context.Context, tradeMonitorBefore, analysisCacheBefore time.Time) (tradeMonitorEvents, analysisCache int64, err error)
 
 type Service struct {
+	gammaPaper             gammaPaperCache
 	dashboard              *dashboardState
 	alerts                 *alertRuntime
 	alertTenantsMu         sync.Mutex
@@ -635,7 +636,7 @@ func (s *Service) runDailyMaintenanceCycle(ctx context.Context) error {
 		failed = true
 		s.log.Warn("Gamma Flip history cleanup failed", "error", err)
 	} else if removed > 0 {
-		s.log.Info("Gamma Flip history cleanup", "removed", removed, "retention_days", 30)
+		s.log.Info("Gamma Flip history cleanup", "removed", removed, "retention_days", domain.OptionGammaRetentionDays)
 	}
 	if err := s.store.PruneAlerts(ctx, started.AddDate(0, 0, -domain.AlertRetentionDays)); err != nil && ctx.Err() == nil {
 		failed = true

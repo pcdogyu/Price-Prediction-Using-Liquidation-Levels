@@ -48,12 +48,21 @@ go run ./cmd/server
 
 “期权”页固定展示 BTCUSDT / ETHUSDT 的 Deribit 归一化 Gamma 曲线、零轴、最新值、合约覆盖和更新时间。后台独立调用 Deribit 公开 API，BTC 合并全部未到期且有持仓的反向期权（BTC）与线性期权（BTC_USDC），ETH 仍按 OI 选取前 80 个未到期且有持仓的反向期权，读取原始 Greeks Gamma，计算 `(ΣCALL Gamma − ΣPUT Gamma) / (ΣCALL Gamma + ΣPUT Gamma)`；OI 仅用于选样，不乘以 OI，与市场信息中的 Binance 美元 GEX 是不同口径。报警和下单按币对读取该归一化 Gamma。BTCUSDT 和 ETHUSDT 分别使用自己的数据；其他币对缺少自身有效数据时按无 Gamma 数据处理。Gamma Flip 的实时快照和回测也按币对查询。BTC 使用常驻 WebSocket 订阅 incremental_ticker，按增量更新内存中的 Gamma。每分钟按持仓量摘要核对两类合约名单，动态增减订阅。断线后清空缓存并重连，12 秒内未取得完整数据时改用当次全量快照。ETH 沿用每分钟订阅一次快照。两个币种每分钟各保存一个采样点，页面每分钟刷新。BTC 和 ETH 的实测分钟点完整保留 365 天，默认显示最近 24 小时，可选 1–8760 小时。升级前的 BTC 历史点保留原有选样。浅色连线表示缺口中的线性估算，不写入数据库。BTC 任一合约链缺失或快照不完整时采集失败，ETH 仍标记部分覆盖。采集失败保留最后成功值，超过 4 分钟没有新采样标记过期；缺失不记为零。无需 Deribit API 密钥，也不依赖其他项目的运行状态。
 
+### Gamma 零轴穿越模拟
+
+期权页的 `#gamma-cross` 按 BTCUSDT、ETHUSDT 和 Deribit 归一化 Gamma、币安净 GEX 分成四组。后台启动回放最近 365 天，此后每分钟增量更新，不需要打开页面。执行完全独立于实盘账户，仅在期权库 `gamma_paper_orders` 保存模拟成交。重复回放沿用首次成交价，保留 365 天。登录后用 `GET /api/v1/options/gamma-cross` 查看结果，默认每组返回最近 12 笔已平仓交易，`?all=1` 返回全部。首次构建中返回 HTTP 202。
+
+- 首个有效非零值确定方向。负转正开多，正转负开空，有反向仓则在同一成交价平仓并反手。零值不触发，连续同号不追加。不叠加操作参考的量价、交割或其他过滤。
+- 只认完整实测样本。币安间隔超过 15 分钟、Deribit 超过 2 分钟或 BTC 合约覆盖口径切换后，重新识别方向。Deribit 旧档中相邻整半小时的实测采样仍可比较。中断、缺价和未平仓交易不计入胜率。
+- 信号可用后下一分钟按币安永续开盘价模拟。币安旧档只有采样开始时间，预留 2 分钟采集时长。Deribit 旧档以来源末时间和采样时间的较晚者估算。新样本使用实际采集完成时间。缺价时只尝试同一分钟的归档价格，不使用未来行情。成交价可从操作参考归档的上一分钟 K 线恢复。
+- 单币单仓按 1 倍本金复利，单边手续费 0.05% 和滑点 0.02%，按实际名义金额扣减，不含资金费。净收益与最大回撤按平仓权益计算。实测起止时间和样本数按各组独立展示，未满一年不外推。两条 Gamma 序列均保留 365 天。
+
 ### 期权操作参考历史
 
 后台独立记录 BTCUSDT 和 ETHUSDT，无需打开页面。每分钟第 50 秒按期权页相同逻辑判断一次，归档当时可用的数据。页面在不同秒刷新时可能读到更新的行情。每个币种每分钟只写一条，重启不会覆盖已有判断。缺数据、过期、分歧和交割期的观望也会入库。停机或未能写入的分钟保留缺口，不用事后行情补写。
 
 - `option_chain_history` 在每次保存币安快照时同步保存指数价格、净 GEX、Flip、Gamma Wall、24 小时平值 IV、覆盖状态和全部到期日的合约数及净 GEX。链的 `time` 是采样开始时间，`observed_at` 是采集完成后写入时的时间。
-- `option_plan_history` 保存规则版本及参数、标记价、两次快照的确认结果、Deribit 实测值与采集状态、15 分钟收盘及量价判断、回测状态、最终方向和原因。另存上一根已收盘 1 分钟 K 线 `previous_minute`，缺失时为 null。操作参考保留 365 天，期权链多保留 15 分钟以覆盖有效期边界。原有 30 天的精简 Flip 历史仍独立清理。
+- `option_plan_history` 保存规则版本及参数、标记价、两次快照的确认结果、Deribit 实测值与采集状态、15 分钟收盘及量价判断、回测状态、最终方向和原因。另存上一根已收盘 1 分钟 K 线 `previous_minute`，缺失时为 null。操作参考保留 365 天，期权链多保留 15 分钟以覆盖有效期边界。精简 Flip 和币安净 GEX 历史也按 365 天保留，升级前已清理的数据不能恢复。
 - 登录后可调用 `GET /api/v1/options/history?symbol=BTCUSDT` 或 `?symbol=ETHUSDT`，默认最近一小时。按 RFC3339 的 `from`、`to` 查询分钟索引，含起点、不含终点，单次最长 24 小时。结果 `data` 按时间升序，`chain` 只关联同币种、同采样时间的快照。没有对应历史时为 null。
 - `action` 的 `long`、`short`、`wait` 对应看多、看空、观望。具体原因见 `insights.plan.state`，价格条件见 `insights.plan.price`。回测只在 `evaluated_at` 之后使用信号，不能按分钟起点 `minute` 成交。只读接口不会触发采集或下单。记录器健康状态见 `option_history_BTCUSDT` 和 `option_history_ETHUSDT`。
 
@@ -202,7 +211,7 @@ systemctl start liquidation-predictor.service
 
 普通启动和发布不会自动复制报警数据；目标库没有完整报警模块的已提交迁移标记时，服务继续使用 `APP_DATABASE`。对已经完成历史拆分的旧 `alerts.db`，再次执行同一个命令只补齐报警配置并写入新的设置迁移标记，不会重复复制历史；迁移不删除主库旧表，确认报警写入、历史查询、信号通知、策略配置和租户配置正常后再安排旧表清理；需要回退时恢复不带 `APP_ALERTS_DATABASE` 的旧环境并重启即可。
 
-期权 Gamma 数据可以在维护窗口从统一数据库拆分到 `APP_OPTIONS_DATABASE` 指定的独立 SQLite 文件。当前边界包含 `gamma_latest`、`gamma_flip_history`、`deribit_gamma_history`、`option_chain_history` 和 `option_plan_history`；市场、报警、认证和 TVBot 表仍保留在各自原库。确认服务已停止后，只传递非敏感路径执行一次：
+期权 Gamma 数据可以在维护窗口从统一数据库拆分到 `APP_OPTIONS_DATABASE` 指定的独立 SQLite 文件。当前边界包含 `gamma_latest`、`gamma_flip_history`、`deribit_gamma_history`、`option_chain_history`、`option_plan_history` 和 `gamma_paper_orders`；市场、报警、认证和 TVBot 表仍保留在各自原库。确认服务已停止后，只传递非敏感路径执行一次：
 
 ```bash
 systemctl stop liquidation-predictor.service

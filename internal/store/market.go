@@ -41,7 +41,7 @@ func (s *Store) databaseForTable(table string) *sql.DB {
 		return s.market()
 	case "liquidation_alerts", "trade_signals", "alert_watch_symbols", "alert_settings", "alert_strategy_settings", "alert_tenant_settings", "alert_tenant_strategy_settings":
 		return s.alerts()
-	case "gamma_latest", "deribit_gamma_history", "gamma_flip_history", "option_chain_history", "option_plan_history":
+	case "gamma_latest", "deribit_gamma_history", "gamma_flip_history", "option_chain_history", "option_plan_history", "gamma_paper_orders":
 		return s.options()
 	case "volume_profile_levels", "volume_profile_cursors", "volume_profile_snapshots", "volume_archive_imports":
 		return s.volume()

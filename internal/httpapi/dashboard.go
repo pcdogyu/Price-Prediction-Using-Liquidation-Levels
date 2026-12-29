@@ -143,6 +143,26 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/market-info", getOnly(s.marketInfo))
 	mux.HandleFunc("/api/v1/options", getOnly(s.options))
 	mux.HandleFunc("/api/v1/options/history", getOnly(s.optionHistory))
+	mux.HandleFunc("/api/v1/options/gamma-cross", getOnly(s.gammaCross))
+}
+
+func (s *Server) gammaCross(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	report := s.svc.GammaPaperReport()
+	if report == nil {
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "loading"})
+		return
+	}
+	out := *report
+	out.Results = append([]domain.GammaPaperResult(nil), report.Results...)
+	if r.URL.Query().Get("all") != "1" {
+		for j, v := range out.Results {
+			if len(v.Trades) > 12 {
+				out.Results[j].Trades = v.Trades[len(v.Trades)-12:]
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) optionHistory(w http.ResponseWriter, r *http.Request) {

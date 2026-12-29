@@ -14,7 +14,9 @@ const optionHistorySchema = `
 CREATE TABLE IF NOT EXISTS option_chain_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
 CREATE INDEX IF NOT EXISTS option_chain_retention ON option_chain_history(ts);
 CREATE TABLE IF NOT EXISTS option_plan_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,chain_ts INTEGER,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
-CREATE INDEX IF NOT EXISTS option_plan_retention ON option_plan_history(ts);`
+CREATE INDEX IF NOT EXISTS option_plan_retention ON option_plan_history(ts);
+CREATE TABLE IF NOT EXISTS gamma_paper_orders(symbol TEXT NOT NULL,source TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,source,ts));
+CREATE INDEX IF NOT EXISTS gamma_paper_retention ON gamma_paper_orders(ts);`
 
 // This is part of the same transaction that publishes gamma_latest. The
 // exchange timestamps the chain at request start, before OI is collected.
