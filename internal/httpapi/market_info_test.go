@@ -8,9 +8,8 @@ import (
 func TestMarketInfoAssessmentUIIsEmbedded(t *testing.T) {
 	page := string(pagesHTML)
 	for _, marker := range []string{
-		`id="market-assessment-heading"`,
-		`id="market-assessment-cards"`,
-		`id="market-assessment-risks"`,
+		`id="market-assessment-direction"`,
+		`aria-label="综合交易倾向">观望</div>`,
 		`Delta Exposure (DEX)`,
 		`id="delta-exposure-method"`,
 		`id="gamma-chart-help"`,
@@ -26,7 +25,8 @@ func TestMarketInfoAssessmentUIIsEmbedded(t *testing.T) {
 		"marketRange = '4h'",
 		"ctx.moveTo(px,pad.t);ctx.lineTo(px,height-pad.b)",
 		"waiting:'观望'",
-		"market-bias-waiting",
+		"assessment?.overall?.bias",
+		"'看多'", "'看空'", "'观望'",
 		"function renderMarketAssessment(assessment)",
 		"marketBiasLabel",
 		"delta_exposure",
@@ -42,7 +42,9 @@ func TestMarketInfoAssessmentUIIsEmbedded(t *testing.T) {
 			t.Fatalf("market information asset is missing %q", marker)
 		}
 	}
-	if !strings.Contains(string(pagesCSS), ".market-bias-waiting .number") {
-		t.Fatal("market assessment waiting state should have a visible style")
+	for _, removed := range []string{"market-assessment-cards", "market-assessment-summary", "market-assessment-risk", "规则提示："} {
+		if strings.Contains(page, removed) || strings.Contains(assets, removed) {
+			t.Errorf("market assessment still includes %q", removed)
+		}
 	}
 }

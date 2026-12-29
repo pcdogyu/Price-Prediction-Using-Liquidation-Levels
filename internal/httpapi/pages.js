@@ -258,13 +258,10 @@
   function marketBiasLabel(bias) { return ({bullish:'偏多',bearish:'偏空',neutral:'中性',divergent:'周期分歧',waiting:'观望',insufficient:'数据不足'})[bias] || '中性'; }
   function marketBiasClass(bias) { return ({bullish:'market-bias-bullish',bearish:'market-bias-bearish',neutral:'market-bias-neutral',divergent:'market-bias-divergent',waiting:'market-bias-waiting',insufficient:'market-bias-insufficient'})[bias] || 'market-bias-neutral'; }
   function renderMarketAssessment(assessment) {
-    const a=assessment||{}, segments=Array.isArray(a.segments)?a.segments:[], cards=[...segments, a.overall&&a.overall.key ? a.overall : null].filter(Boolean);
-    $('market-assessment-summary').textContent=a.summary||'等待分析数据';
-    $('market-assessment-risk').className='market-risk-label '+(a.risk_level||'low');
-    $('market-assessment-risk').textContent=a.risk_label||'风险状态未知';
-    $('market-assessment-cards').innerHTML=cards.map(segment=>`<div class="info-metric market-assessment-card ${marketBiasClass(segment.bias)}"><div class="label">${escape(segment.label||'市场判断')}</div><div class="number">${escape(marketBiasLabel(segment.bias))}</div><div class="detail">${escape(segment.summary||'暂无判断依据')}</div></div>`).join('');
-    const risks=Array.isArray(a.risks)?a.risks:[];
-    $('market-assessment-risks').innerHTML=risks.length?risks.map(risk=>`<span class="market-risk-chip">${escape(risk)}</span>`).join(''):'<span class="muted">暂无额外风险标记</span>';
+    const direction = $('market-assessment-direction');
+    const bias = assessment?.overall?.bias;
+    direction.dataset.bias = bias === 'bullish' || bias === 'bearish' ? bias : 'waiting';
+    direction.textContent = bias === 'bullish' ? '看多' : bias === 'bearish' ? '看空' : '观望';
   }
   function renderMarket(d) {
     const c=d.current||{},g=d.gamma||{},dex=g.delta_exposure||{},last=d.series[d.series.length-1]||{};
