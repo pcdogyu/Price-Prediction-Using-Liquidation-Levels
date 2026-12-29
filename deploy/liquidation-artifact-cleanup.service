@@ -1,0 +1,16 @@
+[Unit]
+Description=Prune old liquidation release archives, build cache and trade downloads
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/liquidation-cleanup.py --apply
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=5min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/liquidation-predictor
+ReadOnlyPaths=/var/lib/liquidation-predictor/backups

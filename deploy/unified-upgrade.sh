@@ -345,6 +345,12 @@ while (( SECONDS < ready_deadline )); do
      curl -fsS --max-time 4 http://127.0.0.1:9090/readyz >/dev/null 2>&1; then
     prune_old_backups
     printf '%s\n' "$backup" > "$app_root/dashboard-backup-path"
+    if [[ "$app_root" == /opt/Price-Prediction-Using-Liquidation-Levels ]]; then
+      install -D -o root -g root -m 0755 deploy/cleanup_artifacts.py /usr/local/libexec/liquidation-cleanup.py
+      install -o root -g root -m 0644 deploy/liquidation-artifact-cleanup.{service,timer} /etc/systemd/system/
+      systemctl daemon-reload
+      systemctl enable --now liquidation-artifact-cleanup.timer
+    fi
     echo "deployed_revision=$revision"
     echo "backup=$backup"
     systemctl is-active liquidation-predictor.service
