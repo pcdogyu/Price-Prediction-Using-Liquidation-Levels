@@ -26,6 +26,7 @@ type DeribitClient struct {
 	WebSocketURL string
 	Spacing      time.Duration
 	next         time.Time
+	btc          *btcTickerStream
 }
 
 func NewDeribitClient() *DeribitClient {
@@ -288,7 +289,14 @@ func (c *DeribitClient) Gamma(ctx context.Context, currency string, now time.Tim
 	for _, summary := range selected {
 		names = append(names, summary.Name)
 	}
-	tickers, lastError := c.tickerSnapshots(ctx, names)
+	var tickers map[string]deribitTicker
+	var lastError error
+	if currency == "BTC" && c.btc != nil {
+		tickers = c.btc.snapshots(ctx, names)
+	}
+	if tickers == nil && ctx.Err() == nil {
+		tickers, lastError = c.tickerSnapshots(ctx, names)
+	}
 	if err := ctx.Err(); err != nil {
 		return p, err
 	}

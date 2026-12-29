@@ -65,7 +65,10 @@ func (s *Service) deribitGammaLoop(ctx context.Context) {
 
 func (s *Service) collectDeribitGamma(ctx context.Context, scheduledAt time.Time) error {
 	return s.withTaskRun(ctx, "deribit-gamma", func() error {
-		client := exchange.NewDeribitClient()
+		client := s.deribit
+		if client == nil {
+			client = exchange.NewDeribitClient()
+		}
 		started := time.Now()
 		success, failed := 0, 0
 		for _, currency := range []string{"BTC", "ETH"} {
