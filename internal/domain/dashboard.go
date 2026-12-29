@@ -188,6 +188,7 @@ type GammaView struct {
 	NetGEXUSD             float64           `json:"net_gex_usd"`
 	AbsoluteGEXUSD        float64           `json:"absolute_gex_usd"`
 	GammaWall             *float64          `json:"gamma_wall"`
+	ATMIV24h              *float64          `json:"atm_iv_24h,omitempty"`
 	GammaFlip             *float64          `json:"gamma_flip"`
 	GammaFlips            []float64         `json:"gamma_flips"`
 	FlipState             string            `json:"flip_state"`

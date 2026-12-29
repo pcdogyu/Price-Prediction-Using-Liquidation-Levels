@@ -37,6 +37,7 @@ type OptionGammaPoint struct {
 }
 
 type OptionGammaSeries struct {
+	Insights    *OptionInsights    `json:"insights,omitempty"`
 	Symbol      string             `json:"symbol"`
 	Underlying  string             `json:"underlying"`
 	State       string             `json:"state"`

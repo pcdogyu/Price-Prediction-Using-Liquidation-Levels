@@ -152,6 +152,7 @@ func (s *Service) OptionsMetadata(ctx context.Context, hours int) (domain.Option
 				item.State = "partial"
 			}
 		}
+		item.Insights = s.optionInsights(ctx, symbol, now)
 		view.Series = append(view.Series, item)
 	}
 	return view, nil

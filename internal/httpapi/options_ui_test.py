@@ -122,7 +122,16 @@ with sync_playwright() as playwright:
     expect(page.locator("#options-status")).to_contain_text("每 1 分钟更新")
     if production:
         now = datetime.datetime.now(datetime.timezone.utc)
+        expect(page.locator(".option-card")).to_have_count(2)
         for series in baseline["data"]["series"]:
+            card = page.locator("#options-" + series["underlying"].lower())
+            insights = series["insights"]
+            for label in ("Gamma Flip", "Gamma Wall", "24h 预期波幅", "上次交割", "下次交割", "操作参考"):
+                expect(card).to_contain_text(label)
+            if insights["state"] == "ok" and insights["mark"] is not None:
+                expect(card.locator(".option-price")).to_have_text(f"{insights['mark']:,.2f}")
+                if insights["expiring"] is not None:
+                    assert abs(insights["net"] - insights["expiring"] - insights["projected"]) < 1e-6
             point = series["latest"]
             assert series["state"] == "ok", series["state"]
             assert point and point["contracts"] == point["selected_contracts"] == 80

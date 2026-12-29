@@ -544,6 +544,7 @@ func BuildGamma(symbol string, spot float64, rows []OptionExposure, at time.Time
 		g.State = "unavailable"
 	}
 	buildGammaFlip(&g, rows, at)
+	g.ATMIV24h = atmIV24h(spot, rows, at)
 	return g
 }
 

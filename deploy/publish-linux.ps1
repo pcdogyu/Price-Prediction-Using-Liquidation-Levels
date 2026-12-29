@@ -5,7 +5,8 @@ param(
     [string]$KeyPath = "",
     [string]$Branch = "binance",
     [string]$Revision = "",
-    [string]$RemoteAppRoot = "/opt/Price-Prediction-Using-Liquidation-Levels"
+    [string]$RemoteAppRoot = "/opt/Price-Prediction-Using-Liquidation-Levels",
+    [switch]$RemoteBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,10 +42,7 @@ function Get-CheckedOutput {
 }
 
 $git = (Get-Command git -ErrorAction Stop).Source
-$go = (Get-Command go -ErrorAction Stop).Source
 $ssh = (Get-Command ssh -ErrorAction Stop).Source
-$scp = (Get-Command scp -ErrorAction Stop).Source
-$tar = (Get-Command tar.exe -ErrorAction Stop).Source
 $sourceScript = Join-Path $repoRoot "deploy\unified-upgrade.sh"
 
 if ($RemoteAppRoot -notmatch '^/[A-Za-z0-9._/-]+$') {
@@ -97,6 +95,18 @@ $goArch = switch ($remoteArch) {
     default { throw "unsupported remote architecture '$remoteArch'" }
 }
 
+if ($RemoteBuild) {
+    $remoteCommand = "tr -d '\r' | bash -s -- $Revision $Branch $RemoteAppRoot $goArch"
+    Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot "remote-build.sh") |
+        & $ssh ($sshCommon + @($remote, $remoteCommand))
+    if ($LASTEXITCODE -ne 0) { throw "Remote build or release failed with exit code $LASTEXITCODE" }
+    Write-Host "Published $Revision using the remote Linux/$goArch build."
+    return
+}
+
+$go = (Get-Command go -ErrorAction Stop).Source
+$scp = (Get-Command scp -ErrorAction Stop).Source
+$tar = (Get-Command tar.exe -ErrorAction Stop).Source
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("liquidation-release-" + [Guid]::NewGuid().ToString("N"))
 $serverBinary = Join-Path $stage "liquidation-predictor"
 $collectorBinary = Join-Path $stage "market-collector"
