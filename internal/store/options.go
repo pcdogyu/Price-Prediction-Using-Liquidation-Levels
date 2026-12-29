@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS gamma_latest(symbol TEXT PRIMARY KEY,payload BLOB NOT
 CREATE TABLE IF NOT EXISTS gamma_flip_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
 CREATE INDEX IF NOT EXISTS gamma_flip_history_retention_time ON gamma_flip_history(ts);
 CREATE TABLE IF NOT EXISTS deribit_gamma_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
-CREATE INDEX IF NOT EXISTS deribit_gamma_retention_time ON deribit_gamma_history(ts);`)
+CREATE INDEX IF NOT EXISTS deribit_gamma_retention_time ON deribit_gamma_history(ts);`+optionHistorySchema)
 	return err
 }
 
@@ -87,9 +87,21 @@ type OptionGammaCleanupReport struct {
 
 // CleanupOptionGamma preserves all collected samples within the retention window.
 func (s *Store) CleanupOptionGamma(ctx context.Context, now time.Time) (OptionGammaCleanupReport, error) {
-	cutoff := now.UTC().Add(-time.Duration(domain.OptionGammaMaxHours) * time.Hour).UnixMilli()
-	expired, err := s.pruneBatches(ctx, "deribit_gamma_history", "ts", cutoff)
-	return OptionGammaCleanupReport{Expired: expired}, err
+	cutoff := now.UTC().Add(-time.Duration(domain.OptionGammaMaxHours) * time.Hour)
+	var report OptionGammaCleanupReport
+	for _, table := range []string{"deribit_gamma_history", "option_plan_history", "option_chain_history"} {
+		before := cutoff
+		// A valid decision at the retention boundary can use a prior chain.
+		if table == "option_chain_history" {
+			before = before.Add(-domain.GammaFlipSnapshotMaxAge)
+		}
+		removed, err := s.pruneBatches(ctx, table, "ts", before.UnixMilli())
+		report.Expired += removed
+		if err != nil {
+			return report, err
+		}
+	}
+	return report, nil
 }
 
 func (s *Store) PruneOptionGamma(ctx context.Context, now time.Time) error {

@@ -20,6 +20,10 @@ func TestMigrateUnifiedSQLiteCopiesOnlyOptionGammaTables(t *testing.T) {
 	_, err = source.Exec(`
 CREATE TABLE gamma_latest(symbol TEXT PRIMARY KEY,payload BLOB NOT NULL);
 CREATE TABLE deribit_gamma_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
+CREATE TABLE option_chain_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
+CREATE TABLE option_plan_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,chain_ts INTEGER,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
+INSERT INTO option_chain_history VALUES('ETHUSDT',90,'{}');
+INSERT INTO option_plan_history VALUES('ETHUSDT',100,90,'{}');
 CREATE TABLE auth_users(username TEXT PRIMARY KEY,password_hash TEXT NOT NULL);
 INSERT INTO gamma_latest VALUES('BTCUSDT','{}');
 INSERT INTO deribit_gamma_history VALUES('BTCUSDT',100,'{}');
@@ -51,7 +55,7 @@ INSERT INTO auth_users VALUES('not-copied','fixture');`)
 		t.Fatal(err)
 	}
 	defer target.Close()
-	for _, table := range []string{"gamma_latest", "deribit_gamma_history"} {
+	for _, table := range []string{"gamma_latest", "deribit_gamma_history", "option_chain_history", "option_plan_history"} {
 		var count int
 		if err := target.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil {
 			t.Fatal(err)

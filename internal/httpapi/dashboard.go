@@ -142,6 +142,30 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/hedge-wall/history", getOnly(s.hedgeHistory))
 	mux.HandleFunc("/api/v1/market-info", getOnly(s.marketInfo))
 	mux.HandleFunc("/api/v1/options", getOnly(s.options))
+	mux.HandleFunc("/api/v1/options/history", getOnly(s.optionHistory))
+}
+
+func (s *Server) optionHistory(w http.ResponseWriter, r *http.Request) {
+	symbol := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("symbol")))
+	from, to, err := queryTimeRange(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, err)
+		return
+	}
+	if r.URL.Query().Get("from") == "" {
+		from = to.Add(-time.Hour)
+	}
+	if (symbol != "BTCUSDT" && symbol != "ETHUSDT") || to.Sub(from) > 24*time.Hour {
+		problem(w, http.StatusBadRequest, fmt.Errorf("expected BTCUSDT or ETHUSDT and a window of at most 24 hours"))
+		return
+	}
+	data, err := s.svc.OptionHistory(r.Context(), symbol, from, to)
+	if err != nil {
+		problem(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"symbol": symbol, "from": from, "to": to, "data": data})
 }
 
 func (s *Server) options(w http.ResponseWriter, r *http.Request) {

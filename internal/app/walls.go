@@ -57,6 +57,7 @@ func (s *Service) startDashboard(ctx context.Context) {
 	}
 	s.deribit.StartBTCStream(ctx, s.log)
 	go s.deribitGammaLoop(ctx)
+	go s.optionHistoryLoop(ctx)
 	go s.backfillMarketMetrics(ctx)
 	go func() {
 		ticker := time.NewTicker(time.Second)

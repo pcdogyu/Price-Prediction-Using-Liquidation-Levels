@@ -151,7 +151,7 @@ func TestOptionsAuthenticationAndSubpath(t *testing.T) {
 	srv, st := testService(t, config.Config{BasePath: "/liquidation/", AuthUsername: "fixture", AuthPasswordHash: hash}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	defer st.Close()
 	// Nginx strips the external base path before forwarding requests.
-	for _, path := range []string{"/options", "/api/v1/options"} {
+	for _, path := range []string{"/options", "/api/v1/options", "/api/v1/options/history?symbol=BTCUSDT"} {
 		w := httptest.NewRecorder()
 		srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		want := 401
@@ -164,5 +164,37 @@ func TestOptionsAuthenticationAndSubpath(t *testing.T) {
 		if w.Code != want {
 			t.Fatal(path, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestOptionDecisionHistoryEndpoint(t *testing.T) {
+	srv, st := testService(t, config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	defer st.Close()
+	minute := time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Minute)
+	d := domain.OptionDecision{Symbol: "BTCUSDT", Minute: minute, AsOf: minute.Add(50 * time.Second), EvaluatedAt: minute.Add(51 * time.Second), Action: "wait", Insights: domain.OptionInsights{Plan: domain.OptionPlan{State: "incomplete"}}}
+	if err := st.SaveOptionDecision(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/options/history?"+query, nil))
+		return w
+	}
+	for _, q := range []string{"", "symbol=SOLUSDT", "symbol=BTCUSDT&from=invalid", "symbol=BTCUSDT&from=2025-01-01T00:00:00Z&to=2025-01-02T00:00:01Z"} {
+		if w := get(q); w.Code != 400 {
+			t.Fatal(q, w.Code)
+		}
+	}
+	for _, q := range []string{"symbol=btcusdt", "symbol=BTCUSDT&from=" + minute.Format(time.RFC3339) + "&to=" + minute.Add(time.Minute).Format(time.RFC3339)} {
+		w := get(q)
+		var packet struct {
+			Data []domain.OptionHistoryEntry `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &packet); err != nil || w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || len(packet.Data) != 1 || packet.Data[0].Action != "wait" || packet.Data[0].Chain != nil || packet.Data[0].Insights.Plan.State != "incomplete" {
+			t.Fatal(err, w.Body.String())
+		}
+	}
+	if w := get("symbol=ETHUSDT"); w.Code != 200 || !strings.Contains(w.Body.String(), `"data":[]`) {
+		t.Fatal(w.Body.String())
 	}
 }

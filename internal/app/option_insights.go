@@ -93,8 +93,8 @@ func buildOptionInsights(now time.Time, m domain.MarketMetric, g domain.GammaVie
 		a, b := history[len(history)-2], history[len(history)-1]
 		out.Confirmed = !a.Time.Before(cut) && b.Time.After(a.Time) && b.Time.Equal(g.Time) &&
 			a.State == "ok" && a.FlipState == "ok" && a.GammaValue*g.NetGEXUSD > 0 &&
-			math.Abs(*out.Mark-*g.GammaFlip) > 0.01*(*out.Mark) &&
-			domain.EvaluateGammaFlip([]domain.GammaFlipSnapshot{a, b}, now, 1, 2).Confirmed
+			math.Abs(*out.Mark-*g.GammaFlip) > (optionFlipBufferPct/100)*(*out.Mark) &&
+			domain.EvaluateGammaFlip([]domain.GammaFlipSnapshot{a, b}, now, optionFlipBufferPct, optionConfirmations).Confirmed
 	}
 	return out
 }

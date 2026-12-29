@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS gamma_latest(symbol TEXT PRIMARY KEY,payload BLOB NOT
 CREATE TABLE IF NOT EXISTS gamma_flip_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
 CREATE INDEX IF NOT EXISTS gamma_flip_history_retention_time ON gamma_flip_history(ts);
 CREATE TABLE IF NOT EXISTS deribit_gamma_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
-CREATE INDEX IF NOT EXISTS deribit_gamma_retention_time ON deribit_gamma_history(ts);`)
+CREATE INDEX IF NOT EXISTS deribit_gamma_retention_time ON deribit_gamma_history(ts);`+optionHistorySchema)
 	return err
 }
 
@@ -450,6 +450,9 @@ func (s *Store) SaveGamma(ctx context.Context, g domain.GammaView) error {
 	}
 	snapshot := domain.GammaFlipSnapshotFromView(g)
 	if !snapshot.Time.IsZero() {
+		if err = saveOptionChain(ctx, tx, g, snapshot); err != nil {
+			return err
+		}
 		snapshotJSON, marshalErr := json.Marshal(snapshot)
 		if marshalErr != nil {
 			return marshalErr

@@ -130,37 +130,48 @@ func (s *Service) OptionsMetadata(ctx context.Context, hours int) (domain.Option
 		return view, err
 	}
 	for _, symbol := range []string{"BTCUSDT", "ETHUSDT"} {
-		item := domain.OptionGammaSeries{Symbol: symbol, Underlying: strings.TrimSuffix(symbol, "USDT"), State: "unavailable"}
-		s.dashboard.RLock()
-		point, hasPoint := s.dashboard.deribit[symbol]
-		attempt, hasAttempt := s.dashboard.deribitAttempts[symbol]
-		s.dashboard.RUnlock()
-		if !hasPoint {
-			point, err = s.store.LatestOptionGamma(ctx, symbol)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return view, err
-			}
-			hasPoint = err == nil
+		item, err := s.currentOptionSeries(ctx, symbol, now)
+		if err != nil {
+			return view, err
 		}
-		if hasAttempt {
-			item.LastAttempt = &attempt.at
-			item.LastError = attempt.error
-		}
-		if hasPoint && !point.Time.Before(cutoff) {
-			item.Latest = &point
-			item.State = point.State
-			if now.Sub(point.Time) > domain.OptionGammaStaleAfter {
-				item.State = "stale"
-			} else if item.LastError != "" {
-				item.State = "partial"
-			}
-		}
-		item.Insights = s.optionInsights(ctx, symbol, now)
-		setup := s.optionPriceSetup(ctx, symbol, now)
-		item.Insights.Plan = evaluateOptionPlan(now, item.Insights, item.State, item.Latest, setup)
 		view.Series = append(view.Series, item)
 	}
 	return view, nil
+}
+
+// Keep the minute recorder and all chart windows on the same evaluation path.
+func (s *Service) currentOptionSeries(ctx context.Context, symbol string, now time.Time) (domain.OptionGammaSeries, error) {
+	cutoff := now.Add(-time.Duration(domain.OptionGammaMaxHours) * time.Hour)
+	item := domain.OptionGammaSeries{Symbol: symbol, Underlying: strings.TrimSuffix(symbol, "USDT"), State: "unavailable"}
+	s.dashboard.RLock()
+	point, hasPoint := s.dashboard.deribit[symbol]
+	attempt, hasAttempt := s.dashboard.deribitAttempts[symbol]
+	s.dashboard.RUnlock()
+	if !hasPoint {
+		var err error
+		point, err = s.store.LatestOptionGamma(ctx, symbol)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return item, err
+		}
+		hasPoint = err == nil
+	}
+	if hasAttempt {
+		item.LastAttempt = &attempt.at
+		item.LastError = attempt.error
+	}
+	if hasPoint && !point.Time.Before(cutoff) {
+		item.Latest = &point
+		item.State = point.State
+		if now.Sub(point.Time) > domain.OptionGammaStaleAfter {
+			item.State = "stale"
+		} else if item.LastError != "" {
+			item.State = "partial"
+		}
+	}
+	item.Insights = s.optionInsights(ctx, symbol, now)
+	setup := s.optionPriceSetup(ctx, symbol, now)
+	item.Insights.Plan = evaluateOptionPlan(now, item.Insights, item.State, item.Latest, setup)
+	return item, nil
 }
 
 // Each SQLite read ends before the batch is sent to the client. A slow

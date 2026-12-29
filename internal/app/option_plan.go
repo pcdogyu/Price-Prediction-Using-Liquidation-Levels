@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	optionFlipBufferPct   = 1.0
+	optionConfirmations   = 2
 	optionLookback        = 8
 	optionRetestBars      = 3
 	optionVolumeRatio     = 1.5
@@ -145,7 +147,7 @@ func evaluateOptionPlan(now time.Time, i *domain.OptionInsights, state string, p
 		plan.State = "incomplete"
 	case now.Sub(i.Settlement) < market.Interval15m || i.NextExpiry.Sub(now) <= 30*time.Minute:
 		plan.State = "delivery"
-	case math.Abs(*i.Mark-*i.Flip) <= *i.Mark*0.01:
+	case math.Abs(*i.Mark-*i.Flip) <= *i.Mark*(optionFlipBufferPct/100):
 		plan.State = "near_flip"
 	case !i.Confirmed || *i.Net == 0:
 		plan.State = "gex"
