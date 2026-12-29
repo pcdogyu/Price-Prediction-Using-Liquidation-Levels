@@ -52,22 +52,32 @@
     return {...series, times:times.subarray(0,count), values:values.subarray(0,count), peak};
   }
 
-  // Only batch canvas strokes sharing a pixel. Preserve extrema, gaps and the
-  // full resolution arrays used by zoom and tooltips.
-  function drawSeries(ctx, {times, values}, x, y, width, maxGap) {
+  const sampleStep = () => cadenceSeconds * 1000;
+  const isGap = (a, b) => b - a > sampleStep() * 1.5;
+
+  // Keep gap connectors separate from measurements, including when both
+  // endpoints are outside the zoomed viewport. Never expand year-long arrays.
+  function drawSeries(ctx, {times, values}, x, y, width) {
     const first = Math.max(0, lowerBound(times, chartView.start) - 1);
     const end = Math.min(times.length, lowerBound(times, chartView.end) + 1);
     const dots = end - first <= width / 4;
+    const connectors = new Path2D();
+    let hasGaps = false;
     ctx.beginPath();
     for (let i = first; i < end;) {
       const px = x(times[i]), py = y(values[i]);
-      const gap = i === first || times[i]-times[i-1] > maxGap;
+      const gap = i === first || isGap(times[i-1], times[i]);
+      if (i > first && gap) {
+        connectors.moveTo(x(times[i-1]), y(values[i-1]));
+        connectors.lineTo(px, py);
+        hasGaps = true;
+      }
       if (gap) ctx.moveTo(px,py); else ctx.lineTo(px,py);
-      if (dots || (gap && (i+1 === end || times[i+1]-times[i] > maxGap))) {
+      if (dots || (gap && (i+1 === end || isGap(times[i], times[i+1])))) {
         ctx.fillRect(px-1.5,py-1.5,3,3);
       }
       let next = i+1, min = i, max = i;
-      while (next < end && times[next]-times[next-1] <= maxGap && x(times[next]) < Math.floor(px)+1) {
+      while (next < end && !isGap(times[next-1], times[next]) && x(times[next]) < Math.floor(px)+1) {
         if (values[next] < values[min]) min = next;
         if (values[next] > values[max]) max = next;
         next++;
@@ -80,6 +90,13 @@
       i = next;
     }
     ctx.stroke();
+    if (hasGaps) {
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.stroke(connectors);
+      ctx.restore();
+    }
+    return hasGaps;
   }
 
   function draw(data) {
@@ -92,7 +109,7 @@
     const plot = {left:width<500?48:66, right:width-18, top:28, bottom:height-40};
     // On a new installation show the actual collected span, without fabricating earlier history.
     const earliest = data.series.reduce((at,s)=>Math.min(at,s.times[0] ?? Infinity),Infinity);
-    const start = Number.isFinite(earliest) ? Math.max(Date.parse(data.from), earliest-30000) : Date.parse(data.from);
+    const start = Number.isFinite(earliest) ? Math.max(Date.parse(data.from), earliest) : Date.parse(data.from);
     const end = Math.max(start+60000, Date.parse(data.to));
     if (!chartView || chartView.hours !== data.hours) chartView = {hours:data.hours, start, end, interacted:false};
     chartView.baseStart = start; chartView.baseEnd = end;
@@ -113,22 +130,29 @@
       ctx.beginPath(); ctx.moveTo(plot.left,yy); ctx.lineTo(plot.right,yy); ctx.stroke();
       ctx.fillText(value.toFixed(4),3,yy+4);
     }
+    const span=viewEnd-viewStart, day=86400000, offset=8*3600000;
     const ticks=width<500?3:7;
+    // Align multi-day labels with midnight in Beijing, not arbitrary hours.
+    const midnight=Math.ceil((viewStart+offset)/day)*day-offset;
+    const tickStep=span>2*day ? Math.ceil(span/(ticks*day))*day : span/(ticks-1);
     for (let i=0;i<ticks;i++) {
-      const at=viewStart+(viewEnd-viewStart)*i/(ticks-1), xx=x(at);
+      const at=(span>2*day ? midnight : viewStart)+i*tickStep, xx=x(at);
+      if (at>viewEnd) break;
       ctx.strokeStyle=color('chart-grid'); ctx.beginPath(); ctx.moveTo(xx,plot.top); ctx.lineTo(xx,plot.bottom); ctx.stroke();
-      const date=new Date(at), span=viewEnd-viewStart;
+      const date=new Date(at);
       const text=span>48*3600000?date.toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit'}):span>24*3600000?date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):date.toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false});
       ctx.fillText(text,Math.max(plot.left,Math.min(plot.right-ctx.measureText(text).width,xx-ctx.measureText(text).width/2)),height-12);
     }
     ctx.strokeStyle=color('options-zero'); ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(plot.left,y(0)); ctx.lineTo(plot.right,y(0)); ctx.stroke();
     ctx.fillStyle=color('options-zero'); ctx.fillText('0 轴',plot.right-30,y(0)-7);
     ctx.save(); ctx.beginPath(); ctx.rect(plot.left,plot.top,plot.right-plot.left,plot.bottom-plot.top); ctx.clip();
+    let hasGaps = false;
     for (const series of data.series) {
       const lineColor=color(series.underlying==='BTC'?'options-btc':'options-eth');
       ctx.strokeStyle=lineColor; ctx.fillStyle=lineColor; ctx.lineWidth=2;
-      drawSeries(ctx, series, x, y, plot.right-plot.left, cadenceSeconds*1500);
+      if (drawSeries(ctx, series, x, y, plot.right-plot.left)) hasGaps = true;
     }
+    $('options-gap-note').hidden = !hasGaps;
     ctx.restore();
     if (!data.measured) {ctx.fillStyle=color('muted');ctx.fillText('等待 Deribit Gamma 采集 · 历史从本服务采集起累计',plot.left+8,plot.top+25);}
     canvas.dataset.points=data.measured; canvas.dataset.rangeStart=new Date(viewStart).toISOString(); canvas.dataset.rangeEnd=new Date(viewEnd).toISOString();
@@ -290,10 +314,20 @@
       chartView.start=drag.start+shift; chartView.end=drag.end+shift; draw(latest.data); return;
     }
     const tooltip=$('options-tooltip');
+    if (px<chartPlot.left || px>chartPlot.right) {tooltip.hidden=true;return;}
     const at=chartView.start+(px-chartPlot.left)/(chartPlot.right-chartPlot.left)*(chartView.end-chartView.start);
     const nearby=[];
     for (const {symbol,times,values} of latest.data.series) {
       const next=lowerBound(times,at);
+      if (next>0 && next<times.length && isGap(times[next-1], times[next])) {
+        const left=times[next-1], right=times[next];
+        const minute=left+Math.round((at-left)/sampleStep())*sampleStep();
+        if (minute>left && minute<right) {
+          const estimate=values[next-1]+(values[next]-values[next-1])*(minute-left)/(right-left);
+          nearby.push(symbol+' '+gamma(estimate)+'（线性估算） · '+when(minute));
+          continue;
+        }
+      }
       const i=next>0 && (next===times.length || at-times[next-1]<times[next]-at) ? next-1 : next;
       if (i<times.length && times[i]>=chartView.start && times[i]<=chartView.end) {
         nearby.push(symbol+' '+gamma(values[i])+' · '+when(times[i]));

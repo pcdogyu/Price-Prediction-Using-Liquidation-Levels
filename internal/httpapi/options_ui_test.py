@@ -152,6 +152,30 @@ with sync_playwright() as playwright:
             loaded()
             expect(page.locator("#options-window")).to_contain_text(f"窗口 {hours} 小时")
         assert records[-1] == {"hours": ["8760"], "compact": ["1"]}
+        # A long gap connects both observations, without increasing the point count.
+        sparse = copy.deepcopy(baseline)
+        sparse["data"].update({"from": "2026-12-24T16:00:00Z", "to": "2026-12-25T20:30:00Z"})
+        for series, sign in zip(sparse["data"]["series"], (1, -1)):
+            series["points"] = [{"time": "2026-12-25T00:00:00Z", "gamma": sign * 0.125},
+                                {"time": "2026-12-25T12:30:00Z", "gamma": sign * 0.375}]
+        state["custom"] = sparse
+        refresh()
+        expect(canvas).to_have_attribute("data-points", "4")
+        expect(page.locator("#options-gap-note")).to_be_visible()
+        width = canvas.bounding_box()["width"]
+        middle = 66 + (width - 84) * 375 / 1230
+        canvas.hover(position={"x": middle, "y": 120})
+        for value in ("BTCUSDT 0.250000", "ETHUSDT -0.250000"):
+            expect(page.locator("#options-tooltip")).to_contain_text(value + "（线性估算）")
+        # Inspect both lines between endpoints, away from the grid.
+        assert canvas.evaluate("""(canvas, x) => {
+          const ctx = canvas.getContext('2d');
+          return [0.25, -0.25].every(value => {
+            const y = 28 + (1 - value / (0.375 * 1.12)) * (canvas.height - 68) / 2;
+            const pixels = ctx.getImageData(Math.floor(x)-2, Math.floor(y)-2, 5, 5).data;
+            return pixels.some((v,i) => i%4===0 && Math.abs(v-pixels[i+1])>25);
+          });
+        }""", middle)
         # Gaps contain no synthetic points, including in the oldest history.
         gap = copy.deepcopy(baseline)
         gap["data"].update({"from": "2026-01-01T00:00:00Z", "to": "2027-01-01T00:00:00Z"})
@@ -164,7 +188,7 @@ with sync_playwright() as playwright:
         assert "since" not in records[-1]
         expect(canvas).to_have_attribute("data-points", "6")
         expect(page.locator("#options-status")).to_contain_text("已加载 6 个点")
-        expect(page.locator("main")).not_to_contain_text("线性估算")
+        expect(page.locator("#options-gap-note")).to_be_visible()
         # Shift one minute. Drop expired data, replace the overlapping sample
         # and keep the older measurement outside the response.
         gap["data"].update({"from": "2026-01-01T00:01:00Z", "to": "2027-01-01T00:01:00Z"})
@@ -232,6 +256,7 @@ with sync_playwright() as playwright:
         refresh()
         expect(page.locator("#options-status")).to_contain_text("已加载 0 个点")
         expect(page.locator("#options-chart")).to_have_attribute("data-points", "0")
+        expect(page.locator("#options-gap-note")).to_be_hidden()
         expect(page.locator("#options-rows tr").nth(0).locator("td").nth(2)).to_have_text("—")
         state["custom"] = None
         refresh()
