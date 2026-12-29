@@ -37,6 +37,11 @@ func TestOptionsEndpointWindowAndZero(t *testing.T) {
 		if len(packet.Data.Series) != 2 || packet.Data.Series[0].Symbol != "BTCUSDT" || packet.Data.Series[0].Latest != nil || len(packet.Data.Series[1].Points) != 1 || *packet.Data.Series[1].Latest.Gamma != 0 || packet.Data.To.Sub(packet.Data.From) != time.Duration(packet.Data.Hours)*time.Hour {
 			t.Fatal(packet.Data)
 		}
+		for _, series := range packet.Data.Series {
+			if series.Insights == nil || series.Insights.Plan.State != "incomplete" || series.Insights.Plan.Price.State != "incomplete" {
+				t.Fatalf("missing data must pause the plan for %s: %+v", series.Symbol, series.Insights)
+			}
+		}
 		if strings.Contains(w.Body.String(), `"points":null`) {
 			t.Fatal("missing series not an empty array")
 		}

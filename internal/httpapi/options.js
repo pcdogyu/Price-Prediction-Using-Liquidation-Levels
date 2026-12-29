@@ -166,22 +166,50 @@
   const tone = n => n>0?'buy':n<0?'sell':'muted';
   const distance = (mark,k) => valid(mark)&&valid(k) ? signed(mark-k)+' 点 · '+signed(100*(mark-k)/mark)+'%' : '距离暂缺';
 
-  function plan(i,now) {
-    const {mark,flip,wall,net}=i;
-    const wait = msg => ['等待确认',msg,'wait'];
-    if (i.state!=='ok' || !valid(mark) || !valid(net)) return wait('行情或期权链不完整，暂停使用旧点位，等待下一次有效采样。');
-    if (!valid(flip) || !valid(wall) || !valid(i.projected) || !valid(i.iv)) return wait('缺少有效 Flip、Wall、到期分布或 IV，暂不依据期权结构开仓。');
-    if (now-Date.parse(i.settlement)<900000 || Date.parse(i.next_expiry)-now<=1800000)
-      return wait('交割窗口内减少新增敞口，暂停逆势补仓。交割 15 分钟后复核新 Flip 和 Wall。');
-    if (Math.abs(mark-flip)<=mark*.01)
-      return wait('距 Flip 不足或等于 1%，暂停逆势加仓。等待价格离开 '+fmt(flip/1.01)+' – '+fmt(flip/.99)+'，再核对两次同号快照。');
-    if (!i.confirmed || !net) return wait('等两次完整快照同号并离开 Flip 缓冲区。下一根 15 分钟收盘前不追单。');
-    if (net<0) return ['负 GEX · 防范波动放大','不逆势补仓。15 分钟收盘突破 '+fmt(Math.max(mark,wall))+' 后回踩企稳才观察做多，跌破 '+fmt(Math.min(mark,wall))+' 后反抽受阻才观察做空。重回原区间则取消。',''];
-    const lo=Math.min(flip,wall),hi=Math.max(flip,wall);
-    if (mark>lo && mark<hi)
-      return ['正 GEX · 等待区间确认','上沿 '+fmt(hi)+' 附近不追多，下沿 '+fmt(lo)+' 附近不追空。仅在 15 分钟收回区间且离开 Flip 缓冲区后观察回归，目标先看中点 '+fmt((hi+lo)/2)+'。收在区间外则取消。',''];
-    if (mark===wall) return wait('正在测试 Gamma Wall，等待 15 分钟收盘及回测确认，避免触价反手。');
-    return ['正 GEX · 观察突破回测','价格已在两处关键位'+(mark>hi?'上方，15 分钟回踩 '+fmt(hi)+' 守住再观察做多，收回其下则取消。':'下方，15 分钟反抽 '+fmt(lo)+' 受阻再观察做空，收回其上则取消。'),''];
+  const shortTime = t => Date.parse(t)>0 ? new Date(t).toLocaleTimeString('zh-CN',{
+    timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false
+  }) : '—';
+
+  function plan(i,line) {
+    const {state,deribit,price:p={}}=i.plan||{};
+    const up=p.direction==='up', level=fmt(p.level), test=up?'回踩企稳':'反抽受阻';
+    const gammaCheck={aligned:'与币安净 GEX 同号',divergent:'与币安净 GEX 异号',neutral:'零值或方向暂缺',unavailable:'缺失、过期或不完整'}[deribit]||'等待采集';
+    const check=valid(p.level) && ['up','down'].includes(p.direction) && state==='confirmed' && p.state==='held' && p.volume_ok && deribit==='aligned';
+    const title=check?(up?'看多 · 回踩企稳':'看空 · 反抽受阻'):'观望';
+    const barrier=i.net>0?(up?Math.max(i.flip,i.wall):Math.min(i.flip,i.wall)):i.wall;
+    const notes={
+      incomplete:'标记价、期权链或到期数据不完整，暂停判断。',
+      delivery:'交割窗口内暂停判断，交割 15 分钟后重新核对。',
+      near_flip:'距 Flip 不超过 1%，等待价格离开 '+fmt(i.flip/1.01)+' – '+fmt(i.flip/.99)+' 并通过两次快照确认。',
+      gex:'等待连续两次完整的币安净 GEX 快照同号，且均离开 Flip 缓冲区。',
+      deribit:deribit==='divergent'?'两个平台的 Gamma 符号有分歧，暂不确认方向。':'等待有效的非零 Deribit Gamma 样本。',
+      candles:'15 分钟行情不完整，等待补齐后重算。',
+      range:'等待 15 分钟 K 线放量收在区间外，再核对回测。',
+      timeout:'后续 3 根 K 线均未确认回测，等待新突破。',
+      weak:'突破时成交额不足前 8 根均值的 1.5 倍，等待新的放量突破。',
+      failed:'收盘已回到突破位另一侧，原信号失效。',
+      reversed:'标记价已回到突破位另一侧，暂停确认。',
+      expired:'此前突破已过期或跨越交割，等待新突破。',
+      mark:'等待本次收盘后的标记价更新。',
+      retest:'等待 '+level+' 附近的'+test+'，仅在后续 15 分钟 K 线收盘后确认。',
+      barrier:'等待收盘价与标记价同时位于 '+fmt(barrier)+(up?' 上方。':' 下方。')
+    };
+    const message=check?'放量突破及回测均已确认。'+(up?'收盘回落至 ':'收盘反弹至 ')+level+(up?' 或以下':' 或以上')+'则失效。':notes[state]||'等待完整数据。';
+    let rows='';
+    if (valid(p.close)) {
+      const breakout=p.break_at?shortTime(p.break_at)+(up?' 上破 ':' 下破 ')+level+' · 收于 '+fmt(p.break_close):'未突破';
+      const result={range:'等待突破',weak:'量能不足',retest:'等待'+test,held:shortTime(p.retest_at)+' '+test,failed:'已失效',timeout:'已超时'}[p.state]||'等待确认';
+      rows=line('15 分钟收盘 · '+shortTime(p.closed_at),fmt(p.close))+
+        (['held','retest'].includes(p.state)?line('回测位',level):line('下一根参考区间',fmt(p.lower)+' – '+fmt(p.upper)))+
+        line('区间突破',breakout)+
+        line((p.break_at?'突破':'最新')+'成交额 / 前 8 根均值',fmt(p.volume_ratio)+' 倍 · '+(p.volume_ok?'达标':'不足'))+
+        line('回测确认',result);
+    } else {
+      rows=line('15 分钟收盘',p.state==='incomplete'?'分钟数据不完整，等待补齐':'行情暂不可用');
+    }
+    return '<div class="option-plan '+(check?(up?'':'down'):'wait')+'"><h3>操作参考 · '+title+'</h3>'+
+      '<p>'+message+'</p><div class="option-checks">'+rows+
+      line('Deribit Gamma',gammaCheck)+'</div></div>';
   }
 
   function showInsights(data) {
@@ -213,7 +241,6 @@
           }
         }
       }
-      const [title,advice,style]=plan(i,now);
       const state=i.state==='ok'&&valid(mark)?(net>0?'正 GEX':net<0?'负 GEX':'零 GEX'):i.state==='ok'?'标记价缺失':labels[i.state]||'等待采集';
       const future=at>now?stamp(i.next_expiry)+' · '+Math.ceil((at-now)/60000)+' 分钟后':'等待更新';
       return '<article class="surface option-card" id="options-'+asset.toLowerCase()+'">'+
@@ -229,7 +256,7 @@
         '<div class="option-delivery"><h3>上次交割 · 实测净 GEX</h3><p class="muted">'+stamp(i.settlement)+' · 前后各 15 分钟内</p>'+
         line('交割前 · '+stamp(before?.time),usd(before?.net))+line('交割后 · '+stamp(after?.time),usd(after?.net))+
         line('实测变化',delta+(before&&after&&before.net*after.net<0?' · '+direction(after.net):''))+'</div>'+
-        '<div class="option-plan '+style+'"><h3>操作参考 · '+title+'</h3><p>'+advice+'</p></div></article>';
+        plan(i,line)+'</article>';
     }).join('');
     const alert=$('options-alert'), message=alerts.join('　｜　');
     if (message!==alert.textContent) alert.textContent=message;

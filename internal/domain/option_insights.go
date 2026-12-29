@@ -8,6 +8,7 @@ type GEXSample struct {
 }
 
 type OptionInsights struct {
+	Plan       OptionPlan `json:"plan"`
 	Mark       *float64   `json:"mark"`
 	MarkTime   time.Time  `json:"mark_time"`
 	State      string     `json:"state"`

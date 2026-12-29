@@ -156,6 +156,8 @@ func (s *Service) OptionsMetadata(ctx context.Context, hours int) (domain.Option
 			}
 		}
 		item.Insights = s.optionInsights(ctx, symbol, now)
+		setup := s.optionPriceSetup(ctx, symbol, now)
+		item.Insights.Plan = evaluateOptionPlan(now, item.Insights, item.State, item.Latest, setup)
 		view.Series = append(view.Series, item)
 	}
 	return view, nil

@@ -128,6 +128,19 @@ with sync_playwright() as playwright:
             insights = series["insights"]
             for label in ("Gamma Flip", "Gamma Wall", "24h 预期波幅", "上次交割", "下次交割", "操作参考"):
                 expect(card).to_contain_text(label)
+            plan = insights["plan"]
+            panel = card.locator(".option-plan")
+            expect(panel).to_contain_text("15 分钟收盘")
+            expect(panel).to_contain_text("Deribit Gamma")
+            if plan["price"].get("close"):
+                expect(panel).to_contain_text(f"{plan['price']['close']:,.2f}")
+                expect(panel).to_contain_text("回测确认")
+            if plan["state"] == "confirmed":
+                assert plan["deribit"] == "aligned" and plan["price"]["volume_ok"]
+                assert plan["price"]["state"] == "held" and insights["confirmed"]
+                expect(panel).to_contain_text("看多" if plan["price"]["direction"] == "up" else "看空")
+            else:
+                expect(panel).to_contain_text("观望")
             if insights["state"] == "ok" and insights["mark"] is not None:
                 expect(card.locator(".option-price")).to_have_text(f"{insights['mark']:,.2f}")
                 if insights["expiring"] is not None:
