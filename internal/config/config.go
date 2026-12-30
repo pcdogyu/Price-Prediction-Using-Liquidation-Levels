@@ -15,6 +15,7 @@ type Config struct {
 	MarketDatabasePath               string
 	AlertsDatabasePath               string
 	OptionsDatabasePath              string
+	DisableBinanceGEX                bool
 	VolumeDatabasePath               string
 	ModelsDatabasePath               string
 	SettingsDatabasePath             string
@@ -108,6 +109,7 @@ func Load() Config {
 		TVBotDatabasePath:    strings.TrimSpace(os.Getenv("APP_TVBOT_DATABASE")),
 		MarketDatabasePath:   strings.TrimSpace(os.Getenv("APP_MARKET_DATABASE")),
 		AlertsDatabasePath:   strings.TrimSpace(os.Getenv("APP_ALERTS_DATABASE")),
+		DisableBinanceGEX:    envInt("APP_DISABLE_BINANCE_GEX", 0) == 1,
 		OptionsDatabasePath:  strings.TrimSpace(os.Getenv("APP_OPTIONS_DATABASE")),
 		VolumeDatabasePath:   strings.TrimSpace(os.Getenv("APP_VOLUME_DATABASE")),
 		ModelsDatabasePath:   strings.TrimSpace(os.Getenv("APP_MODELS_DATABASE")),

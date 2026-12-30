@@ -34,6 +34,9 @@ var bubbleChartJS []byte
 //go:embed options.html
 var optionsHTML []byte
 
+//go:embed gex.js
+var gexJS []byte
+
 //go:embed options.js
 var optionsJS []byte
 
@@ -125,7 +128,7 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 			_, _ = w.Write(s.renderPage(pagesHTML, strings.TrimPrefix(p, "/"), t, r))
 		}))
 	}
-	for path, data := range map[string][]byte{"/assets/pages.css": pagesCSS, "/assets/pages.js": pagesJS, "/assets/options.js": optionsJS, "/assets/options.css": optionsCSS, "/assets/liquidation-analysis.js": liquidationAnalysisJS, "/assets/bubble-chart.js": bubbleChartJS, "/assets/shared.js": sharedJS, "/assets/theme.js": themeJS, "/assets/theme.css": themeCSS, "/assets/logs.js": logsJS, "/assets/logs.css": logsCSS, "/assets/service-status.js": serviceStatusJS, "/assets/service-status.css": serviceStatusCSS} {
+	for path, data := range map[string][]byte{"/assets/pages.css": pagesCSS, "/assets/pages.js": pagesJS, "/assets/options.js": optionsJS, "/assets/gex.js": gexJS, "/assets/options.css": optionsCSS, "/assets/liquidation-analysis.js": liquidationAnalysisJS, "/assets/bubble-chart.js": bubbleChartJS, "/assets/shared.js": sharedJS, "/assets/theme.js": themeJS, "/assets/theme.css": themeCSS, "/assets/logs.js": logsJS, "/assets/logs.css": logsCSS, "/assets/service-status.js": serviceStatusJS, "/assets/service-status.css": serviceStatusCSS} {
 		p, b := path, data
 		mux.HandleFunc(p, getOnly(func(w http.ResponseWriter, r *http.Request) {
 			kind := "text/javascript"
@@ -141,6 +144,7 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/hedge-wall", getOnly(s.hedgeWall))
 	mux.HandleFunc("/api/v1/hedge-wall/history", getOnly(s.hedgeHistory))
 	mux.HandleFunc("/api/v1/market-info", getOnly(s.marketInfo))
+	mux.HandleFunc("/api/v1/options/binance-gex", getOnly(s.binanceGEX))
 	mux.HandleFunc("/api/v1/options", getOnly(s.options))
 	mux.HandleFunc("/api/v1/options/history", getOnly(s.optionHistory))
 	mux.HandleFunc("/api/v1/options/gamma-cross", getOnly(s.gammaCross))

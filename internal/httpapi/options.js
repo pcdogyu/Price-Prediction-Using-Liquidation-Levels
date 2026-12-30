@@ -161,6 +161,7 @@
       ctx.fillStyle=color('muted');
       ctx.fillText('点击下方币对图例显示曲线',plot.left+8,plot.top+25);
     } else if (!visible.some(s => s.times.length)) {ctx.fillStyle=color('muted');ctx.fillText('等待 Deribit Gamma 采集 · 历史从本服务采集起累计',plot.left+8,plot.top+25);}
+    gex?.sync(chartView);
     canvas.dataset.points=data.measured; canvas.dataset.rangeStart=new Date(viewStart).toISOString(); canvas.dataset.rangeEnd=new Date(viewEnd).toISOString();
   }
 
@@ -397,8 +398,16 @@
       chartView.start=drag.start+shift; chartView.end=drag.end+shift; draw(latest.data); return;
     }
     const tooltip=$('options-tooltip');
-    if (px<chartPlot.left || px>chartPlot.right) {tooltip.hidden=true;return;}
+    if (px<chartPlot.left || px>chartPlot.right) {tooltip.hidden=true;gex?.hover(null);return;}
     const at=chartView.start+(px-chartPlot.left)/(chartPlot.right-chartPlot.left)*(chartView.end-chartView.start);
+    gex?.hover(at);
+    showDeribit(at);
+  });
+  function showDeribit(at) {
+    const tooltip=$('options-tooltip');
+    if (at==null || !latest || !chartView || !chartPlot) {tooltip.hidden=true;return;}
+    const rect=$('options-chart').getBoundingClientRect();
+    const px=chartPlot.left+(at-chartView.start)/(chartView.end-chartView.start)*(chartPlot.right-chartPlot.left);
     const nearby=[];
     for (const {symbol,times,values} of latest.data.series) {
       if (hiddenSymbols.has(symbol)) continue;
@@ -420,7 +429,7 @@
     if (!nearby.length) {tooltip.hidden=true;return;}
     tooltip.textContent=nearby.join('\n');
     tooltip.hidden=false; tooltip.style.left=Math.max(8,Math.min(rect.width-tooltip.offsetWidth-8,px+12))+'px'; tooltip.style.top='12px';
-  });
+  }
   const endDrag=event=>{drag=null;$('options-chart').classList.remove('is-panning');try{$('options-chart').releasePointerCapture?.(event.pointerId);}catch{}};
   $('options-chart').addEventListener('pointerup',endDrag); $('options-chart').addEventListener('pointercancel',endDrag);
   $('options-chart').addEventListener('wheel',event=>{
@@ -433,7 +442,7 @@
     chartView.start=anchor-ratio*next; chartView.end=chartView.start+next; draw(latest.data);
   },{passive:false});
   $('options-chart').addEventListener('dblclick',event=>{event.preventDefault();if(!chartView)return;chartView.interacted=false;draw(latest.data);});
-  $('options-chart').addEventListener('pointerleave',()=>{if(!drag)$('options-tooltip').hidden=true;});
+  $('options-chart').addEventListener('pointerleave',()=>{if(!drag){$('options-tooltip').hidden=true;gex?.hover(null);}});
   const repaint=()=>{if(latest)draw(latest.data);};
   for (const button of document.querySelectorAll('.options-legend button[data-symbol]')) {
     button.addEventListener('click', () => {
@@ -448,5 +457,11 @@
   document.addEventListener('visibilitychange',()=>{
     if (!document.hidden && !controller && (!latest || Date.now()-Date.parse(latest.data.to)>cadenceSeconds*1000)) load(true);
   });
-  scheduleRefresh(); load();
+  scheduleRefresh();
+  const gex=window.setupBinanceGEX?.({
+    base, showDeribit, getView:()=>chartView,
+    setHours:hours=>{$('options-hours').value=hours;load();},
+    setView:view=>{if(chartView && latest){Object.assign(chartView,view);repaint();}}
+  });
+  load();
 })();

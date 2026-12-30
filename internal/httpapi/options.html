@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="app-base" content="{{BASE}}"><script src="{{BASE}}assets/theme.js"></script><title>期权 · 清算墙雷达</title><link rel="stylesheet" href="{{BASE}}assets/pages.css"><link rel="stylesheet" href="{{BASE}}assets/theme.css"><link rel="stylesheet" href="{{BASE}}assets/options.css"><script src="{{BASE}}assets/shared.js" defer></script><script src="{{BASE}}assets/options.js" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="app-base" content="{{BASE}}"><script src="{{BASE}}assets/theme.js"></script><title>期权 · 清算墙雷达</title><link rel="stylesheet" href="{{BASE}}assets/pages.css"><link rel="stylesheet" href="{{BASE}}assets/theme.css"><link rel="stylesheet" href="{{BASE}}assets/options.css"><script src="{{BASE}}assets/shared.js" defer></script><script src="{{BASE}}assets/gex.js" defer></script><script src="{{BASE}}assets/options.js" defer></script></head>
 <body data-page="options">{{NAV}}
 <main class="workspace">
   <header class="page-heading"><div><span class="kicker">BINANCE · DERIBIT</span><h1>期权</h1><p>ETH / BTC 实时风险与交割分析 · 北京时间 · 价格单位 USDT</p></div></header>
@@ -32,6 +32,25 @@
       <span class="options-zero"><i></i>0 轴</span>
     </div>
     <p id="options-window" class="muted"></p>
+    <section id="gex" aria-labelledby="gex-title">
+      <header><h2 id="gex-title">Binance GEX · 净流入与净流出</h2>
+        <label class="gex-link"><input type="checkbox" id="gex-linked" checked> 与 Deribit 联动</label>
+      </header>
+      <div class="gex-controls">
+        <div role="group" aria-label="GEX 指标" id="gex-metric"></div>
+        <div role="group" aria-label="成交方向" id="gex-sign" hidden></div>
+        <div role="group" aria-label="统计周期" id="gex-period"></div>
+        <label>布局 <select id="gex-layout"><option value="split">上下分图</option><option value="one">单币</option><option value="pair">同图并排</option></select></label>
+        <div role="group" aria-label="币种" id="gex-symbol" hidden></div>
+        <label>窗口小时 <input id="gex-hours" type="number" min="1" max="8760" value="24" required></label>
+        <button type="button" id="gex-refresh">刷新</button>
+      </div>
+      <p class="muted" id="gex-method"></p>
+      <div class="gex-summary"><span><b class="gex-pos">▲ 正值</b>　<b class="gex-neg">▼ 负值</b>　美元 / 标的变动 1%</span><span class="muted" id="gex-status" role="status">等待分钟数据</span></div>
+      <div class="options-plot gex-plot"><canvas id="gex-top" tabindex="0" aria-label="GEX 柱状图"></canvas><div class="options-tooltip" hidden></div></div>
+      <div class="options-plot gex-plot"><canvas id="gex-bottom" tabindex="0" aria-label="ETH GEX 柱状图"></canvas><div class="options-tooltip" hidden></div></div>
+      <p class="muted options-chart-help">北京时间 · 拖动平移，滚轮缩放，双击恢复。键盘 ← → 查看柱值，+ / − 缩放，Home 恢复。缺数留空，进行中的柱仅累计已结算分钟。敞口变化不代表实际资金进出。</p>
+    </section>
     <div class="table-scroll"><table><thead><tr><th>币对</th><th>标的</th><th>Deribit Gamma</th><th>合约覆盖</th><th>状态</th><th>Deribit 更新时间（北京时间）</th></tr></thead><tbody id="options-rows"><tr><td colspan="6">等待 BTC / ETH 数据</td></tr></tbody></table></div>
   </section>
   <section class="surface options-notes"><h2>数据口径</h2><p id="options-method" class="muted"></p><p class="muted">后台每分钟采集，页面每分钟刷新。完整的 1 分钟采样最长保留 365 天（8760 小时）。每日 03:30（北京时间）清理过期记录。缺口处浅色连线仅用于显示，不参与计算。采集失败会保留上次成功数据并标明状态，超过 4 分钟没有新数据标记为过期。</p><p class="muted">来源：<a href="https://docs.deribit.com/articles/options-data-collection-best-practices" target="_blank" rel="noopener">Deribit 期权 Ticker 数据</a> · <a href="https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency" target="_blank" rel="noopener">期权持仓量摘要</a></p></section>

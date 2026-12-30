@@ -1,3 +1,24 @@
+#gex{border-block:1px solid var(--line);margin:16px 0;padding:18px 0;font-variant-numeric:tabular-nums}
+#gex header,.gex-summary,.gex-controls,#gex label,#gex [role=group]:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#gex header,.gex-summary{justify-content:space-between}
+#gex h2{margin:0}
+#gex [hidden]{display:none}
+.gex-controls{margin:14px 0 10px;gap:10px 16px}
+#gex [role=group]:not([hidden]){border:1px solid var(--line);border-radius:9px;background:var(--chart-bg);padding:3px;gap:3px}
+#gex label{color:var(--muted);cursor:pointer}
+#gex input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--buy)}
+#gex input[type=number]{width:84px}
+#gex select{padding:9px;border:1px solid var(--line);border-radius:8px;color:var(--text);background:var(--chart-bg);font:inherit}
+#gex [role=group] button{background:transparent;border:1px solid transparent;font-size:13px;color:var(--muted);padding:6px 9px;border-radius:6px}
+#gex [role=group] button[aria-pressed=true]{color:var(--text);background:var(--selected-bg);border-color:var(--strong-line);font-weight:650}
+#gex-method,.gex-summary{margin:9px 0;font-size:13px;overflow-wrap:anywhere}
+.gex-pos{color:var(--buy)}.gex-neg{color:var(--sell)}
+.gex-plot{margin-top:10px}
+.gex-plot canvas{display:block;width:100%;height:236px;touch-action:none;cursor:crosshair}
+#gex[data-layout=pair] canvas,#gex[data-layout=one] canvas{height:360px}
+.gex-plot canvas:focus-visible{outline:2px solid var(--buy);outline-offset:-3px}
+.gex-hair{position:absolute;pointer-events:none;top:28px;bottom:39px;border-left:1px dashed var(--muted)}
+@media(max-width:560px){.gex-controls{gap:8px}#gex [role=group] button{padding:6px}#gex .gex-summary{align-items:flex-start;flex-direction:column}}
 :root{--options-btc:#f472b6;--options-eth:#a3e635;--options-zero:#fbbf24}
 :root[data-theme="light"]{--options-btc:#be185d;--options-eth:#4d7c0f;--options-zero:#a16207}
 .options-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}.options-toolbar label{color:var(--muted)}.options-toolbar input{width:100px}.options-toolbar #options-status{margin-left:auto;overflow-wrap:anywhere}
