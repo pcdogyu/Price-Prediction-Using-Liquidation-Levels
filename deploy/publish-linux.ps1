@@ -41,8 +41,17 @@ function Get-CheckedOutput {
     return $output
 }
 
-$git = (Get-Command git -ErrorAction Stop).Source
-$ssh = (Get-Command ssh -ErrorAction Stop).Source
+# Git for Windows installs git-core under <root>/<arch>/libexec/git-core.
+# Resolve both clients from that same installation, independent of PATH order.
+$git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$gitExecPath = Get-CheckedOutput $git @("--exec-path")
+$gitTools = [IO.Path]::GetFullPath((Join-Path $gitExecPath "..\..\..\usr\bin"))
+$ssh = Join-Path $gitTools "ssh.exe"
+$scp = Join-Path $gitTools "scp.exe"
+if (-not (Test-Path -LiteralPath $ssh -PathType Leaf) -or -not (Test-Path -LiteralPath $scp -PathType Leaf)) {
+    throw "Git for Windows SSH and SCP are required. Check the Git installation at $gitTools."
+}
+Write-Host "Using Git for Windows SSH and SCP from $gitTools"
 $sourceScript = Join-Path $repoRoot "deploy\unified-upgrade.sh"
 
 if ($RemoteAppRoot -notmatch '^/[A-Za-z0-9._/-]+$') {
@@ -84,9 +93,19 @@ if ($head -ne $Revision -or $remoteHead -ne $Revision) {
 $sshCommon = @(
     "-i", $KeyPath,
     "-o", "BatchMode=yes",
+    "-o", "IdentitiesOnly=yes",
     "-o", "ConnectTimeout=10",
     "-o", "StrictHostKeyChecking=yes"
 )
+# A clean release checkout may use -KeyPath from the original project's pem/.
+# Use only an existing trusted host record. Otherwise keep SSH's known_hosts defaults.
+$keyDirectory = Split-Path -Parent $KeyPath
+if ($HostName -eq "tvbot.lmitis.com" -and (Split-Path -Leaf $keyDirectory) -eq "pem") {
+    $knownHosts = Join-Path (Split-Path -Parent $keyDirectory) "build\tvbot_known_hosts"
+    if (Test-Path -LiteralPath $knownHosts -PathType Leaf) {
+        $sshCommon += @("-o", ('UserKnownHostsFile="{0}"' -f $knownHosts.Replace('\', '/')))
+    }
+}
 $remote = "{0}@{1}" -f $RemoteUser, $HostName
 $remoteArch = Get-CheckedOutput $ssh ($sshCommon + @($remote, "uname -m"))
 $goArch = switch ($remoteArch) {
@@ -105,7 +124,6 @@ if ($RemoteBuild) {
 }
 
 $go = (Get-Command go -ErrorAction Stop).Source
-$scp = (Get-Command scp -ErrorAction Stop).Source
 $tar = (Get-Command tar.exe -ErrorAction Stop).Source
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("liquidation-release-" + [Guid]::NewGuid().ToString("N"))
 $serverBinary = Join-Path $stage "liquidation-predictor"
@@ -168,7 +186,7 @@ try {
     $remoteStage = $uploadDir
     $uploadPath = "$remoteStage/$packageName"
     Write-Host "Uploading $packageName to $HostName for verification and replacement..."
-    Invoke-Checked $scp ($sshCommon + @($package, "${remote}:$uploadPath"))
+    Invoke-Checked $scp (@("-S", $ssh) + $sshCommon + @($package, "${remote}:$uploadPath"))
 
     # Strip CR from PowerShell checkout line endings before Bash reads the script.
     $remoteCommand = "tr -d '\r' | bash -s -- $Revision $Branch $RemoteAppRoot $uploadPath $packageSHA"
