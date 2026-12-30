@@ -30,7 +30,7 @@
     <p id="options-window" class="muted"></p>
     <div class="table-scroll"><table><thead><tr><th>币对</th><th>标的</th><th>Deribit Gamma</th><th>合约覆盖</th><th>状态</th><th>Deribit 更新时间（北京时间）</th></tr></thead><tbody id="options-rows"><tr><td colspan="6">等待 BTC / ETH 数据</td></tr></tbody></table></div>
   </section>
-  <section class="surface options-notes"><h2>数据口径</h2><p id="options-method" class="muted"></p><p class="muted">后台每分钟采集，页面每分钟刷新。完整的 1 分钟采样最长保留 365 天（8760 小时）。每日 03:30（北京时间）清理过期记录。BTC 两类合约快照完整后才更新。缺口处浅色连线仅用于显示，不参与计算。采集失败会保留上次成功数据并标明状态，超过 4 分钟没有新数据标记为过期。</p><p class="muted">来源：<a href="https://docs.deribit.com/articles/options-data-collection-best-practices" target="_blank" rel="noopener">Deribit 期权 Ticker 数据</a> · <a href="https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency" target="_blank" rel="noopener">期权持仓量摘要</a></p></section>
+  <section class="surface options-notes"><h2>数据口径</h2><p id="options-method" class="muted"></p><p class="muted">后台每分钟采集，页面每分钟刷新。完整的 1 分钟采样最长保留 365 天（8760 小时）。每日 03:30（北京时间）清理过期记录。缺口处浅色连线仅用于显示，不参与计算。采集失败会保留上次成功数据并标明状态，超过 4 分钟没有新数据标记为过期。</p><p class="muted">来源：<a href="https://docs.deribit.com/articles/options-data-collection-best-practices" target="_blank" rel="noopener">Deribit 期权 Ticker 数据</a> · <a href="https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency" target="_blank" rel="noopener">期权持仓量摘要</a></p></section>
   <section class="surface options-notes"><h2>如何使用实时分析</h2>
     <p class="muted">币安永续标记价按分钟更新，期权链约 5 分钟采集一次。距离按（标记价 − 关键价）÷ 标记价计算。Flip 为固定 IV 重估的净 GEX 零点，Wall 为绝对敞口最大的行权价。正负号取 Call 正、Put 负，公开持仓无法确定做市商真实方向。</p>
     <p class="muted">交割后估算仅扣除最近到期合约的当前净 GEX，未模拟移仓、时间及波动率变化。上次交割取 16:00 前后各 15 分钟内最近的完整样本，实测变化也包含行情影响。净 GEX 按标的变动 1% 计算，单位为美元。</p>

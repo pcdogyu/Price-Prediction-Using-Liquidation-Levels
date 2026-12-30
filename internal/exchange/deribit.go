@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,7 +24,6 @@ type DeribitClient struct {
 	WebSocketURL string
 	Spacing      time.Duration
 	next         time.Time
-	btc          *btcTickerStream
 }
 
 func NewDeribitClient() *DeribitClient {
@@ -88,26 +85,10 @@ type deribitTicker struct {
 	} `json:"greeks"`
 }
 
-// Bound each subscription and close the connection before the next batch.
-// ETH's 80 contracts still fit in one request.
-const deribitTickerBatchSize = 400
-
+// tickerSnapshots subscribes to each selected option once and collects its
+// initial full ticker snapshot. This avoids one REST order-book request per
+// contract and uses the same data stream for all 80 options in a currency.
 func (c *DeribitClient) tickerSnapshots(ctx context.Context, names []string) (map[string]deribitTicker, error) {
-	if len(names) <= deribitTickerBatchSize {
-		return c.tickerBatch(ctx, names)
-	}
-	all := make(map[string]deribitTicker, len(names))
-	for batch := range slices.Chunk(names, deribitTickerBatchSize) {
-		tickers, err := c.tickerBatch(ctx, batch)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(all, tickers)
-	}
-	return all, nil
-}
-
-func (c *DeribitClient) tickerBatch(ctx context.Context, names []string) (map[string]deribitTicker, error) {
 	tickers := make(map[string]deribitTicker, len(names))
 	if len(names) == 0 {
 		return tickers, nil
@@ -201,9 +182,9 @@ func (c *DeribitClient) tickerBatch(ctx context.Context, names []string) (map[st
 	return tickers, nil
 }
 
-func deribitOption(name, product string, now time.Time) (string, bool) {
+func deribitOption(name, currency string, now time.Time) (string, bool) {
 	parts := strings.Split(name, "-")
-	if len(parts) != 4 || parts[0] != product || (parts[3] != "C" && parts[3] != "P") {
+	if len(parts) != 4 || parts[0] != currency || (parts[3] != "C" && parts[3] != "P") {
 		return "", false
 	}
 	strike, err := strconv.ParseFloat(parts[2], 64)
@@ -217,86 +198,43 @@ func deribitOption(name, product string, now time.Time) (string, bool) {
 	return parts[3], true
 }
 
-type deribitSummary struct {
-	Name string  `json:"instrument_name"`
-	OI   float64 `json:"open_interest"`
-}
-
-func (c *DeribitClient) optionSummaries(ctx context.Context, currency, product string, now time.Time) ([]deribitSummary, error) {
-	var summaries []deribitSummary
-	if err := c.get(ctx, "get_book_summary_by_currency", url.Values{"currency": {currency}, "kind": {"option"}}, &summaries); err != nil {
-		return nil, err
-	}
-	selected := summaries[:0]
-	seen := map[string]bool{}
-	found := false
-	for _, summary := range summaries {
-		if _, valid := deribitOption(summary.Name, product, now); !valid {
-			continue
-		}
-		found = true
-		if seen[summary.Name] || summary.OI <= 0 || math.IsNaN(summary.OI) || math.IsInf(summary.OI, 0) {
-			continue
-		}
-		seen[summary.Name] = true
-		selected = append(selected, summary)
-	}
-	if !found && currency != "ETH" {
-		return nil, fmt.Errorf("Deribit missing %s option chain", product)
-	}
-	return selected, nil
-}
-
 func (c *DeribitClient) Gamma(ctx context.Context, currency string, now time.Time) (domain.OptionGammaPoint, error) {
 	p := domain.OptionGammaPoint{Symbol: currency + "USDT", Underlying: currency, Source: "deribit", State: "ok"}
 	if currency != "BTC" && currency != "ETH" {
 		return p, fmt.Errorf("unsupported Deribit currency")
 	}
-	if currency == "BTC" {
-		// Leave time for ETH in the same minute even if a BTC batch stalls.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 40*time.Second)
-		defer cancel()
+	var summaries []struct {
+		Name string  `json:"instrument_name"`
+		OI   float64 `json:"open_interest"`
 	}
-	selected, err := c.optionSummaries(ctx, currency, currency, now)
-	if err != nil {
+	if err := c.get(ctx, "get_book_summary_by_currency", url.Values{"currency": {currency}, "kind": {"option"}}, &summaries); err != nil {
 		return p, err
 	}
-	if currency == "BTC" {
-		// USDC summaries contain many underlyings. Keep the exact BTC_USDC
-		// product and retain both listings of the same strike and expiry.
-		linear, err := c.optionSummaries(ctx, "USDC", "BTC_USDC", now)
-		if err != nil {
-			return p, err
+	selected := summaries[:0]
+	seen := map[string]bool{}
+	for _, summary := range summaries {
+		if _, valid := deribitOption(summary.Name, currency, now); !valid || seen[summary.Name] || summary.OI <= 0 || math.IsNaN(summary.OI) || math.IsInf(summary.OI, 0) {
+			continue
 		}
-		p.InverseContracts, p.USDCContracts = len(selected), len(linear)
-		selected = append(selected, linear...)
+		seen[summary.Name] = true
+		selected = append(selected, summary)
 	}
-	p.EligibleContracts = len(selected)
-	if currency == "ETH" {
-		sort.Slice(selected, func(i, j int) bool {
-			if selected[i].OI == selected[j].OI {
-				return selected[i].Name < selected[j].Name
-			}
-			return selected[i].OI > selected[j].OI
-		})
-		if len(selected) > 80 {
-			selected = selected[:80]
+	sort.Slice(selected, func(i, j int) bool {
+		if selected[i].OI == selected[j].OI {
+			return selected[i].Name < selected[j].Name
 		}
+		return selected[i].OI > selected[j].OI
+	})
+	p.EligibleContracts = len(selected)
+	if len(selected) > 80 {
+		selected = selected[:80]
 	}
 	p.SelectedContracts = len(selected)
 	names := make([]string, 0, len(selected))
 	for _, summary := range selected {
 		names = append(names, summary.Name)
 	}
-	var tickers map[string]deribitTicker
-	var lastError error
-	if currency == "BTC" && c.btc != nil {
-		tickers = c.btc.snapshots(ctx, names)
-	}
-	if tickers == nil && ctx.Err() == nil {
-		tickers, lastError = c.tickerSnapshots(ctx, names)
-	}
+	tickers, lastError := c.tickerSnapshots(ctx, names)
 	if err := ctx.Err(); err != nil {
 		return p, err
 	}
@@ -309,8 +247,7 @@ func (c *DeribitClient) Gamma(ctx context.Context, currency string, now time.Tim
 			continue
 		}
 		at := time.UnixMilli(ticker.Timestamp).UTC()
-		product, _, _ := strings.Cut(summary.Name, "-")
-		side, valid := deribitOption(ticker.Name, product, time.Now().UTC())
+		side, valid := deribitOption(ticker.Name, currency, time.Now().UTC())
 		if !valid || ticker.Name != summary.Name || ticker.Greeks.Gamma == nil || *ticker.Greeks.Gamma < 0 || math.IsNaN(*ticker.Greeks.Gamma) || math.IsInf(*ticker.Greeks.Gamma, 0) || ticker.Timestamp <= 0 || at.After(time.Now().Add(time.Minute)) || time.Since(at) > 2*time.Minute {
 			lastError = fmt.Errorf("invalid or stale Gamma: %s", summary.Name)
 			continue
@@ -330,11 +267,6 @@ func (c *DeribitClient) Gamma(ctx context.Context, currency string, now time.Tim
 	}
 	if err := ctx.Err(); err != nil {
 		return p, err
-	}
-	// Alerts consume this value. Never replace a full BTC point with a
-	// different subset just because a batch or a Greek was missing.
-	if currency == "BTC" && p.Contracts != p.SelectedContracts {
-		return p, fmt.Errorf("incomplete Deribit BTC Gamma (%d/%d): %v", p.Contracts, p.SelectedContracts, lastError)
 	}
 	if p.CallGamma+p.PutGamma <= 0 || math.IsInf(p.CallGamma+p.PutGamma, 0) {
 		if lastError == nil {

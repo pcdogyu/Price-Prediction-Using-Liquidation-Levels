@@ -17,7 +17,7 @@ const (
 	OptionGammaStaleAfter = 2*time.Duration(OptionGammaRefreshSeconds)*time.Second + 2*time.Minute
 )
 
-const DeribitGammaMethod = "BTC 合并全部未到期且有持仓的反向期权和 USDC 线性期权，升级前的历史点仍按原先的前 80 个合约计算。ETH 仍按 OI 选取前 80 个未到期且有持仓的反向期权。归一化 Gamma = (CALL Gamma 之和 − PUT Gamma 之和) / 全部样本 Gamma 绝对值之和，范围 −1～1。OI 仅用于选样，不参与加权。该指标不代表美元 GEX 或做市商真实净仓。"
+const DeribitGammaMethod = "BTC 和 ETH 分别按持仓名义金额（同币种按 OI 排序）选取前 80 个未到期且有持仓的 Deribit 反向期权合约。历史数据保留采集时的口径，包括 BTC 曾合并反向和 USDC 期权的全量样本。归一化 Gamma = (CALL Gamma 之和 − PUT Gamma 之和) / 全部样本 Gamma 绝对值之和，范围 −1～1。OI 仅用于选样，不参与加权。该指标不代表美元 GEX 或做市商真实净仓。"
 
 type OptionGammaPoint struct {
 	ObservedAt        time.Time `json:"observed_at,omitzero"`

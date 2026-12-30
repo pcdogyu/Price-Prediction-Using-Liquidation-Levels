@@ -148,13 +148,8 @@ with sync_playwright() as playwright:
             point = series["latest"]
             assert series["state"] == "ok", series["state"]
             assert point and point["contracts"] == point["selected_contracts"]
-            if series["underlying"] == "BTC":
-                inverse, linear = point["inverse_contracts"], point["usdc_contracts"]
-                assert inverse > 0 and linear > 0
-                assert point["contracts"] == point["eligible_contracts"] == inverse + linear
-                expect(page.locator("#options-rows tr").nth(0)).to_contain_text(f"反向 {inverse} · USDC {linear}")
-            else:
-                assert point["contracts"] == 80
+            assert point["contracts"] == min(80, point["eligible_contracts"])
+            assert not point.get("usdc_contracts")
             assert abs((point["call_gamma"] - point["put_gamma"]) / (point["call_gamma"] + point["put_gamma"]) - point["gamma"]) < 1e-12
             at = datetime.datetime.fromisoformat(point["time"].replace("Z", "+00:00"))
             assert (now - at).total_seconds() < 11 * 60

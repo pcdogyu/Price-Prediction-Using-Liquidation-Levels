@@ -41,12 +41,7 @@ func gammaFixture(t *testing.T, contracts []gammaContract) (*DeribitClient, *[]s
 				t.Error("missing option filter")
 			}
 			rows := []map[string]any{}
-			ccy := r.URL.Query().Get("currency")
 			for _, c := range contracts {
-				product, _, _ := strings.Cut(c.name, "-")
-				if (ccy == "USDC") != strings.HasSuffix(product, "_USDC") {
-					continue
-				}
 				rows = append(rows, map[string]any{"instrument_name": c.name, "open_interest": c.oi})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": rows})
@@ -73,7 +68,7 @@ func gammaFixture(t *testing.T, contracts []gammaContract) (*DeribitClient, *[]s
 			t.Error(err)
 			return
 		}
-		if request.Method != "public/subscribe" || len(request.Params.Channels) == 0 || len(request.Params.Channels) > 400 {
+		if request.Method != "public/subscribe" || len(request.Params.Channels) == 0 {
 			t.Errorf("invalid subscription request: %+v", request)
 			return
 		}
@@ -122,11 +117,7 @@ func gammaName(currency, side string, strike int) string {
 func TestDeribitGammaMatchesReferenceWithoutOIWeighting(t *testing.T) {
 	call, put := .00002, .00001
 	for _, currency := range []string{"BTC", "ETH"} {
-		putProduct := currency
-		if currency == "BTC" {
-			putProduct = "BTC_USDC"
-		}
-		client, _ := gammaFixture(t, []gammaContract{{gammaName(currency, "C", 3000), 2, &call, ""}, {gammaName(putProduct, "P", 3000), 3, &put, ""}})
+		client, _ := gammaFixture(t, []gammaContract{{gammaName(currency, "C", 3000), 2, &call, ""}, {gammaName(currency, "P", 3000), 3, &put, ""}})
 		p, err := client.Gamma(context.Background(), currency, time.Now())
 		if err != nil || p.Gamma == nil || math.Abs(*p.Gamma-1.0/3) > 1e-12 || p.Contracts != 2 || p.State != "ok" || p.SourceTo.IsZero() || p.Time.Before(p.SourceTo) {
 			t.Fatalf("currency=%s point=%+v err=%v", currency, p, err)
@@ -188,63 +179,28 @@ func TestDeribitGammaSubscriptionRateLimit(t *testing.T) {
 	}
 }
 
-func TestDeribitETHSelectsTop80AndRejectsExpired(t *testing.T) {
-	g := .001
-	cs := []gammaContract{{"ETH-1JAN20-100-C", 100000, &g, ""}, {gammaName("BTC", "C", 3000), 100000, &g, ""}, {"ETH-PERPETUAL", 100000, &g, ""}}
-	for i := 1; i <= 85; i++ {
-		cs = append(cs, gammaContract{gammaName("ETH", "C", i), float64(i), &g, ""})
-	}
-	cs = append(cs, cs[len(cs)-1]) // Duplicate summary must not consume a sample slot.
-	client, requests := gammaFixture(t, cs)
-	p, err := client.Gamma(context.Background(), "ETH", time.Now())
-	if err != nil || p.Contracts != 80 || p.SelectedContracts != 80 || p.EligibleContracts != 85 || *p.Gamma != 1 || len(*requests) != 80 {
-		t.Fatalf("point=%+v err=%v requests=%d", p, err, len(*requests))
-	}
-	if (*requests)[0] != gammaName("ETH", "C", 85) || (*requests)[79] != gammaName("ETH", "C", 6) {
-		t.Fatal("samples were not ranked by OI")
-	}
-	client, _ = gammaFixture(t, nil)
-	if p, err = client.Gamma(context.Background(), "ETH", time.Now()); err == nil || p.Gamma != nil {
-		t.Fatal("empty chain became zero")
-	}
-}
-
-func TestDeribitBTCFullChain(t *testing.T) {
-	g := .001
-	cs := []gammaContract{
-		{"BTC-1JAN20-100-C", 100000, &g, ""},
-		{"BTC_USDC-1JAN20-100-C", 100000, &g, ""},
-		{gammaName("ETH_USDC", "C", 3000), 100000, &g, ""},
-		{gammaName("BTC_USDC", "P", 1), 0, &g, ""},
-		{gammaName("BTC", "P", 2), 0, &g, ""},
-	}
-	for i := 1; i <= 805; i++ {
-		cs = append(cs, gammaContract{gammaName("BTC", "C", i), 100, &g, ""})
-	}
-	cs = append(cs, gammaContract{gammaName("BTC_USDC", "C", 1), .01, &g, ""})
-	cs = append(cs, gammaContract{gammaName("BTC_USDC", "P", 2), 9999, &g, ""})
-	cs = append(cs, cs[len(cs)-1])
-	client, requests := gammaFixture(t, cs)
-	p, err := client.Gamma(context.Background(), "BTC", time.Now())
-	if err != nil || p.State != "ok" || p.InverseContracts != 805 || p.USDCContracts != 2 ||
-		p.Contracts != 807 || p.SelectedContracts != 807 || p.EligibleContracts != 807 || len(*requests) != 807 ||
-		p.Gamma == nil || math.Abs(*p.Gamma-805.0/807) > 1e-12 {
-		t.Fatalf("point=%+v err=%v requests=%d", p, err, len(*requests))
-	}
-}
-
-func TestDeribitBTCRejectsIncompleteChain(t *testing.T) {
-	g := .001
-	for _, bad := range []string{"missing", "stale", "http", "rate"} {
-		cs := []gammaContract{{gammaName("BTC", "C", 3000), 1, &g, ""}}
-		if bad != "missing" {
-			cs = append(cs, gammaContract{gammaName("BTC_USDC", "P", 3000), 1, &g, bad})
-		}
-		client, _ := gammaFixture(t, cs)
-		p, err := client.Gamma(context.Background(), "BTC", time.Now())
-		if err == nil || p.Gamma != nil {
-			t.Fatalf("%s: incomplete chain published: %+v", bad, p)
-		}
+func TestDeribitGammaSelectsTop80AndRejectsExpired(t *testing.T) {
+	for currency, other := range map[string]string{"BTC": "ETH", "ETH": "BTC"} {
+		t.Run(currency, func(t *testing.T) {
+			g := .001
+			cs := []gammaContract{{currency + "-1JAN20-100-C", 100000, &g, ""}, {gammaName(other, "C", 3000), 100000, &g, ""}, {currency + "-PERPETUAL", 100000, &g, ""}}
+			for i := 1; i <= 85; i++ {
+				cs = append(cs, gammaContract{gammaName(currency, "C", i), float64(i), &g, ""})
+			}
+			cs = append(cs, cs[len(cs)-1]) // Duplicate summary must not consume a sample slot.
+			client, requests := gammaFixture(t, cs)
+			p, err := client.Gamma(context.Background(), currency, time.Now())
+			if err != nil || p.Contracts != 80 || p.SelectedContracts != 80 || p.EligibleContracts != 85 || p.Gamma == nil || *p.Gamma != 1 || len(*requests) != 80 {
+				t.Fatalf("point=%+v err=%v requests=%d", p, err, len(*requests))
+			}
+			if (*requests)[0] != gammaName(currency, "C", 85) || (*requests)[79] != gammaName(currency, "C", 6) {
+				t.Fatal("samples were not ranked by OI")
+			}
+			client, _ = gammaFixture(t, nil)
+			if p, err = client.Gamma(context.Background(), currency, time.Now()); err == nil || p.Gamma != nil {
+				t.Fatal("empty chain became zero")
+			}
+		})
 	}
 }
 

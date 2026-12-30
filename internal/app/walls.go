@@ -55,7 +55,6 @@ func (s *Service) startDashboard(ctx context.Context) {
 			s.dashboard.Unlock()
 		}
 	}
-	s.deribit.StartBTCStream(ctx, s.log)
 	go s.deribitGammaLoop(ctx)
 	go s.optionHistoryLoop(ctx)
 	go s.gammaPaperLoop(ctx)
