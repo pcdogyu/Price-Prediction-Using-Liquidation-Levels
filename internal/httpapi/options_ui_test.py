@@ -96,7 +96,7 @@ with sync_playwright() as playwright:
         route.fulfill(status=200, json=packet)
 
     if not production:
-        page.route("**/api/v1/options?**", fixture)
+        page.route(lambda url: urlsplit(url).path.endswith("/api/v1/options"), fixture)
 
     def loaded():
         expect(page.locator("#options-status")).to_contain_text("已加载", timeout=180000 if production else 30000)
@@ -161,6 +161,28 @@ with sync_playwright() as playwright:
         canvas.hover(position={"x": 400, "y": 120})
         expect(page.locator("#options-tooltip")).to_contain_text("BTCUSDT")
         expect(page.locator("#options-tooltip")).to_contain_text("ETHUSDT")
+        btc = page.get_by_role("button", name="BTCUSDT Deribit")
+        eth = page.get_by_role("button", name="ETHUSDT Deribit")
+        tooltip = page.locator("#options-tooltip")
+        before = len(records)
+        btc.locator("i").click()
+        expect(btc).to_have_attribute("aria-pressed", "false")
+        canvas.hover(position={"x": 400, "y": 120})
+        expect(tooltip).to_contain_text("ETHUSDT")
+        expect(tooltip).not_to_contain_text("BTCUSDT")
+        eth.press("Space")
+        canvas.hover(position={"x": 400, "y": 120})
+        expect(tooltip).to_be_hidden()
+        expect(page.locator(".options-zero")).to_be_visible()
+        btc.click()
+        assert len(records) == before
+        refresh()
+        expect(eth).to_have_attribute("aria-pressed", "false")
+        canvas.hover(position={"x": 400, "y": 120})
+        expect(tooltip).to_contain_text("BTCUSDT")
+        expect(tooltip).not_to_contain_text("ETHUSDT")
+        eth.press("Enter")
+        expect(eth).to_have_attribute("aria-pressed", "true")
         for hours in (1, 72, 336, 8760):
             page.locator("#options-hours").fill(str(hours))
             page.locator("#options-hours").dispatch_event("change")
@@ -183,14 +205,25 @@ with sync_playwright() as playwright:
         for value in ("BTCUSDT 0.250000", "ETHUSDT -0.250000"):
             expect(page.locator("#options-tooltip")).to_contain_text(value + "（线性估算）")
         # Inspect both lines between endpoints, away from the grid.
-        assert canvas.evaluate("""(canvas, x) => {
+        line_pixels = """(canvas, x) => {
           const ctx = canvas.getContext('2d');
-          return [0.25, -0.25].every(value => {
+          return [0.25, -0.25].map(value => {
             const y = 28 + (1 - value / (0.375 * 1.12)) * (canvas.height - 68) / 2;
             const pixels = ctx.getImageData(Math.floor(x)-2, Math.floor(y)-2, 5, 5).data;
             return pixels.some((v,i) => i%4===0 && Math.abs(v-pixels[i+1])>25);
           });
-        }""", middle)
+        }"""
+        assert canvas.evaluate(line_pixels, middle) == [True, True]
+        # Only the enabled line should remain after a zoom and legend click.
+        original = canvas.get_attribute("data-range-start")
+        canvas.dispatch_event("wheel", {"deltaY": -100, "clientX": canvas.bounding_box()["x"] + middle})
+        zoomed = canvas.get_attribute("data-range-start")
+        assert zoomed != original
+        btc.click()
+        assert canvas.get_attribute("data-range-start") == zoomed
+        assert canvas.evaluate(line_pixels, middle) == [False, True]
+        btc.click()
+        canvas.dblclick()
         # Gaps contain no synthetic points, including in the oldest history.
         gap = copy.deepcopy(baseline)
         gap["data"].update({"from": "2026-01-01T00:00:00Z", "to": "2027-01-01T00:00:00Z"})

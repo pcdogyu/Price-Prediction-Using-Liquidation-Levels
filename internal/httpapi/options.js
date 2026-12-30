@@ -99,13 +99,16 @@
     return hasGaps;
   }
 
+  const hiddenSymbols = new Set();
+
   function draw(data) {
     const canvas = $('options-chart'), bounds = canvas.getBoundingClientRect(), dpr = devicePixelRatio || 1;
     const width = Math.max(1, bounds.width), height = Math.max(1, bounds.height);
     canvas.width = Math.round(width*dpr); canvas.height = Math.round(height*dpr);
     const ctx = canvas.getContext('2d'); ctx.scale(dpr,dpr); ctx.font = '11px system-ui';
     hoverWidth = width; $('options-tooltip').hidden = true;
-    const maximum = data.series.reduce((max,s)=>Math.max(max,s.peak),.05)*1.12;
+    const visible = data.series.filter(s => !hiddenSymbols.has(s.symbol));
+    const maximum = visible.reduce((max,s)=>Math.max(max,s.peak),.05)*1.12;
     const plot = {left:width<500?48:66, right:width-18, top:28, bottom:height-40};
     // On a new installation show the actual collected span, without fabricating earlier history.
     const earliest = data.series.reduce((at,s)=>Math.min(at,s.times[0] ?? Infinity),Infinity);
@@ -147,14 +150,17 @@
     ctx.fillStyle=color('options-zero'); ctx.fillText('0 轴',plot.right-30,y(0)-7);
     ctx.save(); ctx.beginPath(); ctx.rect(plot.left,plot.top,plot.right-plot.left,plot.bottom-plot.top); ctx.clip();
     let hasGaps = false;
-    for (const series of data.series) {
+    for (const series of visible) {
       const lineColor=color(series.underlying==='BTC'?'options-btc':'options-eth');
       ctx.strokeStyle=lineColor; ctx.fillStyle=lineColor; ctx.lineWidth=2;
       if (drawSeries(ctx, series, x, y, plot.right-plot.left)) hasGaps = true;
     }
     $('options-gap-note').hidden = !hasGaps;
     ctx.restore();
-    if (!data.measured) {ctx.fillStyle=color('muted');ctx.fillText('等待 Deribit Gamma 采集 · 历史从本服务采集起累计',plot.left+8,plot.top+25);}
+    if (!visible.length) {
+      ctx.fillStyle=color('muted');
+      ctx.fillText('点击下方币对图例显示曲线',plot.left+8,plot.top+25);
+    } else if (!visible.some(s => s.times.length)) {ctx.fillStyle=color('muted');ctx.fillText('等待 Deribit Gamma 采集 · 历史从本服务采集起累计',plot.left+8,plot.top+25);}
     canvas.dataset.points=data.measured; canvas.dataset.rangeStart=new Date(viewStart).toISOString(); canvas.dataset.rangeEnd=new Date(viewEnd).toISOString();
   }
 
@@ -395,6 +401,7 @@
     const at=chartView.start+(px-chartPlot.left)/(chartPlot.right-chartPlot.left)*(chartView.end-chartView.start);
     const nearby=[];
     for (const {symbol,times,values} of latest.data.series) {
+      if (hiddenSymbols.has(symbol)) continue;
       const next=lowerBound(times,at);
       if (next>0 && next<times.length && isGap(times[next-1], times[next])) {
         const left=times[next-1], right=times[next];
@@ -428,6 +435,15 @@
   $('options-chart').addEventListener('dblclick',event=>{event.preventDefault();if(!chartView)return;chartView.interacted=false;draw(latest.data);});
   $('options-chart').addEventListener('pointerleave',()=>{if(!drag)$('options-tooltip').hidden=true;});
   const repaint=()=>{if(latest)draw(latest.data);};
+  for (const button of document.querySelectorAll('.options-legend button[data-symbol]')) {
+    button.addEventListener('click', () => {
+      const symbol = button.dataset.symbol;
+      if (hiddenSymbols.has(symbol)) hiddenSymbols.delete(symbol);
+      else hiddenSymbols.add(symbol);
+      button.setAttribute('aria-pressed', String(!hiddenSymbols.has(symbol)));
+      repaint();
+    });
+  }
   window.addEventListener('resize',repaint); window.addEventListener('themechange',repaint);
   document.addEventListener('visibilitychange',()=>{
     if (!document.hidden && !controller && (!latest || Date.now()-Date.parse(latest.data.to)>cadenceSeconds*1000)) load(true);

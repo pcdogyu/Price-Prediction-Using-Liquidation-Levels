@@ -26,7 +26,11 @@
     <form id="options-filters" class="options-toolbar"><label for="options-hours">窗口小时</label><input id="options-hours" name="hours" type="number" min="1" max="8760" title="1 至 8760 小时（365 天）" step="1" value="24" required><button id="options-refresh" type="submit">刷新</button><span id="options-status" class="muted" role="status">等待采集数据</span></form>
     <div class="options-plot"><canvas id="options-chart" aria-label="BTC 和 ETH Deribit 归一化 Gamma 随时间变化，可拖动平移、滚轮缩放、双击恢复"></canvas><div id="options-tooltip" class="options-tooltip" hidden></div></div>
     <p class="muted options-chart-help"><span id="options-gap-note" hidden>浅色线连接缺失区间两端的实测点，中间值为线性估算，不计入实测点数。</span>拖动平移，滚轮缩放，双击恢复完整窗口。</p>
-    <div class="chart-legend options-legend"><span class="options-btc"><i></i>BTCUSDT Deribit</span><span class="options-eth"><i></i>ETHUSDT Deribit</span><span class="options-zero"><i></i>0 轴</span></div>
+    <div class="chart-legend options-legend" role="group" aria-label="显示或隐藏 Gamma 曲线">
+      <button type="button" class="options-btc" data-symbol="BTCUSDT" aria-controls="options-chart" aria-pressed="true" title="显示或隐藏 BTCUSDT Gamma"><i></i>BTCUSDT Deribit</button>
+      <button type="button" class="options-eth" data-symbol="ETHUSDT" aria-controls="options-chart" aria-pressed="true" title="显示或隐藏 ETHUSDT Gamma"><i></i>ETHUSDT Deribit</button>
+      <span class="options-zero"><i></i>0 轴</span>
+    </div>
     <p id="options-window" class="muted"></p>
     <div class="table-scroll"><table><thead><tr><th>币对</th><th>标的</th><th>Deribit Gamma</th><th>合约覆盖</th><th>状态</th><th>Deribit 更新时间（北京时间）</th></tr></thead><tbody id="options-rows"><tr><td colspan="6">等待 BTC / ETH 数据</td></tr></tbody></table></div>
   </section>
