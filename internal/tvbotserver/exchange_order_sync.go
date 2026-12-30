@@ -163,7 +163,7 @@ func (s *Server) exchangeOrderSyncDue() bool {
 	}
 	target, err := s.exchangeOrderTarget()
 	if err != nil {
-		return true
+		return !errors.Is(err, errNoExchangeTarget)
 	}
 	state, ok, err := s.Orders.GetExchangeOrderSyncState(target.Exchange, target.APIID, target.TradeEnv)
 	if err != nil {
@@ -272,14 +272,16 @@ func (s *Server) handleExchangeOrderSync(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusAccepted, exchangeOrderSyncResponse{Started: started, Status: status})
 }
 
+var errNoExchangeTarget = errors.New("target exchange is not configured")
+
 func (s *Server) exchangeOrderTarget() (exchangeOrderTarget, error) {
 	if s == nil || s.ConfigStore == nil {
 		return exchangeOrderTarget{}, errors.New("TVBot configuration is not available")
 	}
 	cfg := s.ConfigStore.Get()
 	exchange := s.primaryExchangeForConfig(cfg)
-	if !tvbottrading.ValidTargetExchange(exchange) {
-		return exchangeOrderTarget{}, errors.New("target exchange is not configured")
+	if exchange == "" || !tvbottrading.ValidTargetExchange(exchange) {
+		return exchangeOrderTarget{}, errNoExchangeTarget
 	}
 	tradeEnv := strings.ToLower(strings.TrimSpace(cfg.Trading.TargetTradeEnv))
 	if tradeEnv != tvbottrading.TradeEnvDemo && tradeEnv != tvbottrading.TradeEnvLive {

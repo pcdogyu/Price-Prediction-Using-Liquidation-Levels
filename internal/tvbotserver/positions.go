@@ -1336,16 +1336,16 @@ func (s *Server) scanBinancePositionMonitor(ctx context.Context, cfg config.Conf
 	store := s.binanceCredentialStore(cfg.Trading.Env)
 	status := store.Status()
 	for _, requestedAPIID := range activeAPIIDs(status.Configured, status.ActiveID) {
-		scanCtx, cancel := context.WithTimeout(ctx, positionMonitorScanTimeout)
-		err := s.scanBinancePositionMonitorForAPI(scanCtx, cfg, monitor, requestedAPIID)
-		cancel()
+		err := s.scanBinancePositionMonitorForAPI(ctx, cfg, monitor, requestedAPIID)
 		if err != nil && s.Logger != nil {
 			s.Logger.Warn("failed to scan Binance positions for auto close", "api_id", requestedAPIID, "error", err)
 		}
 	}
 }
 
-func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg config.Config, monitor config.PositionMonitorConfig, requestedAPIID string) error {
+func (s *Server) scanBinancePositionMonitorForAPI(parent context.Context, cfg config.Config, monitor config.PositionMonitorConfig, requestedAPIID string) error {
+	ctx, cancel := context.WithTimeout(parent, positionMonitorScanTimeout)
+	defer cancel()
 	client, apiID, err := s.binanceClientForCredentials(cfg, requestedAPIID)
 	if err != nil {
 		return err
@@ -1375,10 +1375,6 @@ func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg confi
 	monitorRules := monitor.Enabled && positionMonitorHasRule(monitor)
 	if !monitorRules && len(gammaCloses) == 0 {
 		return nil
-	}
-	openOrders, openAlgoOrders, snapshotReady, sweepErr := cancelOrphanBinanceOrders(ctx, client, openSymbols)
-	if sweepErr != nil && s.Logger != nil {
-		s.Logger.Warn("failed to cancel Binance orders for closed positions", "api_id", apiID, "error", sweepErr)
 	}
 	now := s.now()
 	fillsBySymbol := make(map[string][]positionEntryFill)
@@ -1427,15 +1423,6 @@ func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg confi
 			if s.Logger != nil {
 				s.Logger.Info("Binance position protection orders deferred during minimum holding time", "api_id", apiID, "symbol", symbol, "reason", lockReason)
 			}
-		}
-	}
-	if len(lockedSymbols) > 0 {
-		if snapshotReady {
-			if err := cancelBinancePositionProtectionOrders(ctx, client, lockedSymbols, openOrders, openAlgoOrders); err != nil && s.Logger != nil {
-				s.Logger.Warn("failed to cancel early Binance position protection orders", "api_id", apiID, "error", err)
-			}
-		} else if s.Logger != nil {
-			s.Logger.Warn("skipping Binance protection order scan because account order snapshot failed", "api_id", apiID)
 		}
 	}
 	for _, position := range open {
@@ -1490,6 +1477,26 @@ func (s *Server) scanBinancePositionMonitorForAPI(ctx context.Context, cfg confi
 		if started && s.Logger != nil {
 			ratio, _ := positionMonitorUPLRatio(position)
 			s.Logger.Info("Binance auto position close started", "api_id", apiID, "inst_id", position.InstID, "pos_side", position.PosSide, "trigger", trigger, "upl_ratio", ratio, "held_for_seconds", heldFor.Seconds(), "entry_at", formatPositionMonitorEntryTime(entryAt), "px", order.Px, "ord_id", order.Ack.OrdID)
+		}
+	}
+	// Account-wide order reads can wait for the next REST weight window.
+	// Give them their own budget after time-sensitive position decisions.
+	sweepCtx, stop := context.WithTimeout(parent, time.Minute+positionMonitorScanTimeout)
+	defer stop()
+	regular, algo, ready, sweepErr := cancelOrphanBinanceOrders(sweepCtx, client, openSymbols)
+	if sweepErr != nil && s.Logger != nil {
+		if !ready {
+			s.Logger.Warn("Binance order snapshot unavailable; orphan cleanup deferred", "error", sweepErr)
+		} else {
+			s.Logger.Warn("failed to clean up Binance orders for closed positions", "error", sweepErr)
+		}
+	}
+	if ready && s.Logger != nil && sweepErr == nil {
+		s.Logger.Info("Binance order sweep complete", "positions", len(open), "regular", len(regular), "algorithm", len(algo))
+	}
+	if ready && len(lockedSymbols) > 0 && ctx.Err() == nil {
+		if err := cancelBinancePositionProtectionOrders(ctx, client, lockedSymbols, regular, algo); err != nil && s.Logger != nil {
+			s.Logger.Warn("failed to cancel early Binance position protection orders", "error", err)
 		}
 	}
 	return nil
@@ -1731,6 +1738,15 @@ func cancelOrphanBinanceOrders(ctx context.Context, client binance.Client, openS
 		add(order.Symbol)
 	}
 	for symbol := range orphanSymbols {
+		// The original position snapshot can be cached or predate a throttled read.
+		// Never clear orders for a position that opened while we waited.
+		flat, err := binanceSymbolFlat(ctx, client, symbol)
+		if err != nil {
+			return orders, algoOrders, true, fmt.Errorf("confirm Binance flat position for %s: %w", symbol, err)
+		}
+		if !flat {
+			continue
+		}
 		if err := cancelAllBinanceSymbolOrders(ctx, client, symbol); err != nil {
 			return orders, algoOrders, true, fmt.Errorf("cancel Binance orders for closed symbol %s failed: %w", symbol, err)
 		}
@@ -3157,7 +3173,7 @@ func (s *Server) handleBinancePositionClose(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadGateway, "position_close_cancel_orders_failed", err.Error())
 		return
 	}
-	position, err = currentBinanceOpenPosition(ctx, client, position.InstID, position.PosSide)
+	position, err = refreshBinanceClosePosition(ctx, client, position)
 	if err != nil {
 		if errors.Is(err, errPositionNotOpen) {
 			writeError(w, http.StatusConflict, "position_not_open", err.Error())
@@ -7205,6 +7221,39 @@ func binancePositionProtectionRequest(ctx context.Context, cfg config.Config, cl
 	}
 }
 
+func binanceSymbolFlat(ctx context.Context, client binance.Client, symbol string) (bool, error) {
+	rows, err := client.Positions(ctx, symbol)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if !strings.EqualFold(row.Symbol, symbol) {
+			continue
+		}
+		amount, err := strconv.ParseFloat(strings.TrimSpace(row.PositionAmt), 64)
+		if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
+			return false, errors.New("invalid Binance position amount")
+		}
+		if amount != 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// In one-way mode BOTH/net identifies both directions. A reversal ends the
+// original close job even though the symbol and position mode still match.
+func refreshBinanceClosePosition(ctx context.Context, client binance.Client, original okx.Position) (okx.Position, error) {
+	current, err := currentBinanceOpenPosition(ctx, client, original.InstID, original.PosSide)
+	if err != nil {
+		return okx.Position{}, err
+	}
+	if direction := positionDirectionKind(original); direction == "" || positionDirectionKind(current) != direction {
+		return okx.Position{}, fmt.Errorf("%w: Binance position direction changed", errPositionNotOpen)
+	}
+	return current, nil
+}
+
 func currentBinanceOpenPosition(ctx context.Context, client binance.Client, instID, posSide string) (okx.Position, error) {
 	instID = strings.ToUpper(strings.TrimSpace(instID))
 	posSide = normalizePosSide(posSide)
@@ -7386,10 +7435,13 @@ func placeBinancePositionClose(ctx context.Context, client binance.Client, posit
 // It clears and verifies all symbol orders, refreshes the live position, and
 // caps the order to the equivalent fraction of that refreshed position.
 func placeBinanceNonReduceOnlyMarketFallback(ctx context.Context, client binance.Client, originalPosition okx.Position, originalReq binance.PlaceOrderRequest) (positionCloseOrder, error) {
+	if _, err := refreshBinanceClosePosition(ctx, client, originalPosition); err != nil {
+		return positionCloseOrder{}, err
+	}
 	if err := cancelAllBinanceSymbolOrders(ctx, client, originalReq.Symbol); err != nil {
 		return positionCloseOrder{}, fmt.Errorf("cancel Binance symbol orders before non-reduce-only fallback failed: %w", err)
 	}
-	position, err := currentBinanceOpenPosition(ctx, client, originalPosition.InstID, originalPosition.PosSide)
+	position, err := refreshBinanceClosePosition(ctx, client, originalPosition)
 	if err != nil {
 		return positionCloseOrder{}, fmt.Errorf("refresh Binance position before non-reduce-only fallback failed: %w", err)
 	}
@@ -7434,7 +7486,7 @@ func placeBinanceNonReduceOnlyMarketFallback(ctx context.Context, client binance
 }
 
 func placeBinanceReduceOnlyMarketFallback(ctx context.Context, client binance.Client, originalPosition okx.Position, originalReq binance.PlaceOrderRequest) (positionCloseOrder, error) {
-	position, err := currentBinanceOpenPosition(ctx, client, originalPosition.InstID, originalPosition.PosSide)
+	position, err := refreshBinanceClosePosition(ctx, client, originalPosition)
 	if err != nil {
 		return positionCloseOrder{}, fmt.Errorf("refresh Binance position before market fallback failed: %w", err)
 	}
@@ -8296,13 +8348,13 @@ func (s *Server) cancelClosedBinancePositionOrders(client binance.Client, positi
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for {
-		_, err := currentBinanceOpenPosition(ctx, client, position.InstID, position.PosSide)
+		flat, err := binanceSymbolFlat(ctx, client, position.InstID)
 		if err != nil {
-			if errors.Is(err, errPositionNotOpen) {
-				break
-			}
 			s.logPositionCloseError("failed to confirm Binance position close before canceling pending orders", err, position)
 			return
+		}
+		if flat {
+			break
 		}
 		timer := time.NewTimer(time.Second)
 		select {
@@ -8328,7 +8380,7 @@ func refreshBinanceLimitPositionClose(client binance.Client, active positionClos
 	}
 	if !found {
 		if !active.Partial {
-			position, err := currentBinanceOpenPosition(ctx, client, active.Position.InstID, active.Position.PosSide)
+			position, err := refreshBinanceClosePosition(ctx, client, active.Position)
 			if err != nil {
 				if errors.Is(err, errPositionNotOpen) {
 					return active, true, nil
@@ -8350,7 +8402,7 @@ func refreshBinanceLimitPositionClose(client binance.Client, active positionClos
 		}
 		return active, false, err
 	}
-	position, err := currentBinanceOpenPosition(ctx, client, active.Position.InstID, active.Position.PosSide)
+	position, err := refreshBinanceClosePosition(ctx, client, active.Position)
 	if err != nil {
 		if errors.Is(err, errPositionNotOpen) {
 			return active, true, nil
@@ -8413,7 +8465,7 @@ func fallbackBinanceMarketPositionClose(client binance.Client, active positionCl
 	} else if active.Partial {
 		return nil
 	}
-	position, err := currentBinanceOpenPosition(ctx, client, active.Position.InstID, active.Position.PosSide)
+	position, err := refreshBinanceClosePosition(ctx, client, active.Position)
 	if err != nil {
 		if errors.Is(err, errPositionNotOpen) {
 			return nil
@@ -8611,7 +8663,7 @@ func waitForBinancePositionClosePrice(ctx context.Context, client binance.Client
 		return position, positionClosePriceQuote{}, fmt.Errorf("unsupported Binance position close mode %q", mode)
 	}
 	return waitForPositionClosePrice(ctx, position, sample, func(ctx context.Context, position okx.Position) (okx.Position, error) {
-		return currentBinanceOpenPosition(ctx, client, position.InstID, position.PosSide)
+		return refreshBinanceClosePosition(ctx, client, position)
 	})
 }
 

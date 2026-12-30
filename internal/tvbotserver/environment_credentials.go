@@ -49,6 +49,9 @@ func normalizeCredentialEnvironment(raw, fallback string) string {
 }
 
 func (s *Server) okxCredentialStore(env string) *tvbotokx.CredentialStore {
+	if s.DisableOKX {
+		return nil
+	}
 	if normalizeCredentialEnvironment(env, tvbotconfig.EnvDemo) == tvbotconfig.EnvLive && s.OKXLiveCredentials != nil {
 		return s.OKXLiveCredentials
 	}

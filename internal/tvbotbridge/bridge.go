@@ -115,26 +115,14 @@ func (b *Bridge) WebhookTokenForUser(username, tokenNonce string) (string, bool)
 	if username == "" || tokenNonce == "" {
 		return "", false
 	}
-	scope, err := b.Tenants.ForUserScope(username)
-	if err != nil || scope.ConfigStore == nil {
-		return "", false
-	}
-	tradingCfg := scope.ConfigStore.Get().Trading
-	exchange := tvbottrading.NormalizeExchange(tradingCfg.TargetExchange)
-	if !tvbottrading.ValidTargetExchange(exchange) {
-		return "", false
-	}
-	tradeEnv := strings.ToLower(strings.TrimSpace(tradingCfg.TargetTradeEnv))
-	if tradeEnv != tvbottrading.TradeEnvDemo && tradeEnv != tvbottrading.TradeEnvLive {
-		tradeEnv = strings.ToLower(strings.TrimSpace(tradingCfg.Env))
-	}
-	if tradeEnv != tvbottrading.TradeEnvDemo && tradeEnv != tvbottrading.TradeEnvLive {
+	exchange, apiID, tradeEnv, ok := b.TradeTargetForUser(username)
+	if !ok {
 		return "", false
 	}
 	signal := tvbottrading.Signal{
 		TenantID:       username,
 		TargetExchange: exchange,
-		APIID:          strings.TrimSpace(tradingCfg.TargetAPIID),
+		APIID:          apiID,
 		TradeEnv:       tradeEnv,
 		TokenNonce:     tokenNonce,
 	}
@@ -173,24 +161,18 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 	if strings.TrimSpace(credentialsDir) == "" {
 		credentialsDir = cfg.TVBotDataPath
 	}
-	okxFile := filepath.Join(credentialsDir, "okx-credentials.json")
+
 	binanceFile := filepath.Join(credentialsDir, "binance-credentials.json")
 	gateFile := filepath.Join(credentialsDir, "gate-credentials.json")
 	// A caller that constructs Config manually without a unified directory may
 	// still opt into the legacy environment file locations.
 	if strings.TrimSpace(cfg.TVBotCredentialsDir) == "" {
-		if value := strings.TrimSpace(os.Getenv("OKX_CREDENTIALS_FILE")); value != "" {
-			okxFile = value
-		}
 		if value := strings.TrimSpace(os.Getenv("BINANCE_CREDENTIALS_FILE")); value != "" {
 			binanceFile = value
 		}
 		if value := strings.TrimSpace(os.Getenv("GATE_CREDENTIALS_FILE")); value != "" {
 			gateFile = value
 		}
-	}
-	if err := copyLegacyCredential(filepath.Join(cfg.TVBotLegacyCredentialsDir, "okx-credentials.json"), okxFile); err != nil {
-		return nil, err
 	}
 	if err := copyLegacyCredential(filepath.Join(cfg.TVBotLegacyCredentialsDir, "binance-credentials.json"), binanceFile); err != nil {
 		return nil, err
@@ -202,16 +184,13 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 	if configuredEnv != "live" {
 		configuredEnv = "demo"
 	}
-	okxDemoFile := environmentCredentialPath(okxFile, "demo")
-	okxLiveFile := environmentCredentialPath(okxFile, "live")
+
 	binanceDemoFile := environmentCredentialPath(binanceFile, "demo")
 	binanceLiveFile := environmentCredentialPath(binanceFile, "live")
 	gateDemoFile := environmentCredentialPath(gateFile, "demo")
 	gateLiveFile := environmentCredentialPath(gateFile, "live")
 	if configuredEnv == "live" {
-		if err := copyLegacyCredential(okxFile, okxLiveFile); err != nil {
-			return nil, err
-		}
+
 		if err := copyLegacyCredential(binanceFile, binanceLiveFile); err != nil {
 			return nil, err
 		}
@@ -219,9 +198,7 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 			return nil, err
 		}
 	} else {
-		if err := copyLegacyCredential(okxFile, okxDemoFile); err != nil {
-			return nil, err
-		}
+
 		if err := copyLegacyCredential(binanceFile, binanceDemoFile); err != nil {
 			return nil, err
 		}
@@ -229,28 +206,13 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 			return nil, err
 		}
 	}
-	okxInitial := tvbotokx.Credentials{}
+
 	binanceInitial := tvbotbinance.Credentials{}
 	gateInitial := tvbotgate.Credentials{}
 	if configuredEnv == "live" {
-		okxInitial = tvbotokx.Credentials{APIKey: secrets.OKXAPIKey, SecretKey: secrets.OKXSecretKey, Passphrase: secrets.OKXPassphrase}
+
 		binanceInitial = tvbotbinance.Credentials{APIKey: secrets.BinanceAPIKey, SecretKey: secrets.BinanceSecretKey}
 		gateInitial = tvbotgate.Credentials{APIKey: secrets.GateAPIKey, SecretKey: secrets.GateSecretKey}
-	}
-	okxCredentials, err := tvbotokx.NewCredentialStore(okxDemoFile, okxInitial)
-	if err != nil {
-		_ = orders.Close()
-		return nil, err
-	}
-	okxLiveCredentials, err := tvbotokx.NewCredentialStore(okxLiveFile, func() tvbotokx.Credentials {
-		if configuredEnv == "live" {
-			return tvbotokx.Credentials{APIKey: secrets.OKXAPIKey, SecretKey: secrets.OKXSecretKey, Passphrase: secrets.OKXPassphrase}
-		}
-		return tvbotokx.Credentials{}
-	}())
-	if err != nil {
-		_ = orders.Close()
-		return nil, err
 	}
 	binanceCredentials, err := tvbotbinance.NewCredentialStore(binanceDemoFile, binanceInitial)
 	if err != nil {
@@ -285,10 +247,10 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 	userCredentials, err := newUserCredentialResolver(
 		credentialsDir,
 		legacyOwner(cfg, secrets.AdminUser),
-		okxFile,
+		"",
 		binanceFile,
 		gateFile,
-		tvbotokx.Credentials{APIKey: secrets.OKXAPIKey, SecretKey: secrets.OKXSecretKey, Passphrase: secrets.OKXPassphrase},
+		tvbotokx.Credentials{},
 		tvbotbinance.Credentials{APIKey: secrets.BinanceAPIKey, SecretKey: secrets.BinanceSecretKey},
 		tvbotgate.Credentials{APIKey: secrets.GateAPIKey, SecretKey: secrets.GateSecretKey},
 		tvCfg.Trading.Env,
@@ -297,6 +259,7 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 		_ = orders.Close()
 		return nil, err
 	}
+	userCredentials.disableOKX = true
 	rootConfigStore := tvbotconfig.NewStore(cfg.TVBotConfigPath, tvCfg)
 	tenantDataPath := strings.TrimSpace(cfg.TVBotTenantDataPath)
 	if tenantDataPath == "" {
@@ -316,17 +279,16 @@ func New(cfg config.Config, appStore *store.Store, logger *slog.Logger, build tv
 		Orders:                   orders,
 		Token:                    tvbotsecurity.NewTokenService(secrets.TVTokenSecret),
 		Executor: tvbotserver.ExchangeExecutor{
-			OKX:         tvbotokx.Trader{CredentialProvider: okxCredentials, HTTPClient: &http.Client{Timeout: 15 * time.Second}, Logger: logger},
-			OKXLive:     tvbotokx.Trader{CredentialProvider: okxLiveCredentials, HTTPClient: &http.Client{Timeout: 15 * time.Second}, Logger: logger},
 			Binance:     tvbotbinance.Trader{CredentialProvider: binanceCredentials, HTTPClient: &http.Client{Timeout: 15 * time.Second}, Logger: logger},
 			BinanceLive: tvbotbinance.Trader{CredentialProvider: binanceLiveCredentials, HTTPClient: &http.Client{Timeout: 15 * time.Second}, Logger: logger},
 			Gate:        tvbotgate.Trader{CredentialProvider: gateCredentials, HTTPClient: &http.Client{Timeout: 15 * time.Second}, Logger: logger},
 			GateLive:    tvbotgate.Trader{CredentialProvider: gateLiveCredentials, HTTPClient: &http.Client{Timeout: 15 * time.Second}, Logger: logger},
 		},
-		OKXCredentials: okxCredentials, OKXLiveCredentials: okxLiveCredentials, BinanceCredentials: binanceCredentials, BinanceLiveCredentials: binanceLiveCredentials, GateCredentials: gateCredentials, GateLiveCredentials: gateLiveCredentials,
+		DisableOKX:         true,
+		BinanceCredentials: binanceCredentials, BinanceLiveCredentials: binanceLiveCredentials, GateCredentials: gateCredentials, GateLiveCredentials: gateLiveCredentials,
 		UserCredentialResolver: tenants,
 		TenantRouter:           tenants,
-		OKXHTTPClient:          &http.Client{Timeout: 15 * time.Second}, BinanceHTTPClient: &http.Client{Timeout: 15 * time.Second}, GateHTTPClient: &http.Client{Timeout: 15 * time.Second},
+		BinanceHTTPClient:      &http.Client{Timeout: 15 * time.Second}, GateHTTPClient: &http.Client{Timeout: 15 * time.Second},
 		AdminToken: secrets.AdminToken, AdminUser: secrets.AdminUser, AdminPass: secrets.AdminPassword,
 		Logger: logger, Upgrade: upgrade, BuildInfo: build,
 	}

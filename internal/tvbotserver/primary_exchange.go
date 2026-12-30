@@ -20,6 +20,9 @@ func (s *Server) primaryExchangeForConfig(cfg tvbotconfig.Config) string {
 		return ""
 	}
 	if rawTarget := strings.TrimSpace(cfg.Trading.TargetExchange); rawTarget != "" {
+		if s.DisableOKX && tvbottrading.NormalizeExchange(rawTarget) == tvbottrading.ExchangeOKX {
+			return ""
+		}
 		if exchange := tvbottrading.NormalizeExchange(rawTarget); tvbottrading.ValidTargetExchange(exchange) {
 			return exchange
 		}
@@ -51,7 +54,7 @@ func (s *Server) anyExchangeConfigured() bool {
 }
 
 func (s *Server) exchangeConfiguredInEnvironment(exchange, env string) bool {
-	if s == nil {
+	if s == nil || (s.DisableOKX && tvbottrading.NormalizeExchange(exchange) == tvbottrading.ExchangeOKX) {
 		return false
 	}
 	env = strings.ToLower(strings.TrimSpace(env))
@@ -117,6 +120,11 @@ func nonPrimaryExchangeError(primary, exchange string) error {
 }
 
 func (s *Server) requirePrimaryExchange(cfg tvbotconfig.Config, exchange string) error {
+	target := strings.TrimSpace(cfg.Trading.TargetExchange)
+	if s.DisableOKX && (tvbottrading.NormalizeExchange(exchange) == tvbottrading.ExchangeOKX ||
+		(target != "" && tvbottrading.NormalizeExchange(target) == tvbottrading.ExchangeOKX)) {
+		return fmt.Errorf("OKX is not supported in this version")
+	}
 	if s.isPrimaryExchange(cfg, exchange) {
 		return nil
 	}

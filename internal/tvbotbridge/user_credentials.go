@@ -16,6 +16,7 @@ import (
 )
 
 type userCredentialResolver struct {
+	disableOKX        bool
 	root              string
 	legacyOwner       string
 	legacyOKXPath     string
@@ -86,8 +87,10 @@ func (r *userCredentialResolver) ForUser(username string) (tvbotserver.UserCrede
 		return demo
 	}
 	if isLegacyOwner {
-		if err := copyLegacyCredential(r.legacyOKXPath, legacyEnvPath(okxDemoPath, okxLivePath)); err != nil {
-			return tvbotserver.UserCredentials{}, err
+		if !r.disableOKX {
+			if err := copyLegacyCredential(r.legacyOKXPath, legacyEnvPath(okxDemoPath, okxLivePath)); err != nil {
+				return tvbotserver.UserCredentials{}, err
+			}
 		}
 		if err := copyLegacyCredential(r.legacyBinancePath, legacyEnvPath(binanceDemoPath, binanceLivePath)); err != nil {
 			return tvbotserver.UserCredentials{}, err
@@ -96,8 +99,10 @@ func (r *userCredentialResolver) ForUser(username string) (tvbotserver.UserCrede
 			return tvbotserver.UserCredentials{}, err
 		}
 	} else {
-		if err := copyLegacyCredential(legacyOKXPath, legacyEnvPath(okxDemoPath, okxLivePath)); err != nil {
-			return tvbotserver.UserCredentials{}, err
+		if !r.disableOKX {
+			if err := copyLegacyCredential(legacyOKXPath, legacyEnvPath(okxDemoPath, okxLivePath)); err != nil {
+				return tvbotserver.UserCredentials{}, err
+			}
 		}
 		if err := copyLegacyCredential(legacyBinancePath, legacyEnvPath(binanceDemoPath, binanceLivePath)); err != nil {
 			return tvbotserver.UserCredentials{}, err
@@ -107,13 +112,17 @@ func (r *userCredentialResolver) ForUser(username string) (tvbotserver.UserCrede
 		}
 	}
 
-	okxCredentials, err := tvbotokx.NewCredentialStore(okxDemoPath, tvbotokx.Credentials{})
-	if err != nil {
-		return tvbotserver.UserCredentials{}, err
-	}
-	okxLiveCredentials, err := tvbotokx.NewCredentialStore(okxLivePath, tvbotokx.Credentials{})
-	if err != nil {
-		return tvbotserver.UserCredentials{}, err
+	var okxCredentials, okxLiveCredentials *tvbotokx.CredentialStore
+	if !r.disableOKX {
+		var err error
+		okxCredentials, err = tvbotokx.NewCredentialStore(okxDemoPath, tvbotokx.Credentials{})
+		if err != nil {
+			return tvbotserver.UserCredentials{}, err
+		}
+		okxLiveCredentials, err = tvbotokx.NewCredentialStore(okxLivePath, tvbotokx.Credentials{})
+		if err != nil {
+			return tvbotserver.UserCredentials{}, err
+		}
 	}
 	binanceCredentials, err := tvbotbinance.NewCredentialStore(binanceDemoPath, tvbotbinance.Credentials{})
 	if err != nil {
@@ -140,8 +149,10 @@ func (r *userCredentialResolver) ForUser(username string) (tvbotserver.UserCrede
 			binanceInitialStore = binanceLiveCredentials
 			gateInitialStore = gateLiveCredentials
 		}
-		if err := seedInitialOKX(okxInitialStore, r.initialOKX); err != nil {
-			return tvbotserver.UserCredentials{}, err
+		if !r.disableOKX {
+			if err := seedInitialOKX(okxInitialStore, r.initialOKX); err != nil {
+				return tvbotserver.UserCredentials{}, err
+			}
 		}
 		if err := seedInitialBinance(binanceInitialStore, r.initialBinance); err != nil {
 			return tvbotserver.UserCredentials{}, err
@@ -195,13 +206,17 @@ func (r *userCredentialResolver) ReadOnlyForUser(username string) (tvbotserver.U
 	if isLegacyOwner && r.legacyEnv == "live" {
 		okxLiveInitial, binanceLiveInitial, gateLiveInitial = r.initialOKX, r.initialBinance, r.initialGate
 	}
-	okxDemo, err := tvbotokx.NewCredentialStore(pathFor(r.legacyOKXPath, "demo", "okx-credentials-demo.json"), okxDemoInitial)
-	if err != nil {
-		return tvbotserver.UserCredentials{}, err
-	}
-	okxLive, err := tvbotokx.NewCredentialStore(pathFor(r.legacyOKXPath, "live", "okx-credentials-live.json"), okxLiveInitial)
-	if err != nil {
-		return tvbotserver.UserCredentials{}, err
+	var okxDemo, okxLive *tvbotokx.CredentialStore
+	if !r.disableOKX {
+		var err error
+		okxDemo, err = tvbotokx.NewCredentialStore(pathFor(r.legacyOKXPath, "demo", "okx-credentials-demo.json"), okxDemoInitial)
+		if err != nil {
+			return tvbotserver.UserCredentials{}, err
+		}
+		okxLive, err = tvbotokx.NewCredentialStore(pathFor(r.legacyOKXPath, "live", "okx-credentials-live.json"), okxLiveInitial)
+		if err != nil {
+			return tvbotserver.UserCredentials{}, err
+		}
 	}
 	binanceDemo, err := tvbotbinance.NewCredentialStore(pathFor(r.legacyBinancePath, "demo", "binance-credentials-demo.json"), binanceDemoInitial)
 	if err != nil {

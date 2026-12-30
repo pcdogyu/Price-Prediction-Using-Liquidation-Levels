@@ -22,7 +22,7 @@ func TestTVBotUSDTBalanceLayoutAndWindowButtons(t *testing.T) {
 		`.analysis-usdt-chart-card`,
 		`.global-exchange-switch`,
 		`.global-exchange-switch button:disabled`,
-		`data-global-exchange="okx"`,
+		`const positionExchanges = ["binance", "gate"]`,
 		`data-global-exchange="binance"`,
 		`data-global-exchange="gate"`,
 		`<option value="gate">Gate</option>`,

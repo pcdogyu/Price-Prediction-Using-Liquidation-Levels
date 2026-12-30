@@ -133,45 +133,6 @@ func runBybit(ctx context.Context, symbols []string, sink LiquidationSink, h *He
 	}
 }
 
-func runOKX(ctx context.Context, symbols []string, sink LiquidationSink, h *HealthRegistry) error {
-	ctVal := map[string]float64{"BTCUSDT": .01, "ETHUSDT": .1}
-	for _, symbol := range symbols {
-		var meta struct {
-			Data []map[string]string `json:"data"`
-		}
-		if newHTTP().get(ctx, "https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId="+okxSymbol(symbol), &meta) == nil && len(meta.Data) > 0 {
-			if value := f(meta.Data[0]["ctVal"]); value > 0 {
-				ctVal[symbol] = value
-			}
-		}
-	}
-	c, e := dial(ctx, "wss://ws.okx.com/ws/v5/public")
-	if e != nil {
-		return e
-	}
-	defer c.Close()
-	args := make([]map[string]string, 0, len(symbols))
-	for _, s := range symbols {
-		args = append(args, map[string]string{"channel": "liquidation-orders", "instType": "SWAP", "instId": okxSymbol(s)})
-	}
-	if e = c.WriteJSON(map[string]any{"op": "subscribe", "args": args}); e != nil {
-		return e
-	}
-	h.Touch("okx_liquidations", .9)
-	for {
-		_, b, e := c.ReadMessage()
-		if e != nil {
-			return e
-		}
-		for _, ev := range parseOKXLiquidations(b, symbols, ctVal) {
-			if e = sink(ctx, ev); e != nil {
-				return e
-			}
-			h.Touch("okx_liquidations", .9)
-		}
-	}
-}
-
 func parseBinanceLiquidation(b []byte, symbols []string) (domain.LiquidationEvent, bool) {
 	var envelope map[string]json.RawMessage
 	if json.Unmarshal(b, &envelope) != nil {

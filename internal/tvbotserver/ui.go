@@ -180,7 +180,7 @@ const tvbotLoginHTML = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TV OKX Bot 登录</title>
+  <title>TV Trading Bot 登录</title>
   <style>
     :root {
       color-scheme: light;
@@ -316,7 +316,7 @@ const tvbotLoginHTML = `<!doctype html>
 </head>
 <body>
   <main>
-    <div class="brand"><span class="logo">TV</span><span>OKX Bot</span></div>
+    <div class="brand"><span class="logo">TV</span><span>Trading Bot</span></div>
     <form method="post" action="/tvbot/login" autocomplete="on">
       <h1>管理员登录</h1>
       {{ERROR}}
@@ -335,7 +335,7 @@ const tvbotHTML = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TV OKX Bot</title>
+  <title>TV Trading Bot</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -2325,8 +2325,7 @@ const tvbotHTML = `<!doctype html>
   <main>
     <div class="tvbot-page-toolbar">
       <div class="global-exchange-switch" role="group" aria-label="全局交易所">
-        <button type="button" data-global-exchange="okx" aria-selected="true">OKX</button>
-        <button type="button" data-global-exchange="binance">Binance</button>
+        <button type="button" data-global-exchange="binance" aria-selected="true">Binance</button>
         <button type="button" data-global-exchange="gate">Gate</button>
       </div>
     </div>
@@ -2362,7 +2361,7 @@ const tvbotHTML = `<!doctype html>
         </div>
       </div>
       <div class="dashboard-balance-grid">
-        <div class="balance-chart-card" data-exchange-view="okx">
+        <div class="balance-chart-card" data-exchange-view="okx" hidden>
           <div class="section-head" style="margin-bottom:8px">
             <h3>OKX USDT 余额</h3>
             <span class="muted" id="overview-okx-status">-</span>
@@ -2475,7 +2474,7 @@ const tvbotHTML = `<!doctype html>
             <option value="demo">模拟盘</option>
             <option value="live">实盘</option>
           </select></label>
-          <span class="exchange-summary" id="position-exchange-summary">OKX / Binance USDⓈ-M</span>
+          <span class="exchange-summary" id="position-exchange-summary">Binance USDⓈ-M / Gate.io</span>
           <span class="position-sync-indicator" id="position-sync-indicator" data-status="syncing" role="status" aria-label="持仓同步中" title="持仓同步中"></span>
           <button class="btn danger" type="button" id="close-all-positions" disabled>一键平仓</button>
           <button class="btn primary" type="button" id="refresh-positions">刷新持仓</button>
@@ -2555,7 +2554,7 @@ const tvbotHTML = `<!doctype html>
         </div>
       </div>
       <div class="analysis-balance-grid">
-        <div class="balance-chart-card exchange-balance-card" data-exchange-view="okx">
+        <div class="balance-chart-card exchange-balance-card" data-exchange-view="okx" hidden>
           <div class="section-head" style="margin-bottom:0">
             <h3>OKX 订单</h3>
             <span class="muted" id="analysis-okx-balance-status">-</span>
@@ -2790,8 +2789,7 @@ const tvbotHTML = `<!doctype html>
         <div>
           <h2>API Key</h2>
           <div class="exchange-tabs" id="api-key-exchange-tabs">
-            <button type="button" data-api-key-exchange="okx" aria-selected="true">OKX</button>
-            <button type="button" data-api-key-exchange="binance">Binance</button>
+            <button type="button" data-api-key-exchange="binance" aria-selected="true">Binance</button>
             <button type="button" data-api-key-exchange="gate">Gate.io</button>
           </div>
         </div>
@@ -2808,9 +2806,9 @@ const tvbotHTML = `<!doctype html>
             <label class="check"><input id="key-active" type="checkbox">设为交易 API</label>
           </div>
           <div class="grid api-key-inputs">
-            <label id="key-api-label">OKX API Key<input id="key-api" autocomplete="off" spellcheck="false"></label><!-- Binance API Key -->
-            <label id="key-secret-label">OKX Secret Key<input id="key-secret" type="password" autocomplete="new-password" spellcheck="false"></label>
-            <label id="key-passphrase-label">OKX Passphrase<input id="key-passphrase" type="password" autocomplete="new-password" spellcheck="false"></label>
+            <label id="key-api-label">Binance API Key<input id="key-api" autocomplete="off" spellcheck="false"></label>
+            <label id="key-secret-label">Binance Secret Key<input id="key-secret" type="password" autocomplete="new-password" spellcheck="false"></label>
+            <label hidden id="key-passphrase-label">Passphrase<input id="key-passphrase" type="password" autocomplete="new-password" spellcheck="false"></label>
           </div>
           <div class="actions api-key-actions">
             <button class="btn success" type="button" id="test-api-keys">测试 API</button>
@@ -2831,7 +2829,7 @@ const tvbotHTML = `<!doctype html>
       <div class="section-head">
         <h2>币对配置</h2>
         <div class="symbol-controls">
-        <label>交易所<select id="symbol-exchange"><option value="okx">OKX</option><option value="binance">Binance</option><option value="gate">Gate</option></select></label>
+        <label>交易所<select id="symbol-exchange"><option value="binance">Binance</option><option value="gate">Gate</option></select></label>
           <label>环境<select id="symbol-env"><option value="live">实盘</option><option value="demo">模拟</option></select></label>
           <label>交易范围<select id="symbol-turnover-scope"><option value="top5">成交量前 5</option><option value="top10">成交量前 10</option><option value="top20">成交量前 20</option><option value="top50">成交量前 50</option><option value="top100">成交量前 100</option><option value="top200">成交量前 200</option><option value="top500">成交量前 500</option><option value="all">全部</option></select></label>
           <label class="symbol-search-label"><span id="symbol-search-label-text">搜索成交量前 100 币对</span><input id="symbol-search" autocomplete="off" spellcheck="false" placeholder="例如 BTC"></label>
@@ -2866,7 +2864,6 @@ const tvbotHTML = `<!doctype html>
         <label>监听地址<input id="cfg-addr" autocomplete="off"></label>
         <label>数据文件<input id="cfg-data-file" autocomplete="off"></label>
         <label>SQLite 数据库<input id="cfg-database-file" autocomplete="off"></label>
-        <label>OKX Base URL<input id="cfg-base-url" autocomplete="off"></label>
         <label>Binance Base URL<input id="cfg-binance-base-url" autocomplete="off"></label>
         <label>Binance Demo Base URL<input id="cfg-binance-demo-base-url" autocomplete="off"></label>
         <label>Gate Base URL<input id="cfg-gate-base-url" autocomplete="off"></label>
@@ -2967,7 +2964,7 @@ const tvbotHTML = `<!doctype html>
           <div id="order-pyramid-levels" class="grid two" style="margin-top:10px"></div>
         </div>
       </div>
-      <div class="muted" style="margin-top:10px">按各交易所、各交易环境的 24 小时交易额排名过滤新开仓，适用于 OKX 和 Binance；平仓不受影响。点击“保存下单设置”后生效。</div>
+      <div class="muted" style="margin-top:10px">按各交易所、各交易环境的 24 小时交易额排名过滤新开仓，适用于 Binance 和 Gate.io；平仓不受影响。点击“保存下单设置”后生效。</div>
       <table style="margin-top:14px">
         <tbody id="order-settings-preview"></tbody>
       </table>
@@ -2981,7 +2978,7 @@ const tvbotHTML = `<!doctype html>
       <div class="split">
         <div class="grid two">
           <label>Webhook URL<input id="template-webhook-url" readonly></label>
-          <label>下单去向<select id="tpl-target-exchange"><option value="okx">OKX</option><option value="binance">Binance USDⓈ-M</option><option value="gate">Gate Futures</option></select></label>
+          <label>下单去向<select id="tpl-target-exchange"><option value="binance">Binance USDⓈ-M</option><option value="gate">Gate Futures</option></select></label>
           <label>交易环境<select id="tpl-trade-env"><option value="demo">模拟</option><option value="live">实盘</option></select></label>
           <label>交易 API<select id="tpl-api-id"></select></label>
           <label>币对<input id="tpl-coinpair" list="tpl-coinpair-list" autocomplete="off" spellcheck="false" placeholder="跟随 TradingView ({{ticker}})"><datalist id="tpl-coinpair-list"></datalist></label>
@@ -3032,7 +3029,6 @@ const tvbotHTML = `<!doctype html>
           </select>
           <select class="order-source-filter" id="order-source-filter" aria-label="筛选信号来源">
             <option value="">全部信号来源</option>
-            <option value="okx">OKX</option>
             <option value="binance">Binance</option>
             <option value="gate">Gate</option>
           </select>
@@ -3223,12 +3219,12 @@ const tvbotHTML = `<!doctype html>
       apiKeysByEnvironment: { demo: { okx: null, binance: null, gate: null }, live: { okx: null, binance: null, gate: null } },
       exchangeAvailabilityReady: false,
       apiKeyEnv: "demo",
-      apiKeyExchange: "okx",
+      apiKeyExchange: "binance",
       selectedAPIID: "",
       selectedAPIIDs: { okx: "", binance: "", gate: "" },
       apiKeyTest: null,
       apiKeyTestID: "",
-      apiKeyTestExchange: "okx",
+      apiKeyTestExchange: "binance",
       apiKeyTestEnv: "demo",
       apiKeyTestStale: false,
       apiKeyTestError: null,
@@ -3254,7 +3250,7 @@ const tvbotHTML = `<!doctype html>
       analysis: null,
       analysisFills: [],
       analysisError: "",
-      selectedExchange: "okx",
+      selectedExchange: "binance",
       analysisTradePage: 1,
       analysisTradeAggregate: false,
       exchangeOrders: [],
@@ -3359,7 +3355,7 @@ const tvbotHTML = `<!doctype html>
       { tab: "menuSettings", label: "菜单设置", locked: true },
       { tab: "upgrade", label: "升级" }
     ];
-    const positionExchanges = ["okx", "binance", "gate"];
+    const positionExchanges = ["binance", "gate"];
     const globalExchangeStorageKey = "tvbot.selectedExchange";
     const apiKeyPageStorageKey = "tvbot.apiKeyPage.v1";
     const positionSnapshotStorageKey = "tvbot.positionSnapshot.v1";
@@ -3785,21 +3781,26 @@ const tvbotHTML = `<!doctype html>
       return "OKX";
     }
 
+    function selectableExchange(value) {
+      const exchange = normalizeExchange(value);
+      return positionExchanges.includes(exchange) ? exchange : "binance";
+    }
+
     function storedSelectedExchange() {
       try {
-        return normalizeExchange(window.localStorage.getItem(globalExchangeStorageKey) || "okx");
+        return selectableExchange(window.localStorage.getItem(globalExchangeStorageKey));
       } catch (_) {
-        return "okx";
+        return "binance";
       }
     }
 
     function activeExchange() {
-      return normalizeExchange(state.selectedExchange || "okx");
+      return selectableExchange(state.selectedExchange);
     }
 
     function initialExchangeSelection() {
       const requested = new URLSearchParams(window.location.search).get("exchange");
-      return requested ? normalizeExchange(requested) : storedSelectedExchange();
+      return requested ? selectableExchange(requested) : storedSelectedExchange();
     }
 
     function requestedPositionEnvironment() {
@@ -3844,7 +3845,7 @@ const tvbotHTML = `<!doctype html>
       const configuredExchange = String(trading.target_exchange || "").trim();
       const configuredEnvironment = String(trading.target_trade_env || trading.env || "").trim();
       return {
-        exchange: configuredExchange ? normalizeExchange(configuredExchange) : activeExchange(),
+        exchange: configuredExchange ? selectableExchange(configuredExchange) : activeExchange(),
         env: normalizeTradeEnvironment(configuredEnvironment)
       };
     }
@@ -3866,6 +3867,7 @@ const tvbotHTML = `<!doctype html>
       if (rawTarget) {
         const explicit = normalizeExchange(rawTarget);
         if (positionExchanges.includes(explicit)) return explicit;
+        return "";
       }
       const configured = positionExchanges.filter((exchange) => {
         return ["demo", "live"].some((env) => {
@@ -3970,7 +3972,7 @@ const tvbotHTML = `<!doctype html>
       }
       const env = positionEnvironment();
       if (!state.exchangeAvailabilityReady || !apiKeyStatusLoaded(selected, env) || exchangeConfiguredForCurrentEnvironment(selected)) return selected;
-      const fallback = ["okx", "binance", "gate"].find((exchange) => apiKeyStatusLoaded(exchange, env) && exchangeConfiguredForCurrentEnvironment(exchange));
+      const fallback = ["binance", "gate"].find((exchange) => apiKeyStatusLoaded(exchange, env) && exchangeConfiguredForCurrentEnvironment(exchange));
       if (!fallback) return selected;
       state.selectedExchange = fallback;
       try {
@@ -6105,7 +6107,7 @@ const tvbotHTML = `<!doctype html>
       const trading = state.config && state.config.trading ? state.config.trading : {};
       $("metric-env").textContent = configLoaded ? tradeEnvironmentLabel(trading.env) : configStatus;
       $("metric-api-keys").textContent = configuredAPIExchangeSummary();
-      $("metric-api-keys").title = ["okx", "binance", "gate"].map((exchange) => {
+      $("metric-api-keys").title = ["binance", "gate"].map((exchange) => {
         const status = apiKeyStatusForEnv(exchange, state.apiKeyEnv);
         return status && status.error && status.error_code !== "not_configured" ? exchangeLabel(exchange) + ": " + status.error : "";
       }).filter(Boolean).join("\n");
@@ -6211,7 +6213,7 @@ const tvbotHTML = `<!doctype html>
     }
 
     function renderDashboardOrderStats() {
-      ["okx", "binance", "gate"].forEach((exchange) => {
+      ["binance", "gate"].forEach((exchange) => {
         const prefix = "overview-" + exchange;
         const status = $(prefix + "-order-stats-status");
         const fields = ["net-pnl", "win-rate", "profit-factor", "payoff-ratio", "trades", "turnover", "fees", "position-count", "position-upl"];
@@ -6270,7 +6272,6 @@ const tvbotHTML = `<!doctype html>
         ["服务地址", state.config.server ? state.config.server.addr : "-"],
         ["数据文件", state.config.data_file],
         ["SQLite 数据库", state.config.database_file],
-        ["OKX Base URL", t.base_url],
         ["Binance Base URL", t.binance_base_url],
         ["Binance Demo Base URL", t.binance_demo_base_url],
         ["Gate Base URL", t.gate_base_url],
@@ -6298,7 +6299,7 @@ const tvbotHTML = `<!doctype html>
     function renderBalanceOverview() {
       renderGlobalExchangeSwitch();
       updateDashboardBalanceWindowButtons();
-      ["okx", "binance", "gate"].forEach((exchange) => {
+      ["binance", "gate"].forEach((exchange) => {
         const item = balanceOverviewExchange(exchange);
         const prefix = "overview-" + exchange;
         const label = exchangeLabel(exchange);
@@ -6346,7 +6347,6 @@ const tvbotHTML = `<!doctype html>
       $("cfg-addr").value = cfg.server && cfg.server.addr ? cfg.server.addr : "";
       $("cfg-data-file").value = cfg.data_file || "";
       $("cfg-database-file").value = cfg.database_file || "";
-      $("cfg-base-url").value = trading.base_url || "";
       $("cfg-binance-base-url").value = trading.binance_base_url || "";
       $("cfg-binance-demo-base-url").value = trading.binance_demo_base_url || "";
       $("cfg-gate-base-url").value = trading.gate_base_url || "";
@@ -6364,11 +6364,8 @@ const tvbotHTML = `<!doctype html>
     function renderSymbols() {
       syncSymbolExchangeSelector(ensureSelectedExchangeAvailable());
       const data = state.symbols || {};
-      const okxCatalog = data.okx || {};
       const binanceCatalog = data.binance || {};
       const gateCatalog = data.gate || {};
-      const okxLive = okxCatalog.live || {};
-      const okxDemo = okxCatalog.demo || {};
       const binanceLive = binanceCatalog.live || {};
       const binanceDemo = binanceCatalog.demo || {};
       const gateLive = gateCatalog.live || {};
@@ -6376,8 +6373,8 @@ const tvbotHTML = `<!doctype html>
       const configured = data.symbols || {};
       const keyword = currentSymbolSearchKeyword();
       const rows = sortedSymbolRows(filteredSymbolRows());
-      $("symbol-live-count").textContent = asText(symbolSetCount(okxLive) + symbolSetCount(binanceLive) + symbolSetCount(gateLive));
-      $("symbol-demo-count").textContent = asText(symbolSetCount(okxDemo) + symbolSetCount(binanceDemo) + symbolSetCount(gateDemo));
+      $("symbol-live-count").textContent = asText(symbolSetCount(binanceLive) + symbolSetCount(gateLive));
+      $("symbol-demo-count").textContent = asText(symbolSetCount(binanceDemo) + symbolSetCount(gateDemo));
       $("symbol-configured-count").textContent = asText(Object.keys(configured).length);
       $("symbol-visible-count").textContent = asText(rows.length);
       renderMarketTurnoverScope();
@@ -6385,8 +6382,6 @@ const tvbotHTML = `<!doctype html>
       renderTableStructure("symbols");
       const errors = [];
       if (state.symbolsError) errors.push(state.symbolsError);
-      collectSymbolSetErrors(errors, "OKX 实盘", okxLive);
-      collectSymbolSetErrors(errors, "OKX 模拟", okxDemo);
       collectSymbolSetErrors(errors, "Binance 实盘", binanceLive);
       collectSymbolSetErrors(errors, "Binance 模拟", binanceDemo);
       collectSymbolSetErrors(errors, "Gate 实盘", gateLive);
@@ -6444,7 +6439,6 @@ const tvbotHTML = `<!doctype html>
 
     function filteredSymbolRows() {
       const data = state.symbols || {};
-      const okxCatalog = data.okx || {};
       const binanceCatalog = data.binance || {};
       const gateCatalog = data.gate || {};
       const exchangeFilter = $("symbol-exchange") ? normalizeExchange($("symbol-exchange").value) : activeExchange();
@@ -6453,8 +6447,6 @@ const tvbotHTML = `<!doctype html>
       const terms = symbolSearchTerms(currentSymbolSearchKeyword());
       const configuredLookup = configuredSymbolMap();
       const groups = [
-        { exchange: "okx", exchangeLabel: "OKX", env: "live", envLabel: "实盘", set: okxCatalog.live || {} },
-        { exchange: "okx", exchangeLabel: "OKX", env: "demo", envLabel: "模拟", set: okxCatalog.demo || {} },
         { exchange: "binance", exchangeLabel: "Binance", env: "live", envLabel: "实盘", set: binanceCatalog.live || {} },
         { exchange: "binance", exchangeLabel: "Binance", env: "demo", envLabel: "模拟", set: binanceCatalog.demo || {} },
         { exchange: "gate", exchangeLabel: "Gate", env: "live", envLabel: "实盘", set: gateCatalog.live || {} },
@@ -6915,7 +6907,7 @@ const tvbotHTML = `<!doctype html>
         ["币对 Gamma<0", gammaNegativePolicyLabel(selectedGammaNegativePolicy())],
         ["Gamma Flip 保护", $("gamma-flip-guard-enabled").checked ? ("观望 " + asText($("gamma-flip-near-pct").value) + "% / 连续确认 " + asText($("gamma-flip-confirm-samples").value) + " 个样本") : "关闭"],
         [orderType === "limit" ? "多单限价单价格" : "市价单估算价格", orderType === "limit" ? "TradingView 当前价格 x " + asText($("order-long-multiplier").value) : "TradingView 当前价格"],
-        [orderType === "limit" ? "空单限价单价格" : "OKX 下单价格", orderType === "limit" ? "TradingView 当前价格 x " + asText($("order-short-multiplier").value) : "市价"],
+        [orderType === "limit" ? "空单限价单价格" : "交易所下单价格", orderType === "limit" ? "TradingView 当前价格 x " + asText($("order-short-multiplier").value) : "市价"],
         ["固定止盈止损", asText($("order-tp").value) + "% / " + asText($("order-sl").value) + "%"],
         ["移动止损", asText($("order-trailing").value) + "%"]
       ];
@@ -7103,7 +7095,7 @@ const tvbotHTML = `<!doctype html>
     function apiDisplayName(id, exchange, env) {
       const apiID = String(id || "").trim();
       if (!apiID) return "-";
-      const account = selectedAPIAccount(apiID, exchange, env) || selectedAPIAccount(apiID, "okx", env) || selectedAPIAccount(apiID, "binance", env) || selectedAPIAccount(apiID, "gate", env);
+      const account = selectedAPIAccount(apiID, exchange, env) || selectedAPIAccount(apiID, "binance", env) || selectedAPIAccount(apiID, "gate", env);
       return account && account.name ? account.name : apiID;
     }
 
@@ -7123,7 +7115,7 @@ const tvbotHTML = `<!doctype html>
 
     function renderTemplateAPIs() {
       syncTemplateTargetExchange();
-      const exchange = $("tpl-target-exchange") ? normalizeExchange($("tpl-target-exchange").value) : "okx";
+      const exchange = $("tpl-target-exchange") ? normalizeExchange($("tpl-target-exchange").value) : activeExchange();
       const env = templateTradeEnv();
       const status = apiKeyStatusForEnv(exchange, env);
       const options = apiAccounts(exchange, env).map((account) => '<option value="' + escapeHTML(account.id) + '">' + escapeHTML(account.id + (account.name ? " - " + account.name : "") + (account.active ? " (交易)" : "")) + '</option>');
@@ -7189,7 +7181,7 @@ const tvbotHTML = `<!doctype html>
 
     function templatePageURLFromButton(button) {
       const params = new URLSearchParams();
-      params.set("target_exchange", normalizeExchange(button.dataset.templateExchange || "okx"));
+      params.set("target_exchange", selectableExchange(button.dataset.templateExchange));
       params.set("trade_env", button.dataset.templateEnv === "live" ? "live" : "demo");
       params.set("coinpair", String(button.dataset.templateSymbol || "").trim());
       params.set("direction", "both");
@@ -8940,7 +8932,7 @@ const tvbotHTML = `<!doctype html>
     function renderAnalysisBalanceAccountSelectors() {
       const env = positionEnvironment();
       if (!state.analysisBalanceAPIIDs[env]) state.analysisBalanceAPIIDs[env] = { okx: "", binance: "", gate: "" };
-      ["okx", "binance", "gate"].forEach((exchange) => {
+      ["binance", "gate"].forEach((exchange) => {
         const select = $("analysis-" + exchange + "-account");
         if (!select) return;
         const status = apiKeyStatusForEnv(exchange, env);
@@ -9851,7 +9843,7 @@ const tvbotHTML = `<!doctype html>
     }
 
     function orderCanRetry(order) {
-      return !!(order && order.signal_id && order.can_retry && !unsupportedOKXInstrumentMessage(order));
+      return !!(order && order.signal_id && order.can_retry && normalizeExchange(order.target_exchange) !== "okx" && !unsupportedOKXInstrumentMessage(order));
     }
 
     function isManualValueAreaAdd(order) {
@@ -10132,7 +10124,6 @@ const tvbotHTML = `<!doctype html>
         trading: {
           env: $("cfg-env").value,
           allow_live_trading: $("cfg-live").checked,
-          base_url: $("cfg-base-url").value.trim(),
           binance_base_url: $("cfg-binance-base-url").value.trim(),
           binance_demo_base_url: $("cfg-binance-demo-base-url").value.trim(),
           gate_base_url: $("cfg-gate-base-url").value.trim(),
@@ -10534,7 +10525,7 @@ const tvbotHTML = `<!doctype html>
       const params = new URLSearchParams(location.search);
       const symbol = String(params.get("coinpair") || "").trim();
       if (!symbol) return;
-      $("tpl-target-exchange").value = normalizeExchange(params.get("target_exchange") || "okx");
+      $("tpl-target-exchange").value = selectableExchange(params.get("target_exchange") || activeExchange());
       $("tpl-trade-env").value = params.get("trade_env") === "live" ? "live" : "demo";
       $("tpl-direction").value = ["both", "long", "short"].includes(params.get("direction")) ? params.get("direction") : "both";
       $("tpl-price-source").value = ["close", "high", "low"].includes(params.get("price_source")) ? params.get("price_source") : "close";
@@ -10874,7 +10865,7 @@ const tvbotHTML = `<!doctype html>
         const exchange = activeExchange();
         const status = apiKeyStatus(exchange);
         const body = status && status.active_id ? { exchange: exchange, api_id: status.active_id } : { exchange: exchange };
-        const result = await api("/tvbot/check-okx", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const result = await api("/tvbot/check-exchange", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         $("okx-output").textContent = JSON.stringify(result, null, 2);
       } catch (err) {
         $("okx-output").textContent = err.message;
@@ -11117,7 +11108,7 @@ const tvbotHTML = `<!doctype html>
         setPositionEnvironment(event.target.value).catch((err) => toast(err.message));
       });
     }
-    ["okx", "binance", "gate"].forEach((exchange) => {
+    ["binance", "gate"].forEach((exchange) => {
       const select = $("analysis-" + exchange + "-account");
       if (!select) return;
       select.addEventListener("change", () => {

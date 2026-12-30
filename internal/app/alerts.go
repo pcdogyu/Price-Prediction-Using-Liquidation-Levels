@@ -774,7 +774,11 @@ func (rtm *alertRuntime) webhookTask(signal domain.TradeSignal, key string, prio
 				queued.WebhookValueAreaStartMinute = &start
 				queued.WebhookValueAreaEndMinute = &end
 			}
-			payload, err := build(queued, rtm.serviceConfig())
+			cfg, err := rtm.serviceConfig()
+			if err != nil {
+				return "", err
+			}
+			payload, err := build(queued, cfg)
 			if err != nil {
 				return "", err
 			}
@@ -783,10 +787,14 @@ func (rtm *alertRuntime) webhookTask(signal domain.TradeSignal, key string, prio
 	}
 }
 
-func (rtm *alertRuntime) serviceConfig() config.Config {
+func (rtm *alertRuntime) serviceConfig() (config.Config, error) {
 	cfg := rtm.webhookConfig
 	if rtm.service != nil {
-		if target, ok := rtm.service.webhookTargetForTenant(rtm.tenantID); ok {
+		target, err := rtm.service.webhookTargetForTenant(rtm.tenantID)
+		if err != nil {
+			return config.Config{}, err
+		}
+		if target.Exchange != "" {
 			cfg.SteadyWebhookTargetExchange = target.Exchange
 			cfg.SteadyWebhookAPIID = target.APIID
 			cfg.SteadyWebhookTradeEnv = target.TradeEnv
@@ -795,7 +803,7 @@ func (rtm *alertRuntime) serviceConfig() config.Config {
 			}
 		}
 	}
-	return cfg
+	return cfg, nil
 }
 
 type manualTriggerResult struct {
@@ -858,8 +866,11 @@ func (rtm *alertRuntime) triggerWebhook(ctx context.Context, recordType, recordI
 	if signal.Symbol == "" || signal.ReferencePrice <= 0 {
 		return manualTriggerResult{}, errors.New("record has no valid symbol or reference price")
 	}
+	cfg, err := rtm.serviceConfig()
+	if err != nil {
+		return manualTriggerResult{}, err
+	}
 	var payloads [][]byte
-	var err error
 	manualAdd := false
 	if signal.Kind == domain.SignalValueArea && signal.PositionEffect == "close" {
 		var payload []byte
@@ -867,19 +878,19 @@ func (rtm *alertRuntime) triggerWebhook(ctx context.Context, recordType, recordI
 		// back to a same-direction opening order when no opposite position
 		// exists. Automatic value-area close signals keep value_area_close and
 		// never open.
-		payload, err = buildManualWebhookPayload(signal, rtm.serviceConfig())
+		payload, err = buildManualWebhookPayload(signal, cfg)
 		payloads = append(payloads, payload)
 	} else if signal.Kind == domain.SignalValueArea {
 		manualAdd = true
 		var preclose, payload []byte
-		preclose, err = buildPrecloseWebhookPayload(signal, rtm.serviceConfig())
+		preclose, err = buildPrecloseWebhookPayload(signal, cfg)
 		if err == nil {
-			payload, err = buildValueAreaWebhookPayload(signal, rtm.serviceConfig(), true)
+			payload, err = buildValueAreaWebhookPayload(signal, cfg, true)
 		}
 		payloads = append(payloads, preclose, payload)
 	} else {
 		var payload []byte
-		payload, err = buildManualWebhookPayload(signal, rtm.serviceConfig())
+		payload, err = buildManualWebhookPayload(signal, cfg)
 		payloads = append(payloads, payload)
 	}
 	if err != nil {
@@ -893,7 +904,6 @@ func (rtm *alertRuntime) triggerWebhook(ctx context.Context, recordType, recordI
 			return manualTriggerResult{}, err
 		}
 	}
-	cfg := rtm.serviceConfig()
 	return manualTriggerResult{
 		RecordType: recordType, RecordID: recordID, Symbol: signal.Symbol, Side: signal.Side, Status: "accepted",
 		ManualAdd:      manualAdd,

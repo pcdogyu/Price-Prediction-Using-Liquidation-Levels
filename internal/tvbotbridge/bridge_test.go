@@ -89,6 +89,9 @@ func TestWebhookTokenForUserMatchesUsernameScopedPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, _, _, ok := manager.TradeTargetForUser("wyx"); ok {
+		t.Fatal("unconfigured tenant must not default to OKX")
+	}
 	if _, err := scope.ConfigStore.Update(func(cfg *tvbotconfig.Config) error {
 		cfg.Trading.TargetExchange = tvbottrading.ExchangeGate
 		cfg.Trading.TargetAPIID = "wyx"

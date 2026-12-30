@@ -647,6 +647,9 @@ func (s *Server) sampleConfiguredUSDTBalances(ctx context.Context) {
 			var apiIDs []string
 			switch exchange {
 			case trading.ExchangeOKX:
+				if s.DisableOKX {
+					continue
+				}
 				if store := s.okxCredentialsForSampling(envName); store != nil {
 					apiIDs = configuredAPIIDs(store.Status())
 				}
@@ -852,10 +855,12 @@ func (s *Server) handleBalanceOverview(w http.ResponseWriter, r *http.Request) {
 		Minutes:     minutes,
 		RefreshedAt: now.UTC(),
 		Exchanges: []exchangeBalanceOverview{
-			balanceOverviewForExchange(ctx, s, cfg, primary, trading.ExchangeOKX, envName, okxAPIID, minutes, now),
 			balanceOverviewForExchange(ctx, s, cfg, primary, trading.ExchangeBinance, envName, binanceAPIID, minutes, now),
 			balanceOverviewForExchange(ctx, s, cfg, primary, trading.ExchangeGate, envName, strings.TrimSpace(r.URL.Query().Get("gate_api_id")), minutes, now),
 		},
+	}
+	if !s.DisableOKX {
+		response.Exchanges = append([]exchangeBalanceOverview{balanceOverviewForExchange(ctx, s, cfg, primary, trading.ExchangeOKX, envName, okxAPIID, minutes, now)}, response.Exchanges...)
 	}
 	for _, exchange := range response.Exchanges {
 		if exchange.Status == "stale" {

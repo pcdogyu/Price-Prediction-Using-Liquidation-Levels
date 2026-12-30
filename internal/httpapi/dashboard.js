@@ -51,13 +51,12 @@ const requestedTradeSymbolRaw = String(tradeQuery.get('symbol') || '').trim();
 const requestedTradeSymbol = window.BubbleChart.normalizeMarketSymbol(requestedTradeSymbolRaw);
 const normalizeTradeExchange = value => {
   const exchange = String(value || '').trim().toLowerCase();
-  return exchange === 'okx' || exchange === 'binance' || exchange === 'gate' ? exchange : '';
+  return exchange === 'binance' || exchange === 'gate' ? exchange : '';
 };
 const tradeExchangeLabel = value => {
   const exchange = normalizeTradeExchange(value);
   if (exchange === 'binance') return 'Binance';
   if (exchange === 'gate') return 'Gate';
-  if (exchange === 'okx') return 'OKX';
   return '交易所';
 };
 const tradeExchangeSummary = markers => {

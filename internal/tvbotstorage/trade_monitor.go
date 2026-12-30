@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -706,7 +707,22 @@ func (s *OrderStore) UpsertTradeLifecycleFromOrder(rec OrderRecord, reentryOfLif
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if lifecycle.ReentryOfLifecycleID != "" {
+	// Periodic reconciliation has no parent information. Keep an existing
+	// re-entry chain and avoid rewriting unchanged entry evidence on each poll.
+	if lifecycle.ReentryOfLifecycleID == "" {
+		existing, err := s.findTradeLifecycleSQLiteLocked(lifecycle.LifecycleID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return TradeLifecycle{}, err
+		}
+		if err == nil {
+			lifecycle.RootSignalID = existing.RootSignalID
+			lifecycle.ReentryOfLifecycleID = existing.ReentryOfLifecycleID
+			lifecycle.ReentryCount = existing.ReentryCount
+			if sameLifecycleEntry(existing, lifecycle) {
+				return existing, nil
+			}
+		}
+	} else {
 		if parent, err := s.findTradeLifecycleSQLiteLocked(lifecycle.ReentryOfLifecycleID); err == nil && parent.RootSignalID != "" {
 			lifecycle.RootSignalID = parent.RootSignalID
 		}
@@ -769,11 +785,25 @@ func (s *OrderStore) UpsertTradeLifecycleFromOrder(rec OrderRecord, reentryOfLif
 	return s.findTradeLifecycleSQLiteLocked(lifecycle.LifecycleID)
 }
 
+func sameLifecycleEntry(a, b TradeLifecycle) bool {
+	return a.SourceSignalID == b.SourceSignalID && a.Exchange == b.Exchange &&
+		a.APIID == b.APIID && a.Symbol == b.Symbol && a.Action == b.Action &&
+		slices.Equal(a.EntryOrderIDs, b.EntryOrderIDs) && slices.Equal(a.EntryClientOrderIDs, b.EntryClientOrderIDs) &&
+		slices.Equal(a.TPAlgoIDs, b.TPAlgoIDs) && slices.Equal(a.TPClientAlgoIDs, b.TPClientAlgoIDs) && slices.Equal(a.TPTriggerPrices, b.TPTriggerPrices) &&
+		slices.Equal(a.SLAlgoIDs, b.SLAlgoIDs) && slices.Equal(a.SLClientAlgoIDs, b.SLClientAlgoIDs) && slices.Equal(a.SLTriggerPrices, b.SLTriggerPrices)
+}
+
+// IsPositionClose also recognizes legacy rows that only carry the effect in the result.
+func (rec OrderRecord) IsPositionClose() bool {
+	return strings.EqualFold(strings.TrimSpace(rec.PositionEffect), trading.PositionEffectClose) ||
+		strings.EqualFold(strings.TrimSpace(rec.Result.PositionEffect), trading.PositionEffectClose)
+}
+
 func tradeLifecycleFromOrder(rec OrderRecord, reentryOfLifecycleID string, reentryCount int, now time.Time) (TradeLifecycle, bool) {
 	if rec.SignalID == "" || (rec.Status != StatusSubmitted && rec.Status != StatusPartial) || trading.NormalizeExchange(rec.TargetExchange) != trading.ExchangeBinance {
 		return TradeLifecycle{}, false
 	}
-	if strings.EqualFold(strings.TrimSpace(rec.PositionEffect), trading.PositionEffectClose) || strings.EqualFold(strings.TrimSpace(rec.Result.PositionEffect), trading.PositionEffectClose) {
+	if rec.IsPositionClose() {
 		return TradeLifecycle{}, false
 	}
 	symbol := strings.ToUpper(strings.TrimSpace(rec.Result.InstID))

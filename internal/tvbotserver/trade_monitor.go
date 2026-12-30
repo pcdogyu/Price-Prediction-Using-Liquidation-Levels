@@ -561,6 +561,7 @@ func (s *Server) ensureRecentBinanceTradeLifecyclesFromOrders(cfg config.Config,
 		return nil
 	}
 	cutoff := now.Add(-lookback)
+	exits := 0
 	for _, rec := range orders {
 		if rec.UpdatedAt.Before(cutoff) && rec.AcceptedAt.Before(cutoff) {
 			continue
@@ -568,9 +569,16 @@ func (s *Server) ensureRecentBinanceTradeLifecyclesFromOrders(cfg config.Config,
 		if (rec.Status != storage.StatusSubmitted && rec.Status != storage.StatusPartial) || trading.NormalizeExchange(rec.TargetExchange) != trading.ExchangeBinance {
 			continue
 		}
+		if rec.IsPositionClose() {
+			exits++
+			continue
+		}
 		if _, err := s.Orders.UpsertTradeLifecycleFromOrder(rec, "", 0, now); err != nil && s.Logger != nil {
 			s.Logger.Warn("failed to upsert Binance trade lifecycle", "signal_id", rec.SignalID, "error", err)
 		}
+	}
+	if exits > 0 && s.Logger != nil {
+		s.Logger.Info("Binance lifecycle poll classified close orders", "exits", exits)
 	}
 	return nil
 }
@@ -1069,7 +1077,7 @@ func newBinanceExitOrderEvidenceCache(orders []storage.OrderRecord) *binanceExit
 		if trading.NormalizeExchange(recExchange) != trading.ExchangeBinance || recAPIID == "" {
 			continue
 		}
-		if !strings.EqualFold(strings.TrimSpace(rec.PositionEffect), trading.PositionEffectClose) && !strings.EqualFold(strings.TrimSpace(rec.Result.PositionEffect), trading.PositionEffectClose) {
+		if !rec.IsPositionClose() {
 			continue
 		}
 		recordSymbol := strings.TrimSpace(rec.Result.InstID)

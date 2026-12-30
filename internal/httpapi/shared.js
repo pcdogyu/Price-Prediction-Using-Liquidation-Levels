@@ -30,7 +30,7 @@
       .then((target) => {
         const exchange = target && typeof target.exchange === 'string' ? target.exchange.trim().toLowerCase() : '';
         const env = target && typeof target.env === 'string' ? target.env.trim().toLowerCase() : '';
-        if (!target || target.unique !== true || !['okx', 'binance', 'gate'].includes(exchange) || !['demo', 'live'].includes(env)) return;
+        if (!target || target.unique !== true || !['binance', 'gate'].includes(exchange) || !['demo', 'live'].includes(env)) return;
         positionLinks.forEach((link) => {
           const url = new URL(link.getAttribute('href'), window.location.origin);
           url.searchParams.set('exchange', exchange);

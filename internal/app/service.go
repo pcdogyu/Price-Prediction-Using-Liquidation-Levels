@@ -174,28 +174,28 @@ func (s *Service) gammaPolicyForTenant(tenantID string) string {
 	}
 }
 
-func (s *Service) webhookTargetForTenant(tenantID string) (WebhookTarget, bool) {
+func (s *Service) webhookTargetForTenant(tenantID string) (WebhookTarget, error) {
 	if s == nil || strings.TrimSpace(tenantID) == "" {
-		return WebhookTarget{}, false
+		return WebhookTarget{}, nil
 	}
 	s.webhookTargetMu.RLock()
 	resolver := s.webhookTarget
 	s.webhookTargetMu.RUnlock()
 	if resolver == nil {
-		return WebhookTarget{}, false
+		return WebhookTarget{}, nil
 	}
 	target, ok := resolver(strings.TrimSpace(tenantID))
 	if !ok {
-		return WebhookTarget{}, false
+		return WebhookTarget{}, errors.New("tenant webhook trading target is not configured")
 	}
 	target.Exchange = strings.TrimSpace(target.Exchange)
 	target.APIID = strings.TrimSpace(target.APIID)
 	target.TradeEnv = strings.TrimSpace(target.TradeEnv)
 	target.Token = strings.TrimSpace(target.Token)
 	if target.Exchange == "" || target.TradeEnv == "" {
-		return WebhookTarget{}, false
+		return WebhookTarget{}, errors.New("tenant webhook trading target is not configured")
 	}
-	return target, true
+	return target, nil
 }
 
 func New(cfg config.Config, st *store.Store, log *slog.Logger) *Service {

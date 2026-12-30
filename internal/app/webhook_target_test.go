@@ -19,11 +19,27 @@ func TestAlertRuntimeServiceConfigUsesTenantWebhookTarget(t *testing.T) {
 		SteadyWebhookAPIID:          "binance-main",
 		SteadyWebhookTradeEnv:       "demo",
 	}}
-	got := rtm.serviceConfig()
+	got, err := rtm.serviceConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.SteadyWebhookTargetExchange != "gate" || got.SteadyWebhookAPIID != "gate-main" || got.SteadyWebhookTradeEnv != "demo" {
 		t.Fatalf("tenant target did not override process default: %#v", got)
 	}
 	if got.SteadyWebhookToken != "tenant-token" {
 		t.Fatalf("tenant webhook token did not override process default: %#v", got)
+	}
+}
+
+func TestMissingTenantTradeTargetCannotFallBackToProcessAccount(t *testing.T) {
+	svc := &Service{}
+	svc.SetWebhookTargetResolver(func(string) (WebhookTarget, bool) { return WebhookTarget{}, false })
+	rtm := &alertRuntime{service: svc, tenantID: "unconfigured", webhookConfig: config.Config{SteadyWebhookTargetExchange: "okx", SteadyWebhookTradeEnv: "demo"}}
+	if _, err := rtm.serviceConfig(); err == nil {
+		t.Fatal("missing destination accepted")
+	}
+	rtm.tenantID = ""
+	if cfg, err := rtm.serviceConfig(); err != nil || cfg.SteadyWebhookTargetExchange != "okx" {
+		t.Fatal("legacy destination unavailable")
 	}
 }

@@ -43,7 +43,7 @@ func TestRenderTVBotHTMLUsesOneUnifiedHeader(t *testing.T) {
 		`data-theme-toggle="true"`,
 		`id="nav-logs" data-log-popup="true" type="button">程序日志</button>`,
 		`method="post" action="/liquidation/auth/logout"><button type="submit">退出</button></form>`,
-		`data-global-exchange="okx" aria-selected="true"`,
+		`data-global-exchange="binance" aria-selected="true"`,
 		`data-global-exchange="binance"`,
 		`id="position-environment" aria-label="持仓交易环境"`,
 		`<option value="demo">模拟盘</option>`,

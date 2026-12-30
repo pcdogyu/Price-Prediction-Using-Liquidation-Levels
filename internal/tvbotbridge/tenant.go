@@ -204,16 +204,18 @@ func (m *tenantManager) ForUserScope(username string) (tvbotserver.UserScope, er
 }
 
 // TradeTargetForUser returns the destination selected by the user in API-key
-// settings. An empty result deliberately means “use the legacy process-wide
-// webhook target”, preserving old installations until a user selects an API.
+// settings. A missing selection must not become OKX via legacy normalization.
 func (m *tenantManager) TradeTargetForUser(username string) (string, string, string, bool) {
 	scope, err := m.ForUserScope(username)
 	if err != nil || scope.ConfigStore == nil {
 		return "", "", "", false
 	}
 	cfg := scope.ConfigStore.Get()
+	if strings.TrimSpace(cfg.Trading.TargetExchange) == "" {
+		return "", "", "", false
+	}
 	exchange := tvbottrading.NormalizeExchange(cfg.Trading.TargetExchange)
-	if !tvbottrading.ValidTargetExchange(exchange) {
+	if exchange == tvbottrading.ExchangeOKX || !tvbottrading.ValidTargetExchange(exchange) {
 		return "", "", "", false
 	}
 	env := strings.ToLower(strings.TrimSpace(cfg.Trading.TargetTradeEnv))

@@ -166,7 +166,7 @@ func TestRoutes(t *testing.T) {
 	if got := ui.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("tvbot ui cache-control=%q", got)
 	}
-	if !bytes.Contains(ui.Body.Bytes(), []byte("OKX Bot")) || !bytes.Contains(ui.Body.Bytes(), []byte("/tvbot/config")) {
+	if !bytes.Contains(ui.Body.Bytes(), []byte("Trading Bot")) || !bytes.Contains(ui.Body.Bytes(), []byte("/tvbot/config")) {
 		t.Fatalf("tvbot ui body does not look like dashboard")
 	}
 	if bytes.Contains(ui.Body.Bytes(), []byte("data-rename-active-api-id")) ||
@@ -402,7 +402,7 @@ func TestRoutes(t *testing.T) {
 		!bytes.Contains(ui.Body.Bytes(), []byte("USDT余额")) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte("/tvbot/balances/overview")) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte("global-exchange-switch")) ||
-		!bytes.Contains(ui.Body.Bytes(), []byte(`data-global-exchange="okx"`)) ||
+		bytes.Contains(ui.Body.Bytes(), []byte(`data-global-exchange="okx"`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte(`data-global-exchange="binance"`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte(`data-exchange-view="okx"`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte(`data-exchange-view="binance"`)) ||
@@ -512,7 +512,7 @@ func TestRoutes(t *testing.T) {
 		t.Fatalf("tvbot ui should render equity chart grid and time axis")
 	}
 	if !bytes.Contains(ui.Body.Bytes(), []byte("账户名称")) ||
-		!bytes.Contains(ui.Body.Bytes(), []byte(`data-api-key-exchange="okx"`)) ||
+		bytes.Contains(ui.Body.Bytes(), []byte(`data-api-key-exchange="okx"`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte(`data-api-key-exchange="binance"`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte(`data-api-key-exchange="gate"`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte("Binance API Key")) ||
@@ -544,7 +544,7 @@ func TestRoutes(t *testing.T) {
 		!bytes.Contains(ui.Body.Bytes(), []byte("只做空")) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte("applyTemplateQueryParams")) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte("tabFromRoute")) ||
-		!bytes.Contains(ui.Body.Bytes(), []byte(`$("tpl-target-exchange").value = normalizeExchange(params.get("target_exchange")`)) ||
+		!bytes.Contains(ui.Body.Bytes(), []byte(`$("tpl-target-exchange").value = selectableExchange(params.get("target_exchange")`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte(`$("tpl-trade-env").value = params.get("trade_env")`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte(`$("tpl-coinpair").value = symbol`)) ||
 		!bytes.Contains(ui.Body.Bytes(), []byte(`url.search = params.toString()`)) ||

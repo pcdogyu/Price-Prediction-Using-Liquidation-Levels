@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ import (
 )
 
 type Server struct {
+	DisableOKX                    bool // The unified Binance deployment has no OKX provider.
 	ConfigStore                   *config.Store
 	Orders                        *storage.OrderStore
 	Token                         security.TokenService
@@ -872,6 +874,10 @@ func (s *Server) handleTVBot(w http.ResponseWriter, r *http.Request) {
 		}
 		s = scoped
 	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("exchange")); s.DisableOKX && raw != "" && trading.NormalizeExchange(raw) == trading.ExchangeOKX && path != "" && path != "/" {
+		writeError(w, http.StatusBadRequest, "unsupported_exchange", "OKX is not supported in this version")
+		return
+	}
 	if path == "" || path == "/" {
 		if r.Method != http.MethodGet {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET is allowed")
@@ -951,7 +957,7 @@ func (s *Server) handleTVBot(w http.ResponseWriter, r *http.Request) {
 		s.handleAPIKeys(w, r)
 	case path == "/api-keys/test":
 		s.handleAPIKeyTest(w, r)
-	case path == "/check-okx":
+	case path == "/check-exchange" || (path == "/check-okx" && !s.DisableOKX):
 		s.handleCheckOKX(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "unknown /tvbot endpoint")
@@ -1014,6 +1020,14 @@ func clientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+func (s *Server) rejectUnsupportedExchange(w http.ResponseWriter, exchange string) bool {
+	if !s.DisableOKX || exchange == trading.ExchangeBinance || exchange == trading.ExchangeGate {
+		return false
+	}
+	writeError(w, http.StatusBadRequest, "unsupported_exchange", "select Binance or Gate.io")
+	return true
+}
+
 func (s *Server) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 	exchange := trading.NormalizeExchange(r.URL.Query().Get("exchange"))
 	defaultEnv := config.EnvDemo
@@ -1023,6 +1037,9 @@ func (s *Server) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 	env := normalizeCredentialEnvironment(r.URL.Query().Get("env"), defaultEnv)
 	switch r.Method {
 	case http.MethodGet:
+		if s.rejectUnsupportedExchange(w, exchange) {
+			return
+		}
 		switch exchange {
 		case trading.ExchangeBinance:
 			store := s.binanceCredentialStore(env)
@@ -1068,6 +1085,9 @@ func (s *Server) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 		active := false
 		if req.Active != nil {
 			active = *req.Active
+		}
+		if s.rejectUnsupportedExchange(w, exchange) {
+			return
 		}
 		switch exchange {
 		case trading.ExchangeBinance:
@@ -1189,6 +1209,9 @@ func (s *Server) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 		if id == "" {
 			id = r.URL.Query().Get("id")
 		}
+		if s.rejectUnsupportedExchange(w, exchange) {
+			return
+		}
 		switch exchange {
 		case trading.ExchangeBinance:
 			store := s.binanceCredentialStore(env)
@@ -1231,6 +1254,9 @@ func (s *Server) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 		}
 	case http.MethodDelete:
 		id := r.URL.Query().Get("id")
+		if s.rejectUnsupportedExchange(w, exchange) {
+			return
+		}
 		switch exchange {
 		case trading.ExchangeBinance:
 			store := s.binanceCredentialStore(env)
@@ -1294,6 +1320,9 @@ func (s *Server) handleAPIKeyTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	exchange := trading.NormalizeExchange(req.Exchange)
+	if s.rejectUnsupportedExchange(w, exchange) {
+		return
+	}
 	defaultEnv := config.EnvDemo
 	if s.ConfigStore != nil {
 		defaultEnv = s.ConfigStore.Get().Trading.Env
@@ -1764,6 +1793,9 @@ func (s *Server) cachedSymbolsResponse(cfg config.Config) (symbolsResponse, erro
 				resp.Binance.Demo = set
 			}
 		case trading.ExchangeOKX:
+			if s.DisableOKX {
+				continue
+			}
 			var set okxInstrumentSet
 			if err := json.Unmarshal([]byte(item.PayloadJSON), &set); err != nil {
 				return resp, err
@@ -1809,6 +1841,9 @@ func (s *Server) syncSymbolCatalogs(ctx context.Context) (symbolsResponse, error
 	if err != nil {
 		return resp, err
 	}
+	if s.DisableOKX {
+		items = slices.DeleteFunc(items, func(item storage.SymbolCatalogCache) bool { return item.Exchange == trading.ExchangeOKX })
+	}
 	items = preserveSuccessfulSymbolCatalogCaches(items, previous)
 	if err := s.Orders.UpsertSymbolCatalogCaches(items); err != nil {
 		return resp, err
@@ -1818,12 +1853,16 @@ func (s *Server) syncSymbolCatalogs(ctx context.Context) (symbolsResponse, error
 
 func (s *Server) fetchSymbolCatalogs(ctx context.Context, cfg config.Config) symbolsResponse {
 	results := make(chan symbolInstrumentResult, 6)
-	go func() {
-		results <- symbolInstrumentResult{exchange: trading.ExchangeOKX, env: config.EnvLive, okxSet: s.fetchOKXInstrumentSet(ctx, cfg, false)}
-	}()
-	go func() {
-		results <- symbolInstrumentResult{exchange: trading.ExchangeOKX, env: config.EnvDemo, okxSet: s.fetchOKXInstrumentSet(ctx, cfg, true)}
-	}()
+	count := 4
+	if !s.DisableOKX {
+		count += 2
+		go func() {
+			results <- symbolInstrumentResult{exchange: trading.ExchangeOKX, env: config.EnvLive, okxSet: s.fetchOKXInstrumentSet(ctx, cfg, false)}
+		}()
+		go func() {
+			results <- symbolInstrumentResult{exchange: trading.ExchangeOKX, env: config.EnvDemo, okxSet: s.fetchOKXInstrumentSet(ctx, cfg, true)}
+		}()
+	}
 	go func() {
 		results <- symbolInstrumentResult{exchange: trading.ExchangeBinance, env: config.EnvLive, binanceSet: s.fetchBinanceInstrumentSet(ctx, cfg, false)}
 	}()
@@ -1837,7 +1876,7 @@ func (s *Server) fetchSymbolCatalogs(ctx context.Context, cfg config.Config) sym
 		results <- symbolInstrumentResult{exchange: trading.ExchangeGate, env: config.EnvDemo, gateSet: s.fetchGateInstrumentSet(ctx, cfg, true)}
 	}()
 	resp := emptySymbolsResponse(cfg.Symbols)
-	for i := 0; i < 6; i++ {
+	for i := 0; i < count; i++ {
 		result := <-results
 		if result.exchange == trading.ExchangeBinance {
 			if result.env == config.EnvDemo {
@@ -2401,6 +2440,9 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 	var req trading.TemplateRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_json", err.Error())
+		return
+	}
+	if s.rejectUnsupportedExchange(w, trading.NormalizeExchange(req.TargetExchange)) {
 		return
 	}
 	req.TenantID = s.TenantID
@@ -3043,6 +3085,9 @@ func (s *Server) handleCheckOKX(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	exchange := trading.NormalizeExchange(req.Exchange)
+	if s.rejectUnsupportedExchange(w, exchange) {
+		return
+	}
 	if exchange == trading.ExchangeBinance {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
