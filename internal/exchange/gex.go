@@ -341,6 +341,12 @@ func gexContracts(ctx context.Context) ([]OptionContract, error) {
 	return cachedBinanceOptionMeta(cc, newHTTP())
 }
 
+func startGEXMarket(parent context.Context, path string, events chan<- gexMessage, log *slog.Logger) context.CancelFunc {
+	ctx, cancel := context.WithCancel(parent)
+	go gexStream(ctx, path, false, events, log)
+	return cancel
+}
+
 // The actor owns both books. Readers never write the database and are
 // independent of browser connections and the original strategy sampler.
 func RunGEX(ctx context.Context, store GEXStore, log *slog.Logger, health *HealthRegistry) {
@@ -414,10 +420,8 @@ func RunGEX(ctx context.Context, store GEXStore, log *slog.Logger, health *Healt
 				if stop != nil {
 					stop()
 				}
-				var market context.Context
-				market, stop = context.WithCancel(ctx)
 				path = newPath
-				go gexStream(market, path, false, events, log)
+				stop = startGEXMarket(ctx, path, events, log)
 			}
 		case ev := <-events:
 			if ev.stream == "" {
