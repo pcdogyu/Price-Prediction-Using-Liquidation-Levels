@@ -110,11 +110,14 @@
     return prices.times[i]===t ? prices.values[i] : null;
   }
 
-  function findCrossings({times,values,quality}) {
+  const continuous = ({times,quality},i) => i>0 && quality[i] && quality[i]===quality[i-1] &&
+    minuteOf(times[i])-minuteOf(times[i-1])===60000;
+  function findCrossings(series) {
+    const {times,values,quality}=series;
     const events=[];
     let previous=0;
     for (let i=0;i<times.length;i++) {
-      if (!i || quality[i]!==quality[i-1] || minuteOf(times[i])-minuteOf(times[i-1])!==60000) previous=0;
+      if (!continuous(series,i)) previous=0;
       if (!quality[i] || values[i]===0) continue;
       if (previous*values[i]<0) events.push(times[i]);
       previous=values[i];
@@ -152,20 +155,30 @@
     return y;
   }
 
-  function drawCrossings(ctx, data, x, zero) {
+  function drawCrossings(ctx, data, x, zero, priceY) {
     const {btc,prices,crossings}=data;
     const enabled=!hiddenSymbols.has('BTCUSDT');
     const first=lowerBound(crossings,chartView.start), end=enabled?lowerBound(crossings,chartView.end+1):first;
-    let rises=0, lastX=-Infinity;
-    ctx.fillStyle=color('options-cross');
+    const up=color('cross-up'), down=color('cross-down');
+    let rises=0;
+    ctx.save();
+    ctx.setLineDash([4,4]);
+    ctx.lineWidth=1.25;
     for (let j=first;j<end;j++) {
       const at=crossings[j], px=x(at), rising=btc.values[lowerBound(btc.times,at)]>0;
       if (rising) rises++;
-      // Count every event, even when several fall in the same pixel.
-      if (px-lastX<1) continue;
-      lastX=px;
+      ctx.strokeStyle=ctx.fillStyle=rising?up:down;
+      const price=openAt(prices,at);
+      if (priceY && price!==null) {
+        const py=priceY(price);
+        ctx.globalAlpha=.68;
+        ctx.beginPath();ctx.moveTo(px,zero);ctx.lineTo(px,py);ctx.stroke();
+        ctx.globalAlpha=1;
+        ctx.beginPath();ctx.arc(px,py,3,0,2*Math.PI);ctx.fill();
+      }
       ctx.beginPath();ctx.arc(px,zero,3.5,0,2*Math.PI);ctx.fill();
     }
+    ctx.restore();
     $('options-count').textContent=enabled?'穿越 '+(end-first)+' 次':'';
     $('options-up').textContent=enabled?'▲ 上穿 '+rises+' 次':'';
     $('options-down').textContent=enabled?'▼ 下穿 '+(end-first-rises)+' 次':'';
@@ -249,7 +262,7 @@
       drawSeries(ctx,data.prices,x,priceY,plot.right-plot.left,false);
       ctx.restore();
     }
-    drawCrossings(ctx,data,x,y(0));
+    drawCrossings(ctx,data,x,y(0),priceY);
     if (!visible.length) {
       ctx.fillStyle=color('muted');
       ctx.fillText('点击下方币对图例显示曲线',plot.left+8,plot.top+25);
@@ -445,12 +458,74 @@
     alert.hidden=!message;
   }
 
+  const fortnight=14*24;
+
+  // The chart marks the sampling slot. Trades must wait until the signal
+  // could have been known, even when the sampled minute already has a price.
+  function renderReplay({btc,prices,crossings,from,to,hours}, rawBTC) {
+    const enabled=hours===fortnight;
+    $('options-fortnight').setAttribute('aria-pressed',String(enabled));
+    $('options-replay').hidden=!enabled;
+    if (!enabled) return;
+    const points=new Map(rawBTC.points.map(p=>[Date.parse(p.time),p]));
+    const books=[null,'反向 Top 80','旧口径（含 USDC）'].map(label=>({
+      label, samples:0, up:0, down:0, wins:0, closed:0, equity:1, peak:1, draw:0, interrupted:0, missing:0
+    }));
+    let position=null, next=0;
+    const interrupt=()=>{
+      if (position) position.book.interrupted++;
+      position=null;
+    };
+    const cutoff=Date.parse(to);
+    for (let i=0;i<btc.times.length;i++) {
+      if (!continuous(btc,i)) interrupt();
+      const at=btc.times[i], book=books[btc.quality[i]];
+      if (!book.label) continue;
+      book.samples++;
+      if (crossings[next]!==at) continue;
+      next++;
+      const side=Math.sign(btc.values[i]), p=points.get(at);
+      if (side>0) book.up++; else book.down++;
+      const observed=Date.parse(p.observed_at);
+      const available=Math.max(at,Date.parse(p.source_to)||0,observed>0?observed:at+150000);
+      const fill=minuteOf(available)+60000;
+      if (fill>cutoff) continue;
+      const price=openAt(prices,fill);
+      if (price===null) {
+        book.missing++;
+        interrupt();
+        continue;
+      }
+      if (position && fill<=position.fill) interrupt();
+      if (position) {
+        const ratio=price/position.price;
+        const net=position.side*(ratio-1)-(1+ratio)*.0007;
+        book.closed++;
+        if (net>0) book.wins++;
+        book.equity*=Math.max(0,1+net);
+        book.peak=Math.max(book.peak,book.equity);
+        book.draw=Math.max(book.draw,1-book.equity/book.peak);
+      }
+      position={book,side,price,fill};
+    }
+    const total=books[1].samples+books[2].samples;
+    const span=btc.times.length?when(btc.times[0])+' 至 '+when(btc.times.at(-1)):'无';
+    $('options-coverage').textContent='查询 '+when(from)+' 至 '+when(to)+' · BTC 实测起止 '+span+
+      ' · 有效 '+total+' / '+(fortnight*60)+' 分钟'+(total<fortnight*60?'（覆盖不完整）':'');
+    $('options-replay-rows').innerHTML=books.filter(b=>b.samples).map(b=>
+      '<tr><td>'+b.label+' · '+b.samples+' 点</td><td>'+b.up+' / '+b.down+'</td><td>'+b.wins+' / '+b.closed+
+      '</td><td>'+(b.closed?fmt(b.wins*100/b.closed)+'%':'—')+'</td><td>'+(b.closed?paperReturn((b.equity-1)*100):'—')+
+      '</td><td>'+(b.closed?fmt(b.draw*100)+'%':'—')+'</td><td>'+b.interrupted+' / '+b.missing+'</td></tr>'
+    ).join('') || '<tr><td colspan="7">暂无可回测的 BTC Gamma 数据</td></tr>';
+  }
+
   function render({btc_opens=[], ...raw}, since) {
     const series = raw.series.map(s => chartSeries(s, since && latest.data.series.find(old=>old.symbol===s.symbol), Date.parse(raw.from), since));
     const measured = series.reduce((sum,s)=>sum+s.times.length,0);
     const prices=chartSeries({points:btc_opens},since && latest.data.prices,Date.parse(raw.from),since,true);
     const btc=series.find(s=>s.symbol==='BTCUSDT');
     const data = {...raw,series,measured,btc,prices,crossings:findCrossings(btc)};
+    renderReplay(data,raw.series.find(s=>s.symbol==='BTCUSDT'));
     latest={data};
     showInsights(data);
     if (Number.isFinite(data.refresh_seconds)&&data.refresh_seconds>0) cadenceSeconds=data.refresh_seconds;
@@ -526,9 +601,11 @@
     $('options-status').textContent='正在读取 Deribit Gamma…';
     try {
       const hours = Number($('options-hours').value);
+      if (hours===fortnight) $('options-fortnight').setAttribute('aria-busy','true');
       const params = new URLSearchParams({hours,btc_price:1});
       let since = null;
-      if (hours > 336) {
+      // The 14-day replay needs full completion timestamps for simulated fills.
+      if (hours > fortnight) {
         params.set('compact','1');
         if (automatic && latest?.data.hours === hours) {
           since = Date.parse(latest.data.to) - 5*60000;
@@ -554,6 +631,8 @@
       if (current===sequence) {
         controller=null;
         $('options-refresh').removeAttribute('aria-busy');
+        $('options-fortnight').removeAttribute('aria-busy');
+        $('options-today').removeAttribute('aria-busy');
       }
     }
   }
@@ -563,12 +642,21 @@
     $('options-today').setAttribute('aria-pressed','false');
     load();
   }
+  function loadFortnight() {
+    $('options-hours').value=fortnight;
+    if (chartView) chartView.interacted=false;
+    rollingWindow();
+  }
+  $('options-fortnight').addEventListener('click',loadFortnight);
   $('options-today').addEventListener('click',()=>{
     const today=$('options-today');
     today.setAttribute('aria-pressed',String(today.getAttribute('aria-pressed')!=='true'));
     $('options-hours').value=24;
     if (latest?.data.hours===24 && !controller) draw(latest.data);
-    else load();
+    else {
+      today.setAttribute('aria-busy','true');
+      load();
+    }
   });
   $('options-hours').addEventListener('change',rollingWindow);
   $('options-chart').addEventListener('pointerdown',event=>{
@@ -662,5 +750,6 @@
     setHours:hours=>{$('options-hours').value=hours;rollingWindow();},
     setView:view=>{if(chartView && latest){Object.assign(chartView,view);repaint();}}
   });
-  load();
+  if (new URLSearchParams(location.search).get('hours')===String(fortnight)) loadFortnight();
+  else load();
 })();

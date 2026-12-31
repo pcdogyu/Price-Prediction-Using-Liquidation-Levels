@@ -25,6 +25,7 @@
     <h2>BTC 持仓金额 Top 80 · Gamma 穿越零轴与价格走势</h2>
     <form id="options-filters" class="options-toolbar">
       <button type="button" id="options-today" aria-pressed="true" aria-controls="options-chart">今日</button>
+      <button type="button" id="options-fortnight" aria-pressed="false" aria-controls="options-chart options-replay">回测 14 天</button>
       <label for="options-hours">近</label><input id="options-hours" name="hours" type="number" min="1" max="8760" title="1 至 8760 小时（365 天）" step="1" value="24" required><span class="muted">小时</span>
       <button id="options-refresh" type="submit">刷新</button><span id="options-status" class="muted" role="status">等待采集数据</span>
     </form>
@@ -32,13 +33,19 @@
       <b id="options-period"></b><b class="options-gamma" id="options-top-label">上图为 BTC Gamma</b><b class="options-price">下图为 BTCUSDT 开盘价</b>
       <b id="options-count"></b><span class="buy" id="options-up"></span><span class="sell" id="options-down"></span>
     </div>
-    <div class="options-plot"><canvas id="options-chart" aria-label="上图为 Deribit 归一化 Gamma，下图为币安 BTCUSDT 永续开盘价。橙点标记 BTC 穿越零轴的分钟。"></canvas><div id="options-tooltip" class="options-tooltip" hidden></div></div>
+    <div class="options-plot"><canvas id="options-chart" aria-label="上图为 Deribit 归一化 Gamma，下图为币安 BTCUSDT 永续开盘价。上穿零轴用绿色竖虚线，下穿用红色竖虚线，连接到同分钟开盘价。"></canvas><div id="options-tooltip" class="options-tooltip" hidden></div></div>
     <div class="chart-legend options-legend" role="group" aria-label="显示或隐藏 Gamma 曲线">
       <button type="button" class="options-gamma" data-symbol="BTCUSDT" aria-controls="options-chart" aria-pressed="true" title="显示或隐藏 BTCUSDT Gamma"><i></i>BTCUSDT Deribit</button>
       <button type="button" class="options-eth" data-symbol="ETHUSDT" aria-controls="options-chart" aria-pressed="false" title="显示或隐藏 ETHUSDT Gamma"><i></i>ETHUSDT Deribit</button>
       <span class="options-zero"><i></i>0 轴</span>
     </div>
-    <p class="muted options-chart-help">北京时间 · 橙点标记连续有效的 BTC Gamma 变号，按采样分钟对齐币安永续 1 分钟开盘价，缺价留空。<span id="options-gap-note" hidden>浅色线连接 Gamma 缺口，线性估算不计入穿越。</span>拖动平移，滚轮缩放，双击恢复完整窗口。</p>
+    <p class="muted options-chart-help">北京时间 · <b class="buy">绿线上穿</b>，<b class="sell">红线下穿</b>。竖虚线连接至同分钟 BTC 永续开盘价，缺价只标零轴。<span id="options-gap-note" hidden>浅色线连接 Gamma 缺口，线性估算不计入穿越。</span>拖动平移，滚轮缩放，双击恢复完整窗口。</p>
+    <section id="options-replay" hidden aria-labelledby="options-replay-title">
+      <h3 id="options-replay-title">BTC 零轴穿越回测 · 近 14 天</h3>
+      <p class="muted" id="options-coverage"></p>
+      <div class="table-scroll"><table><thead><tr><th>合约口径</th><th>上穿 / 下穿</th><th>盈利 / 平仓</th><th>胜率</th><th>净收益</th><th>最大回撤</th><th>中断 / 缺价</th></tr></thead><tbody id="options-replay-rows"></tbody></table></div>
+      <p class="muted">按完整 14 天窗口统计，不随缩放变化。仅连续实测分钟变号才交易，上穿做多、下穿做空，反向平仓并反手。信号可用后下一分钟开盘成交，旧记录缺采集完成时间时预留 150 秒。1 倍复利，单边手续费 0.05%、滑点 0.02%，不计资金费。缺样、切换口径或缺价中断，未平仓和中断仓位不计收益与回撤。</p>
+    </section>
     <details id="options-crossings">
       <summary class="alerts-panel-summary">当前视窗最近 12 次穿越与 BTC 涨跌幅</summary>
       <div class="table-scroll"><table><thead><tr><th>采样时间（北京）</th><th>方向</th><th>BTC Gamma</th><th>当分钟开盘价</th><th>15 分钟后</th><th>1 小时后</th></tr></thead><tbody id="options-cross-rows"></tbody></table></div>

@@ -199,8 +199,44 @@ with sync_playwright() as playwright:
         expect(page.locator("#options-tooltip")).to_contain_text("▲ 上穿")
         expect(page.locator("#options-tooltip")).to_contain_text("100.00 USDT")
         page.locator("#options-crossings summary").click()
+        # Count coloured dash runs on each crossing column. With a missing
+        # candle there must be a zero marker but no price connector.
+        runs = """canvas => [4,6].map((m,k)=>{
+          const ctx=canvas.getContext('2d'), x=Math.round(66+(canvas.width-84)*m/70);
+          const pixels=ctx.getImageData(x-2,0,5,canvas.height).data;
+          const hex=getComputedStyle(canvas).getPropertyValue(k?'--cross-down':'--cross-up').trim();
+          const rgb=hex.slice(1).match(/../g).map(v=>parseInt(v,16));
+          let last=false, n=0;
+          for(let y=0;y<canvas.height;y++){
+            const hit=[0,1,2,3,4].some(dx=>{
+              const i=(y*5+dx)*4;
+              return pixels[i+3]>55 && rgb.every((v,c)=>Math.abs(pixels[i+c]-v)<6);
+            });
+            if(hit && !last)n++;
+            last=hit;
+          }
+          return n;
+        })"""
+        up, down = canvas.evaluate(runs)
+        assert up > 10 and down == 1, (up, down)
+        for point in pts:
+            point["observed_at"] = point["time"]
+        d["btc_opens"] = [[int(slot(i).timestamp()*1000), v] for i,v in [(4, 95), (5, 100), (6, 99), (7, 102)]]
+        page.locator("#options-fortnight").click()
+        loaded()
+        assert records[-1]["hours"] == ["336"]
+        expect(page.locator("#options-coverage")).to_contain_text("覆盖不完整")
+        result = page.locator("#options-replay-rows tr").first.locator("td")
+        expect(result.nth(1)).to_have_text("1 / 1")
+        expect(result.nth(2)).to_have_text("1 / 1")
+        expect(result.nth(4)).to_have_text("+1.86%")
+        assert min(canvas.evaluate(runs)) > 10
+        assert not page.locator("#options-fortnight").get_attribute("aria-busy")
         state["custom"] = None
-        refresh()
+        page.locator("#options-today").click()
+        loaded()
+        expect(page.locator("#options-replay")).to_be_hidden()
+        page.locator("#options-today").click()
         eth.click()
         canvas.hover(position={"x": 400, "y": 120})
         expect(page.locator("#options-tooltip")).to_contain_text("BTCUSDT")

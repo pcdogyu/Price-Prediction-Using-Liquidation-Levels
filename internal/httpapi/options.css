@@ -22,12 +22,15 @@
 :root{--options-btc:#f472b6;--options-eth:#a3e635;--options-zero:#fbbf24;--options-price:#60a5fa}
 :root[data-theme="light"]{--options-btc:#be185d;--options-eth:#4d7c0f;--options-zero:#a16207;--options-price:#1d4ed8}
 .options-price{color:var(--options-price)}
-#btc-gamma-price{--options-gamma:#2dd4bf;--options-cross:#fb923c;--options-zero:#94a3b8}
-:root[data-theme="light"] #btc-gamma-price{--options-gamma:#008775;--options-cross:#df601d;--options-zero:#8496a9;--options-price:#345adb}
+#btc-gamma-price{--options-gamma:#2dd4bf;--options-zero:#94a3b8;--cross-up:#4ade80;--cross-down:#fb6161}
+:root[data-theme="light"] #btc-gamma-price{--options-gamma:#008775;--options-zero:#8496a9;--options-price:#345adb;--cross-up:#09833a;--cross-down:#d62932}
 .options-caption{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;font-size:14px;margin:14px 0 10px;font-variant-numeric:tabular-nums}
 .options-gamma{color:var(--options-gamma)}
-#options-count:not(:empty)::before{content:"●";color:var(--options-cross);margin-right:6px}
-#options-today[aria-pressed=true]{background:var(--selected-bg);color:var(--buy);border-color:var(--buy)}
+#options-up{color:var(--cross-up)}#options-down{color:var(--cross-down)}
+#options-filters button[aria-pressed=true]{background:var(--selected-bg);color:var(--buy);border-color:var(--buy)}
+#options-replay{margin:14px 0;font-variant-numeric:tabular-nums}
+#options-replay h3{font-size:16px;margin:0}
+#options-replay p{margin:8px 0;line-height:1.6}
 #btc-gamma-price>.options-plot{background:var(--surface,var(--chart-bg))}
 #btc-gamma-price .options-legend{margin:4px 0}
 #btc-gamma-price{scroll-margin-top:80px}
