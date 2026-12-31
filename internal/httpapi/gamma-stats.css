@@ -14,7 +14,7 @@
 .gs #layout{display:inline-flex;gap:2px;padding:2px;border-radius:10px;border:1px solid var(--line);background:var(--chart-bg)}
 .gs #layout button{padding:4px 9px}
 .gs #priceLine{border-top:1px solid var(--line);margin-top:8px}
-.gs .rail button[aria-pressed=true]{background:var(--selected-bg);color:var(--buy);border-color:color-mix(in srgb,var(--buy) 40%,transparent);font-weight:650}
+.gs .rail button[aria-pressed=true],.gs .legend button[aria-pressed=true]{background:var(--selected-bg);color:var(--buy);border-color:color-mix(in srgb,var(--buy) 40%,transparent);font-weight:650}
 .gs #status,.gs .note,.gs-head>span,.gs .pager,.gs details p,.gs .legend{color:var(--muted);font-size:13px}
 .gs #status{margin:12px 2px}.gs #status.bad{color:var(--sell)}
 .gs-head{justify-content:space-between;gap:5px 20px}
@@ -50,12 +50,17 @@
 .gs #crossLinks line{stroke-dasharray:4 4;stroke-width:1.25;opacity:.6}
 .gs .cross-dot{stroke:var(--panel);stroke-width:1.2}
 .gs .linked-charts .legend span{background:var(--panel)}
+.gs .linked-charts .chart svg{cursor:crosshair;user-select:none}
+.gs .linked-charts .chart svg.zoomed{cursor:grab}
+.gs .linked-charts .chart svg.panning{cursor:grabbing}
 .gs .linked-charts svg text{paint-order:stroke;stroke:var(--panel);stroke-width:3px}
 .gs .chart svg{display:block;width:100%;height:245px;overflow:visible;touch-action:pan-y}
 .gs .tall svg{height:300px}
 .gs .chart svg:focus-visible{outline:2px solid var(--buy)}
 .gs .chart text{fill:var(--muted);font-size:11px}
 .gs .legend{gap:8px 18px;margin:14px 0 7px}
+.gs .legend button{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;font:inherit;font-weight:650;color:var(--muted)}
+.gs .legend button::before{content:"";width:15px;border-top:2px dashed currentColor}
 .gs .legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 .gs #line .estimate{opacity:.6}
 .gs #line .legend .estimate{width:18px;height:2px;border-radius:0;vertical-align:middle;background:var(--buy)}

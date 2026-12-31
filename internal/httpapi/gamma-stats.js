@@ -17,8 +17,10 @@
   const table = (cols,rows) => '<table><thead><tr>'+cols.map(c=>'<th scope="col">'+c+'</th>').join('')+'</tr></thead><tbody>'+
     rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
   const level = (r,i) => (r.Levels[i-1]??-1)+' ～ '+(r.Levels[i]??1);
-  const state = {modes:'BTC',directions:'BTC',ranges:'30d',split:false};
+  const state = {modes:'BTC',directions:'BTC',ranges:'30d',
+    layout:$('layout').querySelector('[aria-pressed=true]').value,links:{split:true,combined:false}};
   let data, page=0, controller;
+  let view=null,drag=null,frame=0;
   const today = date(Date.now()).slice(0,10);
   for(const id of ['from','to']){
     $(id).max=today;
@@ -49,14 +51,14 @@
   const layouts=$('layout').querySelectorAll('button');
   for(const b of layouts){
     b.onclick=()=>{
-      state.split=b.value==='split';
+      state.layout=b.value;
       layouts.forEach(v=>v.setAttribute('aria-pressed',b===v));
       if(data&&!$('report').hidden)priceGamma(data);
     };
   }
   controls('directions',['BTC','ETH'],x=>x+' Gamma → '+(x==='BTC'?'ETH':'BTC')+' 价格');
-  controls('ranges',['1h','4h','12h','24h','48h','7d','30d','60d','90d','180d','自定义'],
-    x=>x.replace('h','小时').replace('d','天'));
+  controls('ranges',['1h','4h','12h','24h','48h','7d','14d','21d','30d','60d','90d','180d','自定义'],
+    x=>x==='14d'?'2周':x==='21d'?'3周':x.replace('h','小时').replace('d','天'));
   $('dates').onsubmit=e=>{e.preventDefault();load(e.submitter)};
   $('refresh').onclick=()=>load($('refresh'));
   async function load(button){
@@ -86,6 +88,7 @@
       if(!res.ok)throw Error(res.status);
       const report=await res.json();
       if(ctl!==controller)return;
+      view=drag=null;
       data=report;
       $('report').hidden=false;
       render(data);
@@ -189,21 +192,79 @@
     return {lo:mid-half*step,hi:mid+half*step,intervals:2*half};
   }
 
+  // Pan and zoom the two plots together in time, including irregularly sampled
+  // history. Keep their SVG elements mounted during a gesture for pointer capture.
+  function setView(start,span){
+    const all=data.Line,first=all[0].Time,last=all.at(-1).Time;
+    if(span==null||span>=last-first)view=null;
+    else{
+      start=Math.max(first,Math.min(start,last-span));
+      view={start,end:start+span};
+    }
+    if(!frame)frame=requestAnimationFrame(()=>{
+      frame=0;
+      if(!$('report').hidden)priceGamma(data,true);
+    });
+  }
+  function navigate(svg,left,right,hover){
+    const width=right-left;
+    function zoom(ratio,factor){
+      const all=data.Line,first=all[0].Time,full=all.at(-1).Time-first;
+      const start=view?.start??first,span=view?view.end-start:full;
+      // Keep several samples in view even when the server thinned a long range.
+      const minimum=Math.max(5*60000,6*full/(all.length-1));
+      const next=Math.min(full,Math.max(minimum,span*factor));
+      if(next!==span)setView(start+ratio*(span-next),next);
+    }
+    svg.onwheel=e=>{
+      if(!e.deltaY||e.ctrlKey||e.metaKey||drag)return;
+      const ratio=(e.clientX-svg.getBoundingClientRect().left-left)/width;
+      if(ratio<0||ratio>1)return;
+      e.preventDefault();
+      const steps=e.deltaMode?Math.sign(e.deltaY):Math.max(-1,Math.min(1,e.deltaY/100));
+      zoom(ratio,1.25**steps);
+    };
+    svg.ondblclick=()=>{if(view)setView()};
+    svg.onpointerdown=e=>{
+      if(e.button!==0||!e.isPrimary)return;
+      hover(e);
+      if(!view)return;
+      svg.setPointerCapture(e.pointerId);
+      drag={id:e.pointerId,x:e.clientX,start:view.start,span:view.end-view.start};
+      svg.classList.add('panning');
+    };
+    svg.onpointermove=e=>{
+      if(!drag){hover(e);return}
+      if(drag.id===e.pointerId)setView(drag.start-(e.clientX-drag.x)*drag.span/width,drag.span);
+    };
+    svg.onpointerup=svg.onpointercancel=svg.onlostpointercapture=e=>{
+      if(drag?.id!==e.pointerId)return;
+      drag=null;
+      svg.classList.remove('panning');
+    };
+    svg.classList.toggle('zoomed',!!view);
+  }
+
   // The same SVG renderer supports separate units on the right axis,
   // disconnected samples and a keyboard-accessible inspection cursor.
   function plot(id,points,series,opts={}){
     const el=$(id);
     const width=el.clientWidth;
     if(!width)return;
-    if(!points?.some(p=>series.some(s=>Number.isFinite(p[s.key])))){
+    const hasValues=points?.some(p=>series.some(s=>Number.isFinite(p[s.key])));
+    if(!hasValues&&!opts.view){
       el.innerHTML=empty(opts.none||'有效样本不足');return;
     }
-    el.innerHTML='<div class="legend">'+series.map(s=>'<span><i style="background:var(--'+s.color+')"></i>'+s.label+'</span>').join('')+(opts.legend||'')+
-      '</div><svg tabindex="0" role="img" aria-label="'+series.map(s=>s.label).join('、')+'，可用左右方向键查看"></svg><div hidden class="tip" role="status"></div>';
+    if(!opts.reuse||!el.querySelector('svg')){
+      el.innerHTML='<div class="legend">'+series.map(s=>'<span><i style="background:var(--'+s.color+')"></i>'+s.label+'</span>').join('')+(opts.legend||'')+
+        '</div><svg tabindex="0" role="img" aria-label="'+series.map(s=>s.label).join('、')+'，可用左右方向键查看"></svg><div hidden class="tip" role="status"></div>';
+    }
     const svg=el.querySelector('svg'),tip=el.querySelector('.tip');
+    tip.hidden=true;
     const left=opts.dual?55:50,right=width-(opts.dual?49:13),top=14,bottom=svg.clientHeight-30;
-    const n=points.length,bar=(right-left)/n;
-    const horizontal=i=>opts.bars?left+bar*(i+.5):left+(right-left)*(n===1?.5:opts.time?(points[i].Time-points[0].Time)/(points.at(-1).Time-points[0].Time):i/(n-1));
+    const n=points.length,bar=(right-left)/Math.max(1,n);
+    const start=opts.view?.start??points[0]?.Time,end=opts.view?.end??points.at(-1)?.Time;
+    const horizontal=i=>opts.bars?left+bar*(i+.5):left+(right-left)*(opts.time&&end>start?(points[i].Time-start)/(end-start):n===1?.5:i/(n-1));
     let content='';
     const line=(x1,y1,x2,y2,c='chart-grid')=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="var(--'+c+')"/>';
     const label=(x,y,v,a='middle')=>'<text x="'+x+'" y="'+y+'" text-anchor="'+a+'">'+v+'</text>';
@@ -224,9 +285,16 @@
         if(values.length)content+=label(axis?right+6:left-6,yy+4,keys[0].tick?.(v)??fmt(v),axis?'start':'end');
       }
     }
-    const ticks=Math.min(n,Math.max(2,Math.floor((right-left)/(opts.bars?41:105))));
+    if(!hasValues)content+=label((left+right)/2,(top+bottom)/2,'当前视野暂无数据');
+    const tickLimit=opts.view?Math.floor((end-start)/60000)+1:n;
+    const ticks=Math.min(tickLimit,Math.max(2,Math.floor((right-left)/(opts.bars?41:105))));
     let lastLabel=-Infinity;
     for(let k=0;k<ticks;k++){
+      if(opts.view){
+        const ratio=k/(ticks-1);
+        content+=label(left+(right-left)*ratio,bottom+20,stamp(start+(end-start)*ratio),k===0?'start':k===ticks-1?'end':'middle');
+        continue;
+      }
       const i=Math.round((n-1)*k/Math.max(1,ticks-1));
       const x=horizontal(i);
       if(opts.time && k>0 && k<ticks-1 && (x-lastLabel<100||right-x<100))continue;
@@ -271,6 +339,7 @@
     const cursor=svg.lastElementChild;
     let current=n-1;
     function show(i){
+      if(!n)return;
       current=Math.max(0,Math.min(n-1,i));
       const x=horizontal(current),p=points[current];
       cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);cursor.setAttribute('visibility','visible');
@@ -283,12 +352,14 @@
     cursors.push({show,hide});
     const inspect=i=>cursors.forEach(c=>c.show(i));
     const clear=()=>cursors.forEach(c=>c.hide());
-    svg.onpointermove=svg.onpointerdown=e=>{
+    function hover(e){
       const x=e.clientX-svg.getBoundingClientRect().left;
       let i=0;
       while(i+1<n && (horizontal(i)+horizontal(i+1))/2<x)i++;
       inspect(i);
-    };
+    }
+    if(opts.interactive)navigate(svg,left,right,hover);
+    else svg.onpointermove=svg.onpointerdown=hover;
     svg.onpointerleave=svg.onblur=clear;
     svg.onfocus=()=>inspect(current);
     svg.onkeydown=e=>{
@@ -324,11 +395,14 @@
     prices?.svg.insertAdjacentHTML('beforeend',priceDots);
   }
   const dec=v=>fmt(v,3);
-  function priceGamma(r){
-    const {split}=state;
-    const points=r.Line||[];
+  function priceGamma(r,reuse=false){
+    if(!reuse)drag=null;
+    const {layout,links}=state,split=layout==='split';
+    const all=r.Line||[];
+    const points=view?all.filter(p=>p.Time>=view.start&&p.Time<=view.end):all;
     let legend=r.Interpolated?'<span><i class="estimate"></i>Gamma 线性估算</span>':'';
-    if(points.some(p=>p.Crossing))legend+='<span><i style="background:var(--cross-up)"></i>上穿零轴</span><span><i style="background:var(--cross-down)"></i>下穿零轴</span>';
+    if(all.some(p=>p.Crossing))legend+='<span><i style="background:var(--cross-up)"></i>上穿零轴</span><span><i style="background:var(--cross-down)"></i>下穿零轴</span>';
+    legend+='<button type="button" id="toggleCrossLinks" aria-controls="crossLinks">连线</button>';
     const price={key:'Price',label:r.Target+' 价格'+(split?' · USDT':' · 左轴'),color:'blue',grid:priceGrid,format:v=>fmt(v),tick:v=>fmt(v,0)};
     const gamma={key:'Gamma',label:r.Source+' Gamma'+(split?'':' · 右轴'),color:'buy',tick:dec,
       connectGaps:r.Source==='BTC',
@@ -337,13 +411,25 @@
       format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+
         (p.Backfill==='mm_chain80'?'（MM 期权链重算）':p.Backfill?'（MM 实测）':'')};
     const series=split?[gamma]:[price,gamma];
-    const axis={time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time)+(p.Crossing>0?' · 上穿零轴':p.Crossing<0?' · 下穿零轴':''),cursors:[]};
+    const axis={time:true,view,reuse,interactive:all.length>1,tick:p=>stamp(p.Time),title:p=>date(p.Time)+(p.Crossing>0?' · 上穿零轴':p.Crossing<0?' · 下穿零轴':''),cursors:[]};
     $('line').classList.toggle('tall',!split);
     $('priceLine').hidden=!split;
     const main=plot('line',points,series,{...axis,dual:!split,symmetricAxis:split?0:1,legend});
     const prices=split?plot('priceLine',points,[price],{...axis,none:'所选时间内没有可用价格'}):main;
     if(!split)$('priceLine').replaceChildren();
     drawCrossings(points,main,prices);
+    const toggle=$('toggleCrossLinks'),overlay=$('crossLinks');
+    if(!toggle)return;
+    toggle.disabled=!all.some(p=>p.Crossing&&Number.isFinite(p.Price));
+    function syncLinks(){
+      const visible=links[layout]&&!toggle.disabled;
+      toggle.setAttribute('aria-pressed',visible);
+      toggle.title=toggle.disabled?'当前范围没有可连接的穿轴点':visible?'隐藏穿轴连线':'显示穿轴连线';
+      // Keep the SVG measurable while hidden so resized links stay aligned.
+      overlay.setAttribute('visibility',visible?'visible':'hidden');
+    }
+    toggle.onclick=()=>{links[layout]=!links[layout];syncLinks()};
+    syncLinks();
   }
   function charts(){
     const r=data;

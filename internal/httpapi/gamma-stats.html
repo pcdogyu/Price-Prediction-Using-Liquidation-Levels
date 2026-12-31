@@ -17,8 +17,8 @@
 <section class="surface filters" aria-label="统计条件">
 <div id="modes" class="rail" role="group" aria-label="分析币种"></div>
 <div id="layout" role="group" aria-label="图表布局">
-<button type="button" value="split" aria-pressed="false" aria-controls="line priceLine">分拆</button>
-<button type="button" value="combined" aria-pressed="true" aria-controls="line priceLine">合并</button>
+<button type="button" value="split" aria-pressed="true" aria-controls="line priceLine">分拆</button>
+<button type="button" value="combined" aria-pressed="false" aria-controls="line priceLine">合并</button>
 </div>
 <div id="directions" class="rail" role="group" aria-label="双币关联方向" hidden></div>
 <div id="ranges" class="rail" role="group" aria-label="历史范围"></div>
@@ -29,11 +29,11 @@
 <section id="summary" aria-label="统计摘要"></section>
 <section class="surface" id="joint" hidden><h2>双币同向与分歧</h2><div class="scroll"></div></section>
 <section class="surface">
-<div class="gs-head"><h2>价格与 Gamma</h2><span id="pair"></span></div>
+<div class="gs-head"><h2>价格与 Gamma</h2><span>滚轮缩放 · 放大后左右拖动 · 双击还原</span><span id="pair"></span></div>
 <div class="linked-charts">
 <svg id="crossLinks" aria-hidden="true"></svg>
-<div class="chart tall" id="line"></div>
-<div class="chart" id="priceLine" hidden></div>
+<div class="chart" id="line"></div>
+<div class="chart" id="priceLine"></div>
 </div>
 <p class="note" id="coverage"></p>
 </section>
