@@ -17,7 +17,7 @@
   const table = (cols,rows) => '<table><thead><tr>'+cols.map(c=>'<th scope="col">'+c+'</th>').join('')+'</tr></thead><tbody>'+
     rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
   const level = (r,i) => (r.Levels[i-1]??-1)+' ～ '+(r.Levels[i]??1);
-  const state = {modes:'BTC',directions:'BTC',ranges:30,periods:60};
+  const state = {modes:'BTC',directions:'BTC',ranges:30,periods:60,split:false};
   let data, page=0, controller;
   const today = date(Date.now()).slice(0,10);
   for(const id of ['from','to']){
@@ -36,7 +36,7 @@
       b.setAttribute('aria-pressed',x===state[id]);
       b.onclick=()=>{
         state[id]=x;
-        rail.querySelectorAll('button').forEach(v=>v.setAttribute('aria-pressed',b===v));
+        rail.querySelectorAll(':scope > button').forEach(v=>v.setAttribute('aria-pressed',b===v));
         $('directions').hidden=state.modes!=='双币关联';
         $('dates').hidden=state.ranges!=='自定义';
         load(b);
@@ -45,6 +45,15 @@
     }
   }
   controls('modes',['BTC','ETH','双币关联']);
+  $('modes').lastElementChild.before($('layout'));
+  const layouts=$('layout').querySelectorAll('button');
+  for(const b of layouts){
+    b.onclick=()=>{
+      state.split=b.value==='split';
+      layouts.forEach(v=>v.setAttribute('aria-pressed',b===v));
+      if(data&&!$('report').hidden)priceGamma(data);
+    };
+  }
   controls('directions',['BTC','ETH'],x=>x+' Gamma → '+(x==='BTC'?'ETH':'BTC')+' 价格');
   controls('ranges',[7,30,60,90,180,'自定义'],x=>typeof x==='number'?x+'天':x);
   controls('periods',[5,15,30,60,240,720,1440],period);
@@ -131,12 +140,13 @@
       metric('历史平均收益',cell(s,'Mean'),'基准上涨率 '+cell(r.Base,'Up'),tone(s?.Mean))+
       metric('区间样本 / 总样本',(s?.N??'—')+' / '+r.Base.N,'较基准提升 '+pp(s?.Lift));
     $('pair').textContent=r.CurrentBin<0?'无新鲜 Gamma，暂停区间估计':'摘要对应 Gamma 区间 '+level(r,r.CurrentBin);
+    const chartOnly=[r.Interpolated&&'补值',r.CombinedBTC&&'旧口径'].filter(Boolean).join('和');
     $('coverage').textContent=[
       r.Count?'统计覆盖 '+date(r.First)+' 至 '+date(r.Last):'',
       r.Estimated?r.Estimated+' 条使用估算时延':'',
       r.Interpolated?'Gamma 线性补值 '+r.Interpolated+' 分钟':'',
       r.CombinedBTC?'BTC 旧口径实测 '+r.CombinedBTC+' 分钟':'',
-      r.Interpolated||r.CombinedBTC?'补值和旧口径仅供看图，不计入统计':'',
+      chartOnly?chartOnly+'仅供看图，不计入统计':'',
       r.Removed>r.CombinedBTC?'另排除 '+(r.Removed-r.CombinedBTC)+' 条异常或重叠记录':''
     ].filter(Boolean).join(' · ');
     $('joint').hidden=!r.Joint;
@@ -259,33 +269,45 @@
       tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,x>width/2?x-tip.offsetWidth-8:x+8))+'px';
     }
     function hide(){tip.hidden=true;cursor.setAttribute('visibility','hidden')}
+    const cursors=opts.cursors||[];
+    cursors.push({show,hide});
+    const inspect=i=>cursors.forEach(c=>c.show(i));
+    const clear=()=>cursors.forEach(c=>c.hide());
     svg.onpointermove=svg.onpointerdown=e=>{
       const x=e.clientX-svg.getBoundingClientRect().left;
       let i=0;
       while(i+1<n && (horizontal(i)+horizontal(i+1))/2<x)i++;
-      show(i);
+      inspect(i);
     };
-    svg.onpointerleave=svg.onblur=hide;
-    svg.onfocus=()=>show(current);
+    svg.onpointerleave=svg.onblur=clear;
+    svg.onfocus=()=>inspect(current);
     svg.onkeydown=e=>{
-      if(e.key==='Escape')hide();
-      if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();show(current+(e.key==='ArrowLeft'?-1:1))}
+      if(e.key==='Escape')clear();
+      if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();inspect(current+(e.key==='ArrowLeft'?-1:1))}
     };
+  }
+  const dec=v=>fmt(v,3);
+  function priceGamma(r){
+    const {split}=state;
+    const legend=(r.Interpolated?'<span><i class="estimate"></i>Gamma 线性估算</span>':'')+
+      (r.CombinedBTC?'<span><i class="legacy"></i>BTC 旧口径（含 USDC）</span>':'');
+    const price={key:'Price',label:r.Target+' 价格'+(split?' · USDT':' · 左轴'),color:'blue',format:v=>fmt(v),tick:v=>fmt(v,0)};
+    const gamma={key:'Gamma',label:r.Source+' Gamma'+(split?'':' · 右轴'),color:'buy',tick:dec,
+      segment:(a,b)=>[a.CombinedBTC||b.CombinedBTC?'legacy':'',b.Gap?'estimate':''].filter(Boolean).join(' '),
+      marker:p=>p.Gap&&!p.Interpolated,
+      fill:p=>p.CombinedBTC?'var(--warning)':'var(--buy)',
+      format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+(p.CombinedBTC?'（旧口径含 USDC）':'')};
+    const axis={time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time),cursors:[]};
+    $('line').classList.toggle('tall',!split);
+    $('priceLine').hidden=!split;
+    plot('line',r.Line,split?[gamma]:[price,gamma],{...axis,dual:!split,legend});
+    if(split)plot('priceLine',r.Line,[price],{...axis,none:'所选时间内没有可用价格'});
+    else $('priceLine').replaceChildren();
   }
   function charts(){
     const r=data;
-    const dec=v=>fmt(v,3);
     const minute=p=>signed(p.Offset,0)+'m';
-    const legend=(r.Interpolated?'<span><i class="estimate"></i>Gamma 线性估算</span>':'')+
-      (r.CombinedBTC?'<span><i class="legacy"></i>BTC 旧口径（含 USDC）</span>':'');
-    plot('line',r.Line,[
-      {key:'Price',label:r.Target+' 价格 · 左轴',color:'blue',format:v=>fmt(v),tick:v=>fmt(v,0)},
-      {key:'Gamma',label:r.Source+' Gamma · 右轴',color:'buy',tick:dec,
-        segment:(a,b)=>[a.CombinedBTC||b.CombinedBTC?'legacy':'',b.Gap?'estimate':''].filter(Boolean).join(' '),
-        marker:p=>p.Gap&&!p.Interpolated,
-        fill:p=>p.CombinedBTC?'var(--warning)':'var(--buy)',
-        format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+(p.CombinedBTC?'（旧口径含 USDC）':'')}
-    ],{dual:true,time:true,legend,tick:p=>stamp(p.Time),title:p=>date(p.Time)});
+    priceGamma(r);
     plot('curve',r.Curve,[
       {key:'Up',label:'上穿 (%)',color:'buy',format:pct},
       {key:'Down',label:'下穿 (%)',color:'sell',format:pct}

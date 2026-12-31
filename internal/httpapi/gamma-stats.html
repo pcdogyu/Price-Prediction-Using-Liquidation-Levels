@@ -16,6 +16,10 @@
 <button type="button" id="refresh">刷新数据</button></header>
 <section class="surface filters" aria-label="统计条件">
 <div id="modes" class="rail" role="group" aria-label="分析币种"></div>
+<div id="layout" role="group" aria-label="图表布局">
+<button type="button" value="split" aria-pressed="false" aria-controls="line priceLine">分拆</button>
+<button type="button" value="combined" aria-pressed="true" aria-controls="line priceLine">合并</button>
+</div>
 <div id="directions" class="rail" role="group" aria-label="双币关联方向" hidden></div>
 <div id="ranges" class="rail" role="group" aria-label="历史范围"></div>
 <form id="dates" hidden><label>从 <input type="date" id="from" required></label><label>至 <input type="date" id="to" required></label><button type="submit">查询</button></form>
@@ -27,7 +31,9 @@
 <section class="surface" id="joint" hidden><h2>双币同向与分歧</h2><div class="scroll"></div></section>
 <section class="surface">
 <div class="gs-head"><h2>价格与 Gamma</h2><span id="pair"></span></div>
-<div class="chart tall" id="line"></div><p class="note" id="coverage"></p>
+<div class="chart tall" id="line"></div>
+<div class="chart" id="priceLine" hidden></div>
+<p class="note" id="coverage"></p>
 </section>
 <section class="surface"><div class="gs-head"><h2>不同 Gamma 区间的上涨概率</h2><span>n 为样本数 · 不足 10 个时淡化显示 · 选择格子查看收益与置信区间</span></div>
 <div id="heat"></div></section>
