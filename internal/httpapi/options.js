@@ -219,6 +219,81 @@
       line('Deribit Gamma',gammaCheck)+'</div></div>';
   }
 
+  const historyPanels = new Map();
+  const historyTime = new Intl.DateTimeFormat('zh-CN', {
+    timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false
+  });
+  const actionLabel = action => ({
+    long:'<b class="gex-pos">看多</b>', short:'<b class="gex-neg">看空</b>', wait:'<b class="options-zero">观望</b>'
+  })[action] || '—';
+
+  function changeReason(e) {
+    const reasons = {
+      confirmed:e.action==='long'?'放量上破，回踩企稳':'放量下破，反抽受阻',
+      incomplete:'行情或期权数据不完整', delivery:'进入交割窗口', near_flip:'进入 Flip 缓冲区',
+      gex:'净 GEX 尚未连续确认', deribit:e.deribit==='divergent'?'两平台 Gamma 方向分歧':'等待有效 Deribit Gamma',
+      candles:'15 分钟行情不完整', range:'等待放量突破', timeout:'回测确认超时', weak:'突破成交额不足',
+      failed:'收盘回到突破位另一侧', reversed:'标记价触及或越过失效位', expired:'突破过期或跨越交割',
+      mark:'等待标记价更新', retest:'等待回测确认', barrier:'收盘价与标记价未同时通过关键位'
+    };
+    return reasons[e.state] || '等待确认';
+  }
+
+  function historyPanel(asset) {
+    if (historyPanels.has(asset)) return historyPanels.get(asset);
+    const panel=document.createElement('section'), id='changes-'+asset;
+    panel.className='option-history';
+    panel.innerHTML='<div class="option-line"><h3>状态变化历史 · 24 小时</h3>'+
+      '<button type="button" aria-expanded="false" aria-controls="'+id+'" hidden></button></div>'+
+      '<p class="muted" role="status">正在读取分钟记录…</p><ol id="'+id+'"></ol>';
+    const button=panel.querySelector('button');
+    button.onclick=()=>{
+      const open=panel.classList.toggle('expanded');
+      button.setAttribute('aria-expanded',String(open));
+      button.textContent=open?'收起':'展开全部';
+      panel.querySelector('ol').scrollTop=0;
+    };
+    historyPanels.set(asset,panel);
+    return panel;
+  }
+
+  async function loadChanges(asset, now, requestID) {
+    const panel=historyPanel(asset), list=panel.querySelector('ol'), button=panel.querySelector('button');
+    const status=panel.querySelector('p');
+    const query=new URLSearchParams({symbol:asset+'USDT',view:'changes',
+      from:new Date(now-86400000).toISOString(),to:new Date(now).toISOString()});
+    try {
+      const response=await fetch(base+'api/v1/options/history?'+query,
+        {cache:'no-store',signal:AbortSignal.timeout(15000)});
+      if (!response.ok) throw new Error();
+      const {data}=await response.json();
+      if (requestID!==sequence) return;
+      let count=0, gaps=0;
+      const rows=data.events.reverse().map(e=>{
+        if (e.previous) count++;
+        if (e.gap_minutes) gaps++;
+        const prior=e.previous?actionLabel(e.previous)+' → ':e.gap_minutes?'恢复采集 · ':'初始状态 · ';
+        const reason=(e.gap_minutes?'缺失 '+Number(e.gap_minutes)+' 分钟，':'')+changeReason(e);
+        return '<li><time title="'+stamp(e.evaluated_at)+'">'+
+          historyTime.format(new Date(e.evaluated_at))+'</time><span>'+prior+actionLabel(e.action)+
+          '</span><span class="muted">'+escape(reason)+'</span></li>';
+      }).join('');
+      if (list.innerHTML!==rows) list.innerHTML=rows;
+      button.hidden=data.events.length<=5;
+      button.textContent=panel.classList.contains('expanded')?'收起':'展开全部';
+      const unchanged={long:'持续看多',short:'持续看空',wait:'持续观望'}[data.last_action];
+      const summary=count?count+' 次变化':gaps?'连续采样期间无变化':unchanged?'期间无变化 · '+unchanged:'期间无变化';
+      status.textContent=!data.last_at?'暂无记录':summary+
+        (gaps?' · '+gaps+' 处采集中断':'')+' · 北京时间 '+historyTime.format(new Date(data.first_at))+' 至 '+
+        historyTime.format(new Date(data.last_at))+(now-Date.parse(data.last_at)>120000?' · 记录延迟':'');
+    } catch {
+      if (requestID!==sequence) return;
+      list.replaceChildren();
+      button.hidden=true;
+      status.textContent='历史加载失败，下次刷新将自动重试。';
+    }
+  }
+
   function showInsights(data) {
     clearTimeout(insightsTimeout);
     insightsTimeout=setTimeout(()=>{
@@ -228,6 +303,7 @@
     const now=Date.parse(data.to), alerts=[];
     const line=(label,body)=>'<div class="option-line"><span>'+label+'</span><b>'+body+'</b></div>';
     const tile=(label,value,detail)=>'<div><span class="muted">'+label+'</span><strong>'+value+'</strong><span class="muted">'+detail+'</span></div>';
+    const focused=document.activeElement;
     $('options-insights').innerHTML=['ETH','BTC'].map(asset=>{
       const s=data.series.find(v=>v.symbol===asset+'USDT');
       const i=s?.insights||{}, {mark,net,flip,wall,iv,projected,before,after,crossing}=i;
@@ -265,6 +341,12 @@
         line('实测变化',delta+(before&&after&&before.net*after.net<0?' · '+direction(after.net):''))+'</div>'+
         plan(i,line)+'</article>';
     }).join('');
+    for (const asset of ['ETH','BTC']) {
+      const panel=historyPanel(asset);
+      $('options-'+asset.toLowerCase()).append(panel);
+      if (panel.contains(focused)) focused.focus({preventScroll:true});
+      loadChanges(asset,now,sequence);
+    }
     const alert=$('options-alert'), message=alerts.join('　｜　');
     if (message!==alert.textContent) alert.textContent=message;
     alert.hidden=!message;

@@ -80,3 +80,58 @@ func (s *Store) OptionHistory(ctx context.Context, symbol string, from, to time.
 	}
 	return result, rows.Err()
 }
+
+// OptionChanges reads only the decision archive. Include the preceding slot
+// so a change right at the window boundary has a known prior direction.
+func (s *Store) OptionChanges(ctx context.Context, symbol string, from, to time.Time) (domain.OptionChanges, error) {
+	out := domain.OptionChanges{Events: []domain.OptionChange{}}
+	start := from.Truncate(time.Minute).Add(-time.Minute)
+	rows, err := s.options().QueryContext(ctx, `SELECT ts, payload FROM option_plan_history
+		WHERE symbol=? AND ts>=? AND ts<? ORDER BY ts`, symbol, start.UnixMilli(), to.UnixMilli())
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	var prev string
+	var lastSlot int64
+	for rows.Next() {
+		var slot int64
+		var raw []byte
+		if err := rows.Scan(&slot, &raw); err != nil {
+			return out, err
+		}
+		var d struct {
+			EvaluatedAt time.Time `json:"evaluated_at"`
+			Action      string    `json:"action"`
+			Insights    struct {
+				Plan struct{ State, Deribit string } `json:"plan"`
+			} `json:"insights"`
+		}
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return out, err
+		}
+		if !d.EvaluatedAt.Before(to) {
+			continue
+		}
+		if !d.EvaluatedAt.Before(from) {
+			ev := domain.OptionChange{EvaluatedAt: d.EvaluatedAt, Action: d.Action, State: d.Insights.Plan.State, Deribit: d.Insights.Plan.Deribit}
+			if out.FirstAt.IsZero() {
+				out.FirstAt = d.EvaluatedAt
+			}
+			out.LastAt = d.EvaluatedAt
+			out.LastAction = d.Action
+			// Compare minute slots, not wall-clock times jittered by collection.
+			if prev != "" {
+				ev.GapMinutes = (slot-lastSlot)/time.Minute.Milliseconds() - 1
+				if ev.GapMinutes == 0 {
+					ev.Previous = prev
+				}
+			}
+			if ev.Previous != ev.Action {
+				out.Events = append(out.Events, ev)
+			}
+		}
+		prev, lastSlot = d.Action, slot
+	}
+	return out, rows.Err()
+}

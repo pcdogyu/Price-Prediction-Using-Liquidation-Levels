@@ -79,3 +79,7 @@ func (s *Service) recordOptionDecision(ctx context.Context, symbol string, now t
 func (s *Service) OptionHistory(ctx context.Context, symbol string, from, to time.Time) ([]domain.OptionHistoryEntry, error) {
 	return s.store.OptionHistory(ctx, symbol, from, to)
 }
+
+func (s *Service) OptionChanges(ctx context.Context, symbol string, from, to time.Time) (domain.OptionChanges, error) {
+	return s.store.OptionChanges(ctx, symbol, from, to)
+}

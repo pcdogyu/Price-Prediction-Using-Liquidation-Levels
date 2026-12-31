@@ -183,7 +183,12 @@ func (s *Server) optionHistory(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, fmt.Errorf("expected BTCUSDT or ETHUSDT and a window of at most 24 hours"))
 		return
 	}
-	data, err := s.svc.OptionHistory(r.Context(), symbol, from, to)
+	var data any
+	if r.URL.Query().Get("view") == "changes" {
+		data, err = s.svc.OptionChanges(r.Context(), symbol, from, to)
+	} else {
+		data, err = s.svc.OptionHistory(r.Context(), symbol, from, to)
+	}
 	if err != nil {
 		problem(w, http.StatusServiceUnavailable, err)
 		return

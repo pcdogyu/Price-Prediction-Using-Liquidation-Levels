@@ -55,3 +55,20 @@ type OptionHistoryEntry struct {
 	OptionDecision
 	Chain *OptionChainSnapshot `json:"chain"`
 }
+
+// A blank Previous marks a baseline, never an inferred transition.
+type OptionChange struct {
+	EvaluatedAt time.Time `json:"evaluated_at"`
+	Previous    string    `json:"previous,omitempty"`
+	Action      string    `json:"action"`
+	State       string    `json:"state"`
+	Deribit     string    `json:"deribit"`
+	GapMinutes  int64     `json:"gap_minutes,omitempty"`
+}
+
+type OptionChanges struct {
+	LastAction string         `json:"last_action,omitempty"`
+	FirstAt    time.Time      `json:"first_at,omitzero"`
+	LastAt     time.Time      `json:"last_at,omitzero"`
+	Events     []OptionChange `json:"events"`
+}

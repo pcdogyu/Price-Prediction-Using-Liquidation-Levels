@@ -198,3 +198,62 @@ func TestOptionDecisionHistoryEndpoint(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 }
+
+func TestOptionChangesByEvaluationTime(t *testing.T) {
+	srv, st := testService(t, config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	defer st.Close()
+	start := time.Date(2026, 12, 30, 15, 58, 0, 0, time.UTC)
+	save := func(symbol string, offset int, reason string) {
+		t.Helper()
+		slot := start.Add(time.Duration(offset) * time.Minute)
+		plan := domain.OptionPlan{State: reason}
+		if reason == "up" || reason == "down" {
+			plan = domain.OptionPlan{State: "confirmed", Deribit: "aligned", Price: domain.OptionPriceSetup{State: "held", Direction: reason, Level: 1, VolumeOK: true}}
+		}
+		d := domain.OptionDecision{Symbol: symbol, Minute: slot, AsOf: slot.Add(50 * time.Second), EvaluatedAt: slot.Add(52 * time.Second), Action: plan.Action(), Insights: domain.OptionInsights{Plan: plan}}
+		if err := st.SaveOptionDecision(context.Background(), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, state := range []string{"up", "up", "reversed", "timeout", "down"} {
+		save("ETHUSDT", i, state)
+	}
+	save("ETHUSDT", 7, "range")
+	save("BTCUSDT", 2, "down")
+	get := func(symbol string, from, to time.Time) domain.OptionChanges {
+		t.Helper()
+		w := httptest.NewRecorder()
+		url := "/api/v1/options/history?view=changes&symbol=" + symbol + "&from=" + from.Format(time.RFC3339) + "&to=" + to.Format(time.RFC3339)
+		srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		var packet struct {
+			Data domain.OptionChanges `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &packet); err != nil || w.Code != 200 || strings.Contains(w.Body.String(), "insights") {
+			t.Fatal(err, w.Body.String())
+		}
+		return packet.Data
+	}
+	end := start.Add(8 * time.Minute)
+	h := get("ETHUSDT", start, end)
+	e := h.Events
+	if len(e) != 4 || e[0].Previous != "" || e[0].Action != "long" || !h.FirstAt.Equal(start.Add(52*time.Second)) ||
+		e[1].Previous != "long" || e[1].Action != "wait" || e[1].State != "reversed" || !e[1].EvaluatedAt.Equal(start.Add(172*time.Second)) ||
+		e[2].Previous != "wait" || e[2].Action != "short" || e[2].Deribit != "aligned" ||
+		e[3].Previous != "" || e[3].GapMinutes != 2 || !h.LastAt.Equal(e[3].EvaluatedAt) {
+		t.Fatal(h)
+	}
+	// The prior slot establishes the transition. Exclude the exact end instant.
+	window := get("ETHUSDT", e[1].EvaluatedAt, e[2].EvaluatedAt)
+	if len(window.Events) != 1 || window.Events[0].Previous != "long" || !window.LastAt.Equal(start.Add(232*time.Second)) {
+		t.Fatal(window)
+	}
+	if same := get("ETHUSDT", start.Add(time.Minute), start.Add(2*time.Minute)); len(same.Events) != 0 || same.LastAt.IsZero() || same.LastAction != "long" {
+		t.Fatal(same)
+	}
+	if btc := get("BTCUSDT", start, end); len(btc.Events) != 1 || btc.Events[0].Action != "short" {
+		t.Fatal(btc)
+	}
+	if empty := get("BTCUSDT", end, end.Add(time.Hour)); empty.Events == nil || len(empty.Events) > 0 || !empty.LastAt.IsZero() {
+		t.Fatal(empty)
+	}
+}
