@@ -89,7 +89,7 @@ type OptionGammaCleanupReport struct {
 func (s *Store) CleanupOptionGamma(ctx context.Context, now time.Time) (OptionGammaCleanupReport, error) {
 	cutoff := now.UTC().Add(-time.Duration(domain.OptionGammaMaxHours) * time.Hour)
 	var report OptionGammaCleanupReport
-	for _, table := range []string{"binance_gex_minute", "deribit_gamma_history", "option_plan_history", "gamma_paper_orders", "option_chain_history"} {
+	for _, table := range []string{"binance_gex_minute", "deribit_gamma_history", "deribit_gamma_tiers", "option_plan_history", "gamma_paper_orders", "option_chain_history"} {
 		before := cutoff
 		// A valid decision at the retention boundary can use a prior chain.
 		if table == "option_chain_history" {

@@ -59,6 +59,8 @@ func (s *Service) startDashboard(ctx context.Context) {
 		}
 	}
 	go s.deribitGammaLoop(ctx)
+	go s.gammaTierLoop(ctx, "BTC", 8*time.Second)
+	go s.gammaTierLoop(ctx, "ETH", 12*time.Second)
 	go s.optionHistoryLoop(ctx)
 	go s.gammaPaperLoop(ctx)
 	go s.backfillMarketMetrics(ctx)

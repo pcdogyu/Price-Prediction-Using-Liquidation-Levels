@@ -11,6 +11,8 @@ import (
 )
 
 const optionHistorySchema = `
+CREATE TABLE IF NOT EXISTS deribit_gamma_tiers(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
+CREATE INDEX IF NOT EXISTS deribit_tiers_retention ON deribit_gamma_tiers(ts);
 CREATE TABLE IF NOT EXISTS option_chain_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
 CREATE INDEX IF NOT EXISTS option_chain_retention ON option_chain_history(ts);
 CREATE TABLE IF NOT EXISTS option_plan_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,chain_ts INTEGER,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));

@@ -96,7 +96,7 @@ func gammaFixture(t *testing.T, contracts []gammaContract) (*DeribitClient, *[]s
 			if contract.bad == "stale" {
 				at = at.Add(-3 * time.Minute)
 			}
-			data := map[string]any{"instrument_name": name, "timestamp": at.UnixMilli()}
+			data := map[string]any{"instrument_name": name, "timestamp": at.UnixMilli(), "index_price": 42000.0}
 			if contract.bad != "http" {
 				data["greeks"] = map[string]any{"gamma": contract.gamma}
 			}

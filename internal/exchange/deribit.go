@@ -78,9 +78,10 @@ func (c *DeribitClient) get(ctx context.Context, path string, params url.Values,
 }
 
 type deribitTicker struct {
-	Name      string `json:"instrument_name"`
-	Timestamp int64  `json:"timestamp"`
-	Greeks    struct {
+	IndexPrice float64 `json:"index_price"`
+	Name       string  `json:"instrument_name"`
+	Timestamp  int64   `json:"timestamp"`
+	Greeks     struct {
 		Gamma *float64 `json:"gamma"`
 	} `json:"greeks"`
 }
