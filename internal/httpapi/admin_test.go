@@ -56,7 +56,7 @@ func TestMigrateAdminMenuMovesLegacyMenuItem(t *testing.T) {
 func TestDefaultAdminMenuUsesRequestedTopOrder(t *testing.T) {
 	menu := defaultAdminMenu()
 	want := []string{
-		"alerts", "bubbles", "liquidations", "hedge-wall", "market-info", "options",
+		"alerts", "bubbles", "liquidations", "hedge-wall", "market-info", "options", "gamma-stats",
 		"orders", "positions", "analysis", "history-orders", "stop-loss-analysis", "symbols", "config", "api-keys",
 		"order-settings", "template", "trade-monitor", "upgrade", "service-status",
 		"system-info", "menu", "system",

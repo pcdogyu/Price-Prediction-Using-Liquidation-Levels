@@ -1,0 +1,289 @@
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const base = document.querySelector('meta[name="app-base"]').content;
+  const date = ms => new Date(ms+28800000).toISOString().slice(0,16).replace('T',' ');
+  const stamp = ms => date(ms).slice(5);
+  const fmt = (v,d=2) => Number.isFinite(v) ? v.toFixed(d) : '—';
+  const signed = (v,d=2) => (v>0?'+':'')+fmt(v,d);
+  const pct = v => Number.isFinite(v) ? fmt(v)+'%' : '—';
+  const pp = v => Number.isFinite(v) ? signed(v)+' 个百分点' : '—';
+  const tone = v => v>0?'pos':v<0?'neg':'';
+  const color = (v,text) => '<span class="'+tone(v)+'">'+text+'</span>';
+  const ci = (x,unit='%') => x ? fmt(x[0])+' ～ '+fmt(x[1])+unit : '样本不足';
+  const period = n => n>=60 ? (n/60)+'h' : n+'m';
+  const empty = label => '<div class="empty">'+label+'</div>';
+  const cell = (s,k,fn=pct) => s?.N ? fn(s[k]) : '—';
+  const table = (cols,rows) => '<table><thead><tr>'+cols.map(c=>'<th scope="col">'+c+'</th>').join('')+'</tr></thead><tbody>'+
+    rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+  const level = (r,i) => (r.Levels[i-1]??-1)+' ～ '+(r.Levels[i]??1);
+  const state = {modes:'BTC',directions:'BTC',ranges:30,periods:60};
+  let data, page=0, controller;
+  const today = date(Date.now()).slice(0,10);
+  for(const id of ['from','to']){
+    $(id).max=today;
+    $(id).min=date(Date.now()-180*86400000).slice(0,10);
+  }
+  $('from').value=date(Date.now()-6*86400000).slice(0,10);
+  $('to').value=today;
+  function controls(id,items,label=x=>x){
+    const rail=$(id);
+    rail.innerHTML='<span>'+rail.getAttribute('aria-label')+'</span>';
+    for (const x of items){
+      const b=document.createElement('button');
+      b.type='button';
+      b.textContent=label(x);
+      b.setAttribute('aria-pressed',x===state[id]);
+      b.onclick=()=>{
+        state[id]=x;
+        rail.querySelectorAll('button').forEach(v=>v.setAttribute('aria-pressed',b===v));
+        $('directions').hidden=state.modes!=='双币关联';
+        $('dates').hidden=state.ranges!=='自定义';
+        load(b);
+      };
+      rail.append(b);
+    }
+  }
+  controls('modes',['BTC','ETH','双币关联']);
+  controls('directions',['BTC','ETH'],x=>x+' Gamma → '+(x==='BTC'?'ETH':'BTC')+' 价格');
+  controls('ranges',[7,30,60,90,180,'自定义'],x=>typeof x==='number'?x+'天':x);
+  controls('periods',[5,15,30,60,240,720,1440],period);
+  $('dates').onsubmit=e=>{e.preventDefault();load(e.submitter)};
+  $('refresh').onclick=()=>load($('refresh'));
+  async function load(button){
+    controller?.abort();
+    const ctl=controller=new AbortController();
+    const dual=state.modes==='双币关联';
+    const source=dual?state.directions:state.modes;
+    const target=dual?(source==='BTC'?'ETH':'BTC'):source;
+    const q=new URLSearchParams({source,target,horizon:state.periods});
+    $('report').hidden=true;
+    document.querySelectorAll('.gs [aria-busy]').forEach(b=>b.removeAttribute('aria-busy'));
+    $('status').className='';
+    if(state.ranges==='自定义'){
+      const a=$('from').value,b=$('to').value;
+      if(!a||!b||a>b||b>today||a<$('from').min||Date.parse(b)-Date.parse(a)>=180*86400000){
+        $('status').textContent='请在最近 180 天内选择起止日期，含首尾共计最多 180 天。';
+        $('status').className='bad';
+        return;
+      }
+      q.set('from',a);q.set('to',b);
+    }else q.set('days',state.ranges);
+    $('status').textContent='正在统计 '+source+' Gamma 与 '+target+' 收益…';
+    button.setAttribute('aria-busy','true');
+    const timer=setTimeout(()=>ctl.abort(),60000);
+    try{
+      const res=await fetch(base+'api/v1/gamma-stats?'+q,{cache:'no-store',signal:ctl.signal});
+      if(!res.ok)throw Error(res.status);
+      const report=await res.json();
+      if(ctl!==controller)return;
+      data=report;
+      $('report').hidden=false;
+      render(data);
+    }catch(e){
+      if(ctl!==controller)return;
+      $('report').hidden=true;
+      $('status').className='bad';
+      $('status').textContent=e.message==='401'?'登录已失效，请重新登录。':'统计加载失败，请检查时间范围或点击刷新重试。';
+    }finally{
+      clearTimeout(timer);
+      if(ctl===controller)button.removeAttribute('aria-busy');
+    }
+  }
+
+  function heatmap(id,r,columns,groups,initial){
+    const el=$(id);
+    const rows=groups.map((row,i)=>[level(r,i),...row.map((s,j)=>{
+      const strength=Math.min(45,6+Math.abs(s.Up-50)*1.2)*Math.min(1,s.N/10);
+      const bg='color-mix(in srgb,var(--'+(s.Up>=50?'buy':'sell')+') '+strength+'%,var(--panel))';
+      return '<button type="button" data-row="'+i+'" data-col="'+j+'" aria-pressed="false" '+
+        'aria-label="Gamma '+level(r,i)+'，'+columns[j]+'，上涨率 '+cell(s,'Up')+'，'+s.N+' 个样本" '+
+        (s.N?'style="background:'+bg+'"':'disabled')+'>'+(s.N?fmt(s.Up,1)+'%<small>n='+s.N+'</small>':'—')+'</button>';
+    })]).reverse();
+    el.innerHTML='<div class="scroll map">'+table(['Gamma',...columns],rows)+'</div><div class="detail" aria-live="polite"></div>';
+    const detail=el.querySelector('.detail');
+    function select(b){
+      el.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed',false);
+      b.setAttribute('aria-pressed',true);
+      const i=+b.dataset.row,j=+b.dataset.col,s=groups[i][j];
+      detail.innerHTML='<b>'+level(r,i)+' · '+columns[j]+'</b>'+[
+        ['样本',s.N+' / '+s.Days+' 天'],['上涨',pct(s.Up)],['下跌',pct(s.Down)],['平均收益',pct(s.Mean)],
+        ['平均最大涨幅',pct(s.High)],['平均最大跌幅',pct(s.Low)],['平均最大回撤',pct(s.Drawdown)],
+        ['上涨率 95% 区间',ci(s.CI)],['基准',pct(s.Baseline)],['提升',pp(s.Lift)],['提升 95% 区间',ci(s.LiftCI,' 个百分点')]
+      ].map(([k,v])=>'<div><span>'+k+'</span>'+v+'</div>').join('');
+    }
+    el.onclick=e=>{const b=e.target.closest('button:enabled');if(b)select(b)};
+    const first=el.querySelector('[data-row="'+r.CurrentBin+'"][data-col="'+initial+'"]:enabled')||
+      el.querySelector('[data-col="'+initial+'"]:enabled')||el.querySelector('button:enabled');
+    if(first)select(first);else detail.textContent='没有满足条件的完整样本。';
+  }
+
+  function render(r){
+    const col=r.Horizons.indexOf(r.Horizon),s=r.Heat[r.CurrentBin]?.[col];
+    const history=state.ranges==='自定义'&&$('to').value<today;
+    const last=history?'期末':'当前';
+    $('status').textContent=date(r.From)+' 至 '+date(r.To)+' · '+r.Source+' Gamma → '+r.Target+' '+period(r.Horizon)+' 收益 · '+
+      (r.Count?'有效记录 '+r.Count.toLocaleString()+' 条，最新起点 '+stamp(r.Last)+(r.Current==null?'（已过期）':''):'暂无符合口径的 Gamma 记录')+
+      (!r.Base.N?' · 暂无完整收益窗口':'');
+    const metric=(label,num,hint,cls='',active=false)=>'<div class="surface metric '+(active?'highlight':'')+'"><span>'+label+'</span><strong class="'+cls+'">'+num+'</strong><small>'+hint+'</small></div>';
+    $('summary').innerHTML=metric(last+' '+r.Source+' Gamma',signed(r.Current,4),'近 15 分钟变化 '+signed(r.Delta,4),tone(r.Current))+
+      metric(period(r.Horizon)+' 历史上涨概率',cell(s,'Up'),'95% 区间 '+(s?.N?ci(s.CI):'—'),tone(s?.Lift),true)+
+      metric('历史平均收益',cell(s,'Mean'),'基准上涨率 '+cell(r.Base,'Up'),tone(s?.Mean))+
+      metric('区间样本 / 总样本',(s?.N??'—')+' / '+r.Base.N,'较基准提升 '+pp(s?.Lift));
+    $('pair').textContent=r.CurrentBin<0?'无新鲜 Gamma，暂停区间估计':'摘要对应 Gamma 区间 '+level(r,r.CurrentBin);
+    $('coverage').textContent=(r.Count?'实际覆盖 '+date(r.First)+' 至 '+date(r.Last)+' · ':'')+
+      r.Estimated+' 条使用估算时延 · 排除 '+r.Removed+' 条异口径或异常记录 · 断线表示采样或行情缺失';
+    $('joint').hidden=!r.Joint;
+    if(r.Joint)$('joint').querySelector('.scroll').innerHTML=table([r.Source+' Gamma',r.Target+' Gamma','有效样本',r.Target+' 上涨率','平均收益','基准提升','95% 上涨率区间'],
+      r.Joint.map((v,i)=>[i<2?'正':'负',i%2?'负':'正',v.N,cell(v,'Up'),cell(v,'Mean'),pp(v.Lift),ci(v.CI)]));
+    heatmap('heat',r,r.Horizons.map(period),r.Heat,col);
+    const changeNames=r.Changes.map((v,i)=>i===0?'< '+v:r.Changes[i-1]+' ～ '+v);
+    changeNames.push('≥ '+r.Changes.at(-1));
+    const change=r.Delta==null?2:r.Changes.filter(x=>r.Delta>=x).length;
+    heatmap('matrix',r,changeNames,r.Matrix,change);
+    $('vol').innerHTML=table(['Gamma 区间','样本','平均振幅','平均 RV','振幅 > 0.5%','振幅 > 1%','振幅 > 2%'],
+      r.Heat.map((row,i)=>{const v=row[col];return [level(r,i),v.N,cell(v,'Range'),cell(v,'RV'),...v.Above.map(n=>v.N?pct(n):'—')]}).reverse());
+    $('cross').innerHTML='<div class="detail">'+r.Cross.map((v,i)=>'<div><span>'+(i?'下穿':'上穿')+' '+v.N+' 次</span>顺向率 '+cell(v,i?'Down':'Up')+'</div>').join('')+'</div>';
+    $('test').innerHTML=table(['事件','样本','上涨率','平均收益','相对基准提升','95% 提升区间（百分点）','探索性判断'],r.Cross.map((v,i)=>{
+      const bounds=v.LiftCI;
+      const test=!bounds?'样本不足':bounds[0]>0?'显著偏高':bounds[1]<0?'显著偏低':'不显著';
+      return [i?'下穿':'上穿',v.N,cell(v,'Up'),cell(v,'Mean'),pp(v.Lift),ci(bounds,''),'<span class="badge">'+test+'</span>'];
+    }));
+    page=0;events();charts();
+  }
+  function events(){
+    const filter=$('eventFilter').value;
+    const rows=(data.Events||[]).filter(e=>filter==='all'||e.Up===(filter==='up')).reverse();
+    const count=Math.max(1,Math.ceil(rows.length/12));
+    $('events').innerHTML=rows.length?table(['起点（北京时间）','方向','Gamma','开盘价','结束价','收益率','最大涨幅','最大跌幅','可用时间'],
+      rows.slice(page*12,page*12+12).map(e=>[date(e.Time),color(e.Up?1:-1,e.Up?'上穿':'下穿'),signed(e.Gamma,4),fmt(e.Entry),fmt(e.Exit),color(e.Return,pct(e.Return)),pct(e.High),pct(e.Low),e.Estimated?'估算':'实测'])):empty('暂无符合条件的穿轴事件');
+    $('total').textContent=rows.length+' 次 · '+(page+1)+' / '+count;
+    $('prev').disabled=!page;$('next').disabled=page+1>=count;
+  }
+  $('eventFilter').onchange=()=>{page=0;events()};
+  $('prev').onclick=()=>{page--;events()};
+  $('next').onclick=()=>{page++;events()};
+
+  // The same SVG renderer supports separate units on the right axis,
+  // disconnected samples and a keyboard-accessible inspection cursor.
+  function plot(id,points,series,opts={}){
+    const el=$(id);
+    const width=el.clientWidth;
+    if(!width)return;
+    if(!points?.some(p=>series.some(s=>Number.isFinite(p[s.key])))){
+      el.innerHTML=empty(opts.none||'有效样本不足');return;
+    }
+    el.innerHTML='<div class="legend">'+series.map(s=>'<span><i style="background:var(--'+s.color+')"></i>'+s.label+'</span>').join('')+
+      '</div><svg tabindex="0" role="img" aria-label="'+series.map(s=>s.label).join('、')+'，可用左右方向键查看"></svg><div hidden class="tip" role="status"></div>';
+    const svg=el.querySelector('svg'),tip=el.querySelector('.tip');
+    const left=opts.dual?55:50,right=width-(opts.dual?49:13),top=14,bottom=svg.clientHeight-30;
+    const n=points.length,bar=(right-left)/n;
+    const horizontal=i=>opts.bars?left+bar*(i+.5):left+(right-left)*(n===1?.5:opts.time?(points[i].Time-points[0].Time)/(points.at(-1).Time-points[0].Time):i/(n-1));
+    let content='';
+    const line=(x1,y1,x2,y2,c='chart-grid')=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="var(--'+c+')"/>';
+    const label=(x,y,v,a='middle')=>'<text x="'+x+'" y="'+y+'" text-anchor="'+a+'">'+v+'</text>';
+    const scales=[];
+    for(let axis=0;axis<(opts.dual?2:1);axis++){
+      const keys=opts.dual?[series[axis]]:series;
+      const values=points.flatMap(p=>keys.map(s=>p[s.key])).filter(Number.isFinite);
+      let lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
+      if(opts.symmetric){hi=Math.max(.01,Math.abs(lo),Math.abs(hi));lo=-hi}
+      if(lo===hi){const pad=Math.abs(lo)*.001||.01;lo-=pad;hi+=pad}
+      const y=v=>bottom-(bottom-top)*(v-lo)/(hi-lo);
+      scales.push(y);
+      for(let j=0;j<=4;j++){
+        const v=lo+(hi-lo)*j/4,yy=y(v);
+        if(!axis)content+=line(left,yy,right,yy,opts.symmetric&&j===2?'strong-line':'chart-grid');
+        if(values.length)content+=label(axis?right+6:left-6,yy+4,keys[0].tick?.(v)??fmt(v),axis?'start':'end');
+      }
+    }
+    const ticks=Math.min(n,Math.max(2,Math.floor((right-left)/(opts.bars?41:105))));
+    let lastLabel=-Infinity;
+    for(let k=0;k<ticks;k++){
+      const i=Math.round((n-1)*k/Math.max(1,ticks-1));
+      const x=horizontal(i);
+      if(opts.time && k>0 && k<ticks-1 && (x-lastLabel<100||right-x<100))continue;
+      if(id==='curve' && Math.abs(points[i].Offset)<40)continue;
+      content+=label(x,bottom+20,opts.tick(points[i]),!opts.bars&&i===0?'start':!opts.bars&&i===n-1?'end':'middle');
+      lastLabel=x;
+    }
+    if(id==='curve'){
+      const zero=horizontal(points.findIndex(p=>p.Offset===0));
+      content+=line(zero,top,zero,bottom,'strong-line')+label(zero,bottom+20,'0');
+    }
+    series.forEach((s,j)=>{
+      const y=scales[opts.dual?j:0],c='var(--'+s.color+')';
+      let path='',connected=false;
+      points.forEach((p,i)=>{
+        const v=p[s.key];
+        if(!Number.isFinite(v)){connected=false;return}
+        const x=horizontal(i),yy=y(v);
+        if(opts.bars){
+          const w=Math.max(2,bar*.31);
+          content+='<rect x="'+(x+(j?1:-w-1))+'" y="'+Math.min(y(0),yy)+'" width="'+w+'" height="'+Math.abs(y(0)-yy)+'" fill="'+c+'"/>';
+        }else{
+          const start=!connected||p.Gap;
+          path+=(start?'M':'L')+x.toFixed(2)+' '+yy.toFixed(2);
+          if(start||n<=30)content+='<circle cx="'+x+'" cy="'+yy+'" r="2" fill="'+c+'"/>';
+          connected=true;
+        }
+      });
+      if(path)content+='<path fill="none" stroke="'+c+'" stroke-width="1.7" stroke-linejoin="round" d="'+path+'"/>';
+    });
+    svg.innerHTML=content+'<line y1="'+top+'" y2="'+bottom+'" stroke="var(--muted)" stroke-dasharray="3 3" visibility="hidden"/>';
+    const cursor=svg.lastElementChild;
+    let current=n-1;
+    function show(i){
+      current=Math.max(0,Math.min(n-1,i));
+      const x=horizontal(current),p=points[current];
+      cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);cursor.setAttribute('visibility','visible');
+      tip.innerHTML='<b>'+(opts.title||opts.tick)(p)+'</b>'+series.map(s=>'<br>'+s.label+'　'+s.format(p[s.key])).join('')+(opts.extra?'<br>'+opts.extra(p):'');
+      tip.hidden=false;
+      tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,x>width/2?x-tip.offsetWidth-8:x+8))+'px';
+    }
+    function hide(){tip.hidden=true;cursor.setAttribute('visibility','hidden')}
+    svg.onpointermove=svg.onpointerdown=e=>{
+      const x=e.clientX-svg.getBoundingClientRect().left;
+      let i=0;
+      while(i+1<n && (horizontal(i)+horizontal(i+1))/2<x)i++;
+      show(i);
+    };
+    svg.onpointerleave=svg.onblur=hide;
+    svg.onfocus=()=>show(current);
+    svg.onkeydown=e=>{
+      if(e.key==='Escape')hide();
+      if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();show(current+(e.key==='ArrowLeft'?-1:1))}
+    };
+  }
+  function charts(){
+    const r=data;
+    const dec=v=>fmt(v,3);
+    const minute=p=>signed(p.Offset,0)+'m';
+    plot('line',r.Line,[
+      {key:'Price',label:r.Target+' 价格 · 左轴',color:'blue',format:v=>fmt(v),tick:v=>fmt(v,0)},
+      {key:'Gamma',label:r.Source+' Gamma · 右轴',color:'buy',format:v=>signed(v,4),tick:dec}
+    ],{dual:true,time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time)});
+    plot('curve',r.Curve,[
+      {key:'Up',label:'上穿 (%)',color:'buy',format:pct},
+      {key:'Down',label:'下穿 (%)',color:'sell',format:pct}
+    ],{symmetric:true,tick:minute,extra:p=>'样本 '+p.NUp+' / '+p.NDown,none:'暂无完整穿轴窗口'});
+    plot('lags',r.Lags,[
+      {key:'Pearson',label:'Pearson',color:'blue',format:dec,tick:dec},
+      {key:'Spearman',label:'Spearman',color:'buy',format:dec}
+    ],{bars:true,symmetric:true,tick:p=>signed(p.Offset,0),title:minute,extra:p=>'样本 '+p.N});
+    const best=r.Lags.filter(p=>p.Spearman!=null).sort((a,b)=>Math.abs(b.Spearman)-Math.abs(a.Spearman))[0];
+    $('lagNote').textContent=best?'绝对秩相关最高 · '+(best.Offset===0?'同期':(best.Offset>0?'Gamma 领先 ':'价格领先 ')+Math.abs(best.Offset)+' 分钟')+' · ρ '+dec(best.Spearman)+' · '+best.N+' 对样本':'暂无可比较的变化序列';
+    plot('rolling',r.Rolling,[
+      {key:'IC',label:'Gamma 与未来收益相关系数 · 左轴',color:'blue',format:dec},
+      {key:'Hit',label:'方向命中率 · 右轴',color:'buy',format:pct,tick:v=>fmt(v,1)+'%'}
+    ],{dual:true,time:true,tick:p=>stamp(p.Time).slice(0,5),title:p=>date(p.Time),extra:p=>'样本 '+p.N});
+  }
+  let resize;
+  window.addEventListener('resize',()=>{
+    clearTimeout(resize);
+    resize=setTimeout(()=>{if(data&&!$('report').hidden)charts()},120);
+  });
+  const currentLink=document.querySelector('.app-links a[aria-current="page"]');
+  if(currentLink)currentLink.scrollIntoView({block:'nearest',inline:'center'});
+  load($('refresh'));
+})();

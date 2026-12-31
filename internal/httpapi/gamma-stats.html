@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="app-base" content="{{BASE}}"><script src="{{BASE}}assets/theme.js"></script>
+<title>Gamma 统计 · 清算墙雷达</title>
+<link rel="stylesheet" href="{{BASE}}assets/pages.css">
+<link rel="stylesheet" href="{{BASE}}assets/theme.css">
+<link rel="stylesheet" href="{{BASE}}assets/gamma-stats.css">
+<script src="{{BASE}}assets/shared.js" defer></script><script src="{{BASE}}assets/gamma-stats.js" defer></script>
+</head>
+<body data-page="gamma-stats">{{NAV}}
+<main class="workspace gs">
+<header class="page-heading"><div><span class="kicker">DERIBIT · BINANCE</span><h1>Gamma 统计</h1>
+<p>归一化 Gamma 与永续合约收益 · 北京时间 · 价格单位 USDT</p></div>
+<button type="button" id="refresh">刷新数据</button></header>
+<section class="surface filters" aria-label="统计条件">
+<div id="modes" class="rail" role="group" aria-label="分析币种"></div>
+<div id="directions" class="rail" role="group" aria-label="双币关联方向" hidden></div>
+<div id="ranges" class="rail" role="group" aria-label="历史范围"></div>
+<form id="dates" hidden><label>从 <input type="date" id="from" required></label><label>至 <input type="date" id="to" required></label><button type="submit">查询</button></form>
+<div id="periods" class="rail" role="group" aria-label="预测周期"></div>
+</section>
+<p id="status" role="status" aria-live="polite">正在读取实测记录…</p>
+<div id="report" hidden>
+<section id="summary" aria-label="统计摘要"></section>
+<section class="surface" id="joint" hidden><h2>双币同向与分歧</h2><div class="scroll"></div></section>
+<section class="surface">
+<div class="gs-head"><h2>价格与 Gamma</h2><span id="pair"></span></div>
+<div class="chart tall" id="line"></div><p class="note" id="coverage"></p>
+</section>
+<section class="surface"><div class="gs-head"><h2>不同 Gamma 区间的上涨概率</h2><span>n 为样本数 · 不足 10 个时淡化显示 · 选择格子查看收益与置信区间</span></div>
+<div id="heat"></div></section>
+<div class="two">
+<section class="surface"><h2>穿轴前后平均收益</h2><p class="note">以穿轴可用时的开盘价为基准 · 横轴为相对分钟</p><div class="chart" id="curve"></div><div id="cross"></div></section>
+<section class="surface"><h2>领先与滞后</h2><p class="note">5 分钟 Gamma 变化与 5 分钟收益 · 正偏移表示 Gamma 领先</p><div class="chart" id="lags"></div><p id="lagNote" class="note"></p></section>
+</div>
+<section class="surface"><div class="gs-head"><h2>Gamma 与变化速度</h2><span>行代表当前值 · 列代表近 15 分钟变化量 · 格内为上涨概率</span></div><div id="matrix"></div></section>
+<section class="surface"><div class="gs-head"><h2>未来波动率与振幅</h2><span>振幅为区间高低价差 ÷ 入场价 · RV 为未年化已实现波动率</span></div><div id="vol" class="scroll"></div></section>
+<section class="surface"><div class="gs-head"><h2>近 30 天滚动预测能力</h2><span>逐日回看最多 7 天已结束的样本 · 仅使用选定范围</span></div><div class="chart" id="rolling"></div></section>
+<section class="surface"><div class="gs-head"><h2>穿轴事件与统计显著性</h2><label>方向 <select id="eventFilter"><option value="all">全部</option><option value="up">上穿</option><option value="down">下穿</option></select></label></div>
+<div id="test" class="scroll"></div><div id="events" class="scroll"></div>
+<div class="pager"><span id="total"></span><button id="prev" type="button">上一页</button><button id="next" type="button">下一页</button></div></section>
+<details class="surface"><summary>数据口径与统计方法</summary>
+<p>使用 Deribit 期权页归一化 Gamma，按持仓量取前 80 个反向合约，剔除 BTC 合并 USDC 的旧口径、部分采集与缺失记录。它反映 CALL 与 PUT 的相对强度，不能代表做市商实际仓位。双币关联只描述交叉关系，未剔除币种间共同波动。</p>
+<p>以实际可用时间的下一分钟为起点，旧记录至少预留 150 秒采集时间。只用已结束的 Binance 分钟 K 线。收益从起点开盘算到周期末收盘，振幅按最高价和最低价计算，回撤取开盘后逐分钟收盘价的峰谷跌幅，RV 为分钟对数收益平方和的平方根。</p>
+<p>每个周期按时间顺序取互不重叠的完整窗口。区间左闭右开，最右端含最大值。摘要按最新 Gamma 所在区间展示，基准为该周期所有有效样本的上涨率。变化矩阵和双币表只与具备对应数据的样本比较。收益为零不计涨跌。滚动方向命中率按正值看涨、负值看跌计算，排除零 Gamma。</p>
+<p>穿轴按连续记录的非零符号翻转判定，跨缺口不计，按所选周期去重。事件曲线在每个偏移单独统计可用样本。相关系数至少需要 3 对非常量样本。所有图表仅使用实测点，长窗口仅对叠加图抽稀。</p>
+<p>按北京时间自然日配对分块重抽样 1,000 次，展示上涨率和相对基准提升的 95% 百分位区间。至少 5 个有样本的日期、10 个样本且涨跌均出现才估计区间。提升区间完全在零的一侧时标记显著。小样本误差大，多组探索未做多重比较校正。历史关联不证明因果，未计交易成本，不触发下单。</p>
+</details>
+</div>
+<footer class="page-footer"><span class="page-footer-note">仅供历史研究</span><span class="page-version">{{VERSION}}</span></footer>
+</main></body></html>

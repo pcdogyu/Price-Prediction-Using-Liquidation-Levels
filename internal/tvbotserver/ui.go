@@ -91,6 +91,7 @@ func defaultTopMenu() []TopMenuItem {
 		{Key: "hedge-wall", Title: "对冲墙", Href: "/hedge-wall"},
 		{Key: "market-info", Title: "市场信息", Href: "/market-info"},
 		{Key: "options", Title: "期权", Href: "/options"},
+		{Key: "gamma-stats", Title: "Gamma 统计", Href: "/gamma-stats"},
 		{Key: "orders", Title: "信号", Href: "/orders"},
 		{Key: "positions", Title: "持仓", Href: "/positions"},
 		{Key: "analysis", Title: "订单分析", Href: "/analysis"},

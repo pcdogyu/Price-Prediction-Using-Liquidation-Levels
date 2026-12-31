@@ -1,0 +1,75 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/gammastats"
+)
+
+func TestGammaStatsMenuAndQuery(t *testing.T) {
+	old := []adminMenuItem{{Key: "custom"}, {Key: "options"}, {Key: "system-info"}}
+	items, changed := ensureAdminMenuItems(old)
+	if !changed || len(items) != 4 || items[2] != gammaStatsMenuItem || items[0].Key != "custom" {
+		t.Fatal(items)
+	}
+	if _, again := ensureAdminMenuItems(items); again {
+		t.Fatal("menu not idempotent")
+	}
+	srv, st := testService(t, config.Config{BasePath: "/liquidation/"}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	defer st.Close()
+	get := func(path string, status int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != status {
+			t.Fatalf("%s status %d", path, w.Code)
+		}
+		return w.Body.String()
+	}
+	for _, path := range []string{"/options", "/gamma-stats", "/alerts"} {
+		doc := get(path, 200)
+		i := strings.Index(doc, `href="/liquidation/options"`)
+		j := strings.Index(doc, `href="/liquidation/gamma-stats"`)
+		if i < 0 || j <= i || strings.Count(doc[i:j], "<a ") != 1 {
+			t.Fatal("menu order", path, i, j)
+		}
+	}
+	for _, ext := range []string{"js", "css"} {
+		get("/assets/gamma-stats."+ext, 200)
+	}
+	const api = "/api/v1/gamma-stats?"
+	for _, q := range []string{"days=0", "days=181", "source=DOGE", "target=ALL", "horizon=2", "from=bad", "from=2000-01-01&to=2000-02-02"} {
+		get(api+q, 400)
+	}
+	ctx := context.Background()
+	start := time.Now().UTC().Truncate(time.Minute).Add(-30 * time.Minute)
+	g := .3
+	for i := range 22 {
+		at := start.Add(time.Duration(i) * time.Minute)
+		for _, coin := range []string{"BTCUSDT", "ETHUSDT"} {
+			p := domain.OptionGammaPoint{Source: "deribit", Contracts: 80, SelectedContracts: 80, Symbol: coin, Time: at, ObservedAt: at.Add(10 * time.Second), Gamma: &g, State: "ok"}
+			if err := st.SaveOptionGamma(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.UpsertCandles(ctx, []domain.Candle{{Exchange: "binance", Symbol: "ETHUSDT", Time: at, Open: 100, High: 101, Low: 99, Close: 101}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var r gammastats.Report
+	for _, q := range []string{"days=7", "from=" + start.Add(8*time.Hour).Format(time.DateOnly) + "&to=" + time.Now().UTC().Add(8*time.Hour).Format(time.DateOnly)} {
+		body := get(api+"source=BTC&target=ETH&horizon=5&"+q, 200)
+		if err := json.Unmarshal([]byte(body), &r); err != nil || r.Base.N != 4 || r.Joint[0].Up != 100 || r.First != start.Add(time.Minute).UnixMilli() {
+			t.Fatal(err, r.Base, r.First)
+		}
+	}
+}

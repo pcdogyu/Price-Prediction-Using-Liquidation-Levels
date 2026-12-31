@@ -42,6 +42,7 @@ type GammaPolicyResolver func(tenantID string) string
 type TVBotRetentionPruner func(ctx context.Context, tradeMonitorBefore, analysisCacheBefore time.Time) (tradeMonitorEvents, analysisCache int64, err error)
 
 type Service struct {
+	statsCache             gammaStatsCache
 	gammaPaper             gammaPaperCache
 	dashboard              *dashboardState
 	alerts                 *alertRuntime

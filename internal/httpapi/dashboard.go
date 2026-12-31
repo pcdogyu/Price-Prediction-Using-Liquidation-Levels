@@ -72,7 +72,7 @@ var logsCSS []byte
 
 func isDashboardPage(path string) bool {
 	switch path {
-	case "/", "/bubbles", "/liquidations", "/hedge-wall", "/market-info", "/options", "/alerts", "/alerts/history", "/alerts/backtest", "/alerts/strategy", "/alerts/notifications", "/alerts/chart", "/tvbot", "/tvbot/", "/system", "/admin", "/menu", "/logs":
+	case "/", "/bubbles", "/liquidations", "/hedge-wall", "/market-info", "/options", "/gamma-stats", "/alerts", "/alerts/history", "/alerts/backtest", "/alerts/strategy", "/alerts/notifications", "/alerts/chart", "/tvbot", "/tvbot/", "/system", "/admin", "/menu", "/logs":
 		return true
 	}
 	return false
@@ -117,6 +117,11 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(s.renderPage(serviceStatusHTML, "service-status", "服务状态", r))
 	}))
+	mux.HandleFunc("/gamma-stats", getOnly(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(s.renderPage(gammaStatsHTML, "gamma-stats", "Gamma 统计", r))
+	}))
+	mux.HandleFunc("/api/v1/gamma-stats", getOnly(s.gammaStats))
 	mux.HandleFunc("/options", getOnly(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(s.renderPage(optionsHTML, "options", "期权", r))
@@ -128,7 +133,7 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 			_, _ = w.Write(s.renderPage(pagesHTML, strings.TrimPrefix(p, "/"), t, r))
 		}))
 	}
-	for path, data := range map[string][]byte{"/assets/pages.css": pagesCSS, "/assets/pages.js": pagesJS, "/assets/options.js": optionsJS, "/assets/gex.js": gexJS, "/assets/options.css": optionsCSS, "/assets/liquidation-analysis.js": liquidationAnalysisJS, "/assets/bubble-chart.js": bubbleChartJS, "/assets/shared.js": sharedJS, "/assets/theme.js": themeJS, "/assets/theme.css": themeCSS, "/assets/logs.js": logsJS, "/assets/logs.css": logsCSS, "/assets/service-status.js": serviceStatusJS, "/assets/service-status.css": serviceStatusCSS} {
+	for path, data := range map[string][]byte{"/assets/pages.css": pagesCSS, "/assets/pages.js": pagesJS, "/assets/gamma-stats.js": gammaStatsJS, "/assets/gamma-stats.css": gammaStatsCSS, "/assets/options.js": optionsJS, "/assets/gex.js": gexJS, "/assets/options.css": optionsCSS, "/assets/liquidation-analysis.js": liquidationAnalysisJS, "/assets/bubble-chart.js": bubbleChartJS, "/assets/shared.js": sharedJS, "/assets/theme.js": themeJS, "/assets/theme.css": themeCSS, "/assets/logs.js": logsJS, "/assets/logs.css": logsCSS, "/assets/service-status.js": serviceStatusJS, "/assets/service-status.css": serviceStatusCSS} {
 		p, b := path, data
 		mux.HandleFunc(p, getOnly(func(w http.ResponseWriter, r *http.Request) {
 			kind := "text/javascript"

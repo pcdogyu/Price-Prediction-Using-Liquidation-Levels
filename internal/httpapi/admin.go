@@ -69,6 +69,7 @@ func defaultAdminMenu() []adminMenuItem {
 		{Key: "hedge-wall", Title: "对冲墙", Href: "/hedge-wall", Group: "liquidation"},
 		{Key: "market-info", Title: "市场信息", Href: "/market-info", Group: "liquidation"},
 		{Key: "options", Title: "期权", Href: "/options", Group: "liquidation"},
+		gammaStatsMenuItem,
 	}
 	menu = append(menu, defaultTVBotMenuItems()...)
 	return append(menu,
@@ -360,10 +361,28 @@ func migrateAdminMenu(menu []adminMenuItem) ([]adminMenuItem, bool) {
 	return finish(migrated, changed)
 }
 
+var gammaStatsMenuItem = adminMenuItem{Key: "gamma-stats", Title: "Gamma 统计", Href: "/gamma-stats", Group: "liquidation"}
+
 func ensureAdminMenuItems(menu []adminMenuItem) ([]adminMenuItem, bool) {
+	// Insert once in saved menus, preserving the user's subsequent reordering.
+	insert, exists := -1, false
+	for i, item := range menu {
+		if item.Key == "options" || item.Href == "/options" {
+			insert = i + 1
+		}
+		if item.Key == gammaStatsMenuItem.Key || item.Href == gammaStatsMenuItem.Href {
+			exists = true
+		}
+	}
+	added := !exists && insert >= 0
+	if added {
+		menu = append(menu, adminMenuItem{})
+		copy(menu[insert+1:], menu[insert:])
+		menu[insert] = gammaStatsMenuItem
+	}
 	for _, item := range menu {
 		if item.Key == "system-info" || item.Href == "/system" {
-			return menu, false
+			return menu, added
 		}
 	}
 	item := adminMenuItem{Key: "system-info", Title: "系统信息", Href: "/system", Group: "admin"}
