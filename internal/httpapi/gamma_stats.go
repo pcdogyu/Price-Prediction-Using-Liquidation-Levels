@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/gammastats"
 )
 
@@ -38,6 +39,7 @@ func (s *Server) gammaStats(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, errors.New("invalid asset or horizon"))
 		return
 	}
+	const maxDays = domain.OptionGammaRetentionDays
 	now := time.Now().UTC().Truncate(time.Minute)
 	to := now
 	from := to.AddDate(0, 0, -30)
@@ -50,9 +52,11 @@ func (s *Server) gammaStats(w http.ResponseWriter, r *http.Request) {
 		from = to.Add(-time.Duration(hours) * time.Hour)
 	} else if q.Has("from") || q.Has("to") {
 		zone := time.FixedZone("UTC+8", 8*3600)
+		y, m, d := now.In(zone).Date()
+		earliest := time.Date(y, m, d-maxDays, 0, 0, 0, 0, zone)
 		a, e1 := time.ParseInLocation(time.DateOnly, q.Get("from"), zone)
 		b, e2 := time.ParseInLocation(time.DateOnly, q.Get("to"), zone)
-		if q.Has("days") || e1 != nil || e2 != nil || a.After(b) || b.After(now) || !a.Before(now) || b.Sub(a) >= 180*24*time.Hour || a.Before(now.AddDate(0, 0, -181)) {
+		if q.Has("days") || e1 != nil || e2 != nil || a.Before(earliest) || a.After(b) || b.After(now) || !a.Before(now) || b.Sub(a) >= maxDays*24*time.Hour {
 			problem(w, 400, errors.New("invalid dates"))
 			return
 		}
@@ -62,7 +66,7 @@ func (s *Server) gammaStats(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if q.Has("days") {
 		d, err := strconv.Atoi(q.Get("days"))
-		if err != nil || d < 1 || d > 180 {
+		if err != nil || d < 1 || d > maxDays {
 			problem(w, 400, errors.New("invalid days"))
 			return
 		}

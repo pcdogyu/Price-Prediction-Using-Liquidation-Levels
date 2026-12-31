@@ -21,12 +21,13 @@
     layout:$('layout').querySelector('[aria-pressed=true]').value,links:{split:true,combined:false}};
   let data, page=0, controller;
   let view=null,drag=null,frame=0;
-  const today = date(Date.now()).slice(0,10);
+  const maxDays=365, dayMs=86400000;
+  const now=Date.now(), today=date(now).slice(0,10);
   for(const id of ['from','to']){
     $(id).max=today;
-    $(id).min=date(Date.now()-180*86400000).slice(0,10);
+    $(id).min=date(now-maxDays*dayMs).slice(0,10);
   }
-  $('from').value=date(Date.now()-6*86400000).slice(0,10);
+  $('from').value=date(now-6*dayMs).slice(0,10);
   $('to').value=today;
   function controls(id,items,label=x=>x){
     const rail=$(id);
@@ -57,8 +58,9 @@
     };
   }
   controls('directions',['BTC','ETH'],x=>x+' Gamma → '+(x==='BTC'?'ETH':'BTC')+' 价格');
-  controls('ranges',['1h','4h','12h','24h','48h','7d','14d','21d','30d','60d','90d','180d','自定义'],
-    x=>x==='14d'?'2周':x==='21d'?'3周':x.replace('h','小时').replace('d','天'));
+  const rangeLabels={'14d':'2周','21d':'3周','365d':'1年'};
+  controls('ranges',['1h','4h','12h','24h','48h','7d','14d','21d','30d','60d','90d','180d',maxDays+'d','自定义'],
+    x=>rangeLabels[x]??x.replace('h','小时').replace('d','天'));
   $('dates').onsubmit=e=>{e.preventDefault();load(e.submitter)};
   $('refresh').onclick=()=>load($('refresh'));
   async function load(button){
@@ -73,8 +75,8 @@
     $('status').className='';
     if(state.ranges==='自定义'){
       const a=$('from').value,b=$('to').value;
-      if(!a||!b||a>b||b>today||a<$('from').min||Date.parse(b)-Date.parse(a)>=180*86400000){
-        $('status').textContent='请在最近 180 天内选择起止日期，含首尾共计最多 180 天。';
+      if(!a||!b||a>b||b>today||a<$('from').min||Date.parse(b)-Date.parse(a)>=maxDays*dayMs){
+        $('status').textContent='请选择有效的起止日期，含首尾最多 '+maxDays+' 天。';
         $('status').className='bad';
         return;
       }
@@ -292,7 +294,7 @@
     for(let k=0;k<ticks;k++){
       if(opts.view){
         const ratio=k/(ticks-1);
-        content+=label(left+(right-left)*ratio,bottom+20,stamp(start+(end-start)*ratio),k===0?'start':k===ticks-1?'end':'middle');
+        content+=label(left+(right-left)*ratio,bottom+20,opts.tick({Time:start+(end-start)*ratio}),k===0?'start':k===ticks-1?'end':'middle');
         continue;
       }
       const i=Math.round((n-1)*k/Math.max(1,ticks-1));
@@ -411,7 +413,9 @@
       format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+
         (p.Backfill==='mm_chain80'?'（MM 期权链重算）':p.Backfill?'（MM 实测）':'')};
     const series=split?[gamma]:[price,gamma];
-    const axis={time:true,view,reuse,interactive:all.length>1,tick:p=>stamp(p.Time),title:p=>date(p.Time)+(p.Crossing>0?' · 上穿零轴':p.Crossing<0?' · 下穿零轴':''),cursors:[]};
+    const span=view?view.end-view.start:all.at(-1)?.Time-all[0]?.Time;
+    const tick=span>180*dayMs?p=>date(p.Time).slice(0,10):p=>stamp(p.Time);
+    const axis={time:true,view,reuse,interactive:all.length>1,tick,title:p=>date(p.Time)+(p.Crossing>0?' · 上穿零轴':p.Crossing<0?' · 下穿零轴':''),cursors:[]};
     $('line').classList.toggle('tall',!split);
     $('priceLine').hidden=!split;
     const main=plot('line',points,series,{...axis,dual:!split,symmetricAxis:split?0:1,legend});

@@ -48,8 +48,14 @@ func TestGammaStatsMenuAndQuery(t *testing.T) {
 		get("/assets/gamma-stats."+ext, 200)
 	}
 	const api = "/api/v1/gamma-stats?"
+	zone := time.FixedZone("UTC+8", 8*3600)
+	y, m, d := time.Now().In(zone).Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, zone)
+	dates := func(start, end int) string {
+		return "from=" + today.AddDate(0, 0, -start).Format(time.DateOnly) + "&to=" + today.AddDate(0, 0, -end).Format(time.DateOnly)
+	}
 	for _, q := range []string{
-		"days=0", "days=181", "source=DOGE", "target=ALL", "horizon=2", "from=bad", "from=2000-01-01&to=2000-02-02",
+		"days=0", "days=366", dates(365, 0), dates(366, 366), "source=DOGE", "target=ALL", "horizon=2", "from=bad", "from=2000-01-01&to=2000-02-02",
 		"hours=0", "hours=bad", "hours=49", "hours=12&days=7", "hours=4&from=2026-12-24", "hours=4&to=2026-12-25",
 	} {
 		get(api+q, 400)
@@ -57,6 +63,20 @@ func TestGammaStatsMenuAndQuery(t *testing.T) {
 	ctx := context.Background()
 	start := time.Now().UTC().Truncate(time.Minute).Add(-30 * time.Minute)
 	g := .3
+	oldSample := start.AddDate(0, 0, -300)
+	if err := st.SaveOptionGamma(ctx, domain.OptionGammaPoint{Source: "deribit", Contracts: 80, Symbol: "ETHUSDT", Time: oldSample, ObservedAt: oldSample.Add(10 * time.Second), Gamma: &g, State: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"days=365", dates(365, 1)} {
+		var r gammastats.Report
+		body := get(api+"source=ETH&"+q, 200)
+		if err := json.Unmarshal([]byte(body), &r); err != nil || r.To-r.From != (365*24*time.Hour).Milliseconds() || r.Count != 1 || r.First != oldSample.Add(time.Minute).UnixMilli() {
+			t.Fatalf("%s err=%v range=%d..%d count=%d first=%d", q, err, r.From, r.To, r.Count, r.First)
+		}
+		if strings.HasPrefix(q, "from=") && r.To != today.UnixMilli() {
+			t.Fatalf("custom range ended at %d, want Beijing midnight %d", r.To, today.UnixMilli())
+		}
+	}
 	for i := range 22 {
 		at := start.Add(time.Duration(i) * time.Minute)
 		for _, coin := range []string{"BTCUSDT", "ETHUSDT"} {

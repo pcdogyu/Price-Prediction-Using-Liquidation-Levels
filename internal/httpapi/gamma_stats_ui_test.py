@@ -1,4 +1,5 @@
 """Run with Python and Playwright Chromium. No server or login needed."""
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,7 +18,9 @@ def fixture(route):
     elif url.path == "/api/v1/gamma-stats":
         queries.append(parse_qs(url.query))
         end = 1798704000000
-        start = end - int(queries[-1]["days"][0]) * 86400000
+        q = queries[-1]
+        days = int(q["days"][0]) if "days" in q else (date.fromisoformat(q["to"][0]) - date.fromisoformat(q["from"][0])).days + 1
+        start = end - days * 86400000
         points = [dict(Time=start + (end - start) * i // 100, Price=1500 + i,
                        Gamma=-.2 if i < 50 else .2, Crossing=1 if i == 50 else 0) for i in range(101)]
         empty = dict(N=0, Up=0, Above=[0, 0, 0])
@@ -32,7 +35,7 @@ def fixture(route):
 
 
 def time_labels(svg):
-    return [s for s in svg.locator("text").all_text_contents() if ":" in s]
+    return [s for s in svg.locator("text").all_text_contents() if ":" in s or s.count("-") == 2]
 
 
 with sync_playwright() as pw:
@@ -57,12 +60,17 @@ with sync_playwright() as pw:
     page.get_by_role("button", name="分拆").click()
     expect(toggle).to_have_attribute("aria-pressed", "false")
     toggle.click()
-    for label, days in [("2周", "14"), ("3周", "21")]:
-        page.get_by_role("button", name=label).click()
+    assert queries[0]["days"] == ["30"]
+    for label, days in [("2周", "14"), ("3周", "21"), ("180天", "180"), ("1年", "365")]:
+        button = page.get_by_role("button", name=label, exact=True)
+        button.click()
         expect(link).to_be_visible()
+        expect(button).to_have_attribute("aria-pressed", "true")
+        expect(button).not_to_have_attribute("aria-busy", "true")
         assert queries[-1]["days"] == [days]
 
     full = time_labels(gamma)
+    assert full[0] == "2025-12-31" and full[-1] == "2026-12-31"
     gamma.hover()
     page.mouse.wheel(0, -100)
     expect(price).to_have_class("zoomed")
@@ -83,5 +91,23 @@ with sync_playwright() as pw:
     price.dblclick()
     expect(gamma.locator("text").filter(has_text=full[0])).to_have_count(1)
     assert time_labels(gamma) == time_labels(price) == full
-    assert len(queries) == 3
+    assert len(queries) == 5
+
+    page.get_by_role("button", name="自定义").click()
+    expect(link).to_be_visible()
+    start, end = page.locator("#from"), page.locator("#to")
+    today = date.fromisoformat(end.get_attribute("max"))
+    earliest = (today - timedelta(days=365)).isoformat()
+    assert start.get_attribute("min") == end.get_attribute("min") == earliest
+    start.fill(earliest)
+    submit = page.get_by_role("button", name="查询", exact=True)
+    submit.click()
+    expect(page.locator("#status")).to_contain_text("最多 365 天")
+    assert len(queries) == 6
+    yesterday = (today - timedelta(days=1)).isoformat()
+    end.fill(yesterday)
+    submit.click()
+    expect(link).to_be_visible()
+    assert queries[-1]["from"] == [earliest] and queries[-1]["to"] == [yesterday]
+    assert "days" not in queries[-1]
     browser.close()
