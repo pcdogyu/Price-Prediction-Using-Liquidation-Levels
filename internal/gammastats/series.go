@@ -16,8 +16,16 @@ var Changes = [...]float64{-0.1, -0.02, 0.02, 0.1}
 type minute struct {
 	open, high, low, close float64
 	gamma, peer            float64
+	legacy                 *float64 // BTC including USDC, for the overlay only
 	has, paired, estimated bool
 	run, prices            int
+}
+
+func (m *minute) chartGamma() *float64 {
+	if m.has {
+		return &m.gamma
+	}
+	return m.legacy
 }
 
 type Series struct {
@@ -46,16 +54,22 @@ func (s *Series) AddGamma(points []domain.GammaObservation, peer bool) {
 		if i < 0 || i >= len(s.rows) {
 			continue
 		}
-		if p.CombinedBTC || math.Abs(p.Value) > 1 || math.IsNaN(p.Value) {
+		m := &s.rows[i]
+		valid := math.Abs(p.Value) <= 1
+		if p.CombinedBTC || !valid {
 			if !peer {
 				s.Removed++
+				if valid && !m.has {
+					v := p.Value
+					m.legacy = &v
+				}
 			}
 			continue
 		}
-		m := &s.rows[i]
 		if peer {
 			m.peer, m.paired = p.Value, true
 		} else {
+			m.legacy = nil
 			m.gamma, m.has, m.estimated = p.Value, true, p.Estimated
 		}
 	}
@@ -78,10 +92,12 @@ func (s *Series) AddCandles(cs []domain.Candle) {
 }
 
 type Point struct {
-	Time  int64
-	Gamma float64
-	Price *float64
-	Gap   bool
+	Time         int64
+	Gamma        float64
+	Price        *float64
+	Gap          bool // the segment leading to this point spans missing Gamma
+	Interpolated bool `json:",omitempty"`
+	CombinedBTC  bool `json:",omitempty"`
 }
 type Outcome struct {
 	Time                                   int64
@@ -110,6 +126,7 @@ type Report struct {
 	Source, Target                             string
 	From, To, First, Last                      int64
 	Horizon, Count, Estimated, Removed, Paired int
+	Interpolated, CombinedBTC                  int
 	Current, Delta                             *float64
 	Levels, Changes                            []float64
 	Horizons                                   []int
@@ -127,10 +144,18 @@ type Report struct {
 
 func (s *Series) prepare(r *Report) {
 	var run, prices, previous int
-	// Cap the overlay only. Every statistical calculation uses the full grid.
-	stride := (len(s.rows) + 1199) / 1200
+	first, last := -1, -1
 	for i := range s.rows {
 		m := &s.rows[i]
+		if m.chartGamma() != nil {
+			if first < 0 {
+				first = i
+			}
+			last = i
+			if m.legacy != nil {
+				r.CombinedBTC++
+			}
+		}
 		if m.open > 0 {
 			prices++
 		} else {
@@ -154,20 +179,11 @@ func (s *Series) prepare(r *Report) {
 			r.First = s.at(i)
 		}
 		r.Last = s.at(i)
-		if len(r.Line) > 0 && i/stride == previous/stride {
-			r.Line = r.Line[:len(r.Line)-1]
-		}
-		gap := false
-		if n := len(r.Line); n > 0 {
-			last := int((r.Line[n-1].Time - r.From) / 60000)
-			gap = run <= i-last || m.prices <= i-last
-		}
-		pt := Point{Time: s.at(i), Gamma: m.gamma, Gap: gap}
-		if m.open > 0 {
-			pt.Price = &m.open
-		}
-		r.Line = append(r.Line, pt)
 		previous = i
+	}
+	if first >= 0 {
+		r.Interpolated = last - first + 1 - r.Count - r.CombinedBTC
+		s.overlay(r, first, last)
 	}
 	if r.Count > 0 && r.To-r.Last <= domain.OptionGammaStaleAfter.Milliseconds() {
 		m := s.rows[previous]
@@ -179,6 +195,54 @@ func (s *Series) prepare(r *Report) {
 		}
 	}
 }
+
+// Keep one point per bucket, preferring measurements. Missing minutes use
+// the two surrounding observations, never extrapolation or a prior estimate.
+// This only populates the chart. The statistical grid remains untouched.
+func (s *Series) overlay(r *Report, first, last int) {
+	stride := (last - first + 1 + 1199) / 1200
+	left, right, lastGap := first, first, -1
+	for i := first; i <= last; i++ {
+		m := &s.rows[i]
+		v := m.chartGamma()
+		if v == nil {
+			lastGap = i
+			if right < i {
+				left, right = i-1, i+1
+				for s.rows[right].chartGamma() == nil {
+					right++
+				}
+			}
+		}
+		// Preserve the first endpoint and the last measurement of other
+		// buckets. Only use estimates in buckets without measurements.
+		if (i-first)%stride != 0 {
+			n := len(r.Line)
+			if n == 1 || (v == nil && !r.Line[n-1].Interpolated) {
+				continue
+			}
+			r.Line = r.Line[:n-1]
+		}
+		pt := Point{Time: s.at(i), CombinedBTC: m.legacy != nil}
+		if v != nil {
+			pt.Gamma = *v
+		} else {
+			a, b := &s.rows[left], &s.rows[right]
+			lo, hi := *a.chartGamma(), *b.chartGamma()
+			pt.Gamma = lo + (hi-lo)*float64(i-left)/float64(right-left)
+			pt.Interpolated = true
+			pt.CombinedBTC = a.legacy != nil || b.legacy != nil
+		}
+		if n := len(r.Line); n > 0 {
+			pt.Gap = s.at(lastGap) >= r.Line[n-1].Time
+		}
+		if m.open > 0 {
+			pt.Price = &m.open
+		}
+		r.Line = append(r.Line, pt)
+	}
+}
+
 func bin(x float64, levels []float64) int {
 	for i, b := range levels {
 		if x < b {

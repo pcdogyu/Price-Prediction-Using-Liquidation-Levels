@@ -47,6 +47,9 @@
 .gs .chart text{fill:var(--muted);font-size:11px}
 .gs .legend{gap:8px 18px;margin:14px 0 7px}
 .gs .legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.gs #line .legacy{stroke:var(--warning);background:var(--warning)}
+.gs #line .estimate{opacity:.6}
+.gs #line .legend .estimate{width:18px;height:2px;border-radius:0;vertical-align:middle;background:var(--buy)}
 .gs .tip{pointer-events:none;position:absolute;z-index:3;top:52px;font-size:12px;padding:9px 13px;background:var(--tooltip-bg);border:1px solid var(--line);border-radius:9px;box-shadow:var(--shadow)}
 .gs .empty{color:var(--muted);background:var(--chart-bg);padding:32px 12px;text-align:center;margin-top:14px;border-radius:8px}
 .gs .pager{gap:10px;justify-content:flex-end;margin-top:14px}

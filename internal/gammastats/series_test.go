@@ -60,6 +60,94 @@ func TestObservationDelayExclusionAndStaleness(t *testing.T) {
 		t.Fatal(r.Line)
 	}
 }
+
+func TestOverlayInterpolatesGammaWithoutChangingStatistics(t *testing.T) {
+	s := sample(30)
+	for i := range s.rows {
+		s.rows[i].has = i == 3 || i == 23
+	}
+	s.rows[3].gamma, s.rows[23].gamma = -.4, .4
+	s.rows[13].open = 103
+	s.rows[17].open = 0
+	r := s.Analyze(5)
+	if len(r.Line) != 21 || r.Interpolated != 19 || r.Line[0].Time != s.at(3) || r.Line[20].Time != s.at(23) {
+		t.Fatalf("unexpected extent or extrapolation: %+v", r.Line)
+	}
+	for i, p := range r.Line {
+		if p.Interpolated != (i > 0 && i < 20) || p.Gap != (i > 0) || math.Abs(p.Gamma-(-.4+.04*float64(i))) > 1e-12 {
+			t.Fatalf("minute %d: %+v", i, p)
+		}
+	}
+	if p := r.Line[10].Price; p == nil || *p != 103 || r.Line[14].Price != nil {
+		t.Fatal("overlay must use the actual candle or leave price empty")
+	}
+	if r.Count != 2 || r.Paired != 0 || r.Base.N != 2 || r.Current != nil || r.Delta != nil || len(r.Events) != 0 || s.rows[13].has {
+		t.Fatal("interpolated values entered the statistical grid")
+	}
+	for _, lag := range r.Lags {
+		if lag.N != 0 {
+			t.Fatal("interpolated Gamma used for lag", lag)
+		}
+	}
+}
+
+func TestLegacyBTCOnlyAppearsInOverlay(t *testing.T) {
+	s := sample(20)
+	for i := range s.rows {
+		s.rows[i].has = false
+	}
+	add := func(i int, v float64, legacy, peer bool) {
+		s.AddGamma([]domain.GammaObservation{{Time: s.From.Add(time.Duration(i-1) * time.Minute), Value: v, CombinedBTC: legacy}}, peer)
+	}
+	add(0, math.NaN(), true, false)
+	add(1, -.2, true, false)
+	add(2, 2, true, false)
+	add(3, .4, true, false)
+	r := s.Analyze(5)
+	if r.Count != 0 || r.Current != nil || r.Base.N != 0 || r.Removed != 4 || r.CombinedBTC != 2 || r.Interpolated != 1 || len(r.Line) != 3 {
+		t.Fatal(r.Count, r.Removed, r.Line)
+	}
+	for i, p := range r.Line {
+		if !p.CombinedBTC || p.Interpolated != (i == 1) || math.Abs(p.Gamma-(-.2+.3*float64(i))) > 1e-12 {
+			t.Fatal(p)
+		}
+	}
+	add(1, -.1, false, false)
+	add(1, .7, true, false)
+	add(1, .7, true, true)
+	add(4, .1, false, false)
+	r = s.Analyze(5)
+	if r.Count != 2 || r.Paired != 0 || r.CombinedBTC != 1 || r.Line[0].CombinedBTC || r.Line[0].Gamma != -.1 || len(r.Events) != 0 {
+		t.Fatal("legacy overrode a measurement or was counted", r.Line)
+	}
+}
+
+func TestOverlayRetainsArchiveSamplesAndFillsLongGap(t *testing.T) {
+	s := sample(7 * 1440)
+	for i := range s.rows {
+		s.rows[i].has = i%30 == 0 && (i <= 480 || i >= 1230)
+		s.rows[i].gamma = float64(i) / 11000
+	}
+	r := s.Analyze(60)
+	if len(r.Line) > 1200 || r.Interpolated+r.Count != len(s.rows)-29 {
+		t.Fatal(len(r.Line), r.Interpolated, r.Count)
+	}
+	seen := 0
+	for i, p := range r.Line {
+		minute := int((p.Time - r.From) / 60000)
+		if !p.Interpolated {
+			seen++
+		}
+		if p.Price == nil || math.Abs(p.Gamma-float64(minute)/11000) > 1e-12 || p.Gap != (i > 0) ||
+			(i > 0 && (p.Time <= r.Line[i-1].Time || p.Time-r.Line[i-1].Time > 18*60000)) {
+			t.Fatalf("point %d: %+v", i, p)
+		}
+	}
+	if seen != r.Count {
+		t.Fatal("lost archive measurements", seen, r.Count)
+	}
+}
+
 func TestDualAndHorizons(t *testing.T) {
 	s := sample(1440)
 	for i := range s.rows {

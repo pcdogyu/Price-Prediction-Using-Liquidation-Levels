@@ -131,8 +131,14 @@
       metric('历史平均收益',cell(s,'Mean'),'基准上涨率 '+cell(r.Base,'Up'),tone(s?.Mean))+
       metric('区间样本 / 总样本',(s?.N??'—')+' / '+r.Base.N,'较基准提升 '+pp(s?.Lift));
     $('pair').textContent=r.CurrentBin<0?'无新鲜 Gamma，暂停区间估计':'摘要对应 Gamma 区间 '+level(r,r.CurrentBin);
-    $('coverage').textContent=(r.Count?'实际覆盖 '+date(r.First)+' 至 '+date(r.Last)+' · ':'')+
-      r.Estimated+' 条使用估算时延 · 排除 '+r.Removed+' 条异口径或异常记录 · 断线表示采样或行情缺失';
+    $('coverage').textContent=[
+      r.Count?'统计覆盖 '+date(r.First)+' 至 '+date(r.Last):'',
+      r.Estimated?r.Estimated+' 条使用估算时延':'',
+      r.Interpolated?'Gamma 线性补值 '+r.Interpolated+' 分钟':'',
+      r.CombinedBTC?'BTC 旧口径实测 '+r.CombinedBTC+' 分钟':'',
+      r.Interpolated||r.CombinedBTC?'补值和旧口径仅供看图，不计入统计':'',
+      r.Removed>r.CombinedBTC?'另排除 '+(r.Removed-r.CombinedBTC)+' 条异常或重叠记录':''
+    ].filter(Boolean).join(' · ');
     $('joint').hidden=!r.Joint;
     if(r.Joint)$('joint').querySelector('.scroll').innerHTML=table([r.Source+' Gamma',r.Target+' Gamma','有效样本',r.Target+' 上涨率','平均收益','基准提升','95% 上涨率区间'],
       r.Joint.map((v,i)=>[i<2?'正':'负',i%2?'负':'正',v.N,cell(v,'Up'),cell(v,'Mean'),pp(v.Lift),ci(v.CI)]));
@@ -173,7 +179,7 @@
     if(!points?.some(p=>series.some(s=>Number.isFinite(p[s.key])))){
       el.innerHTML=empty(opts.none||'有效样本不足');return;
     }
-    el.innerHTML='<div class="legend">'+series.map(s=>'<span><i style="background:var(--'+s.color+')"></i>'+s.label+'</span>').join('')+
+    el.innerHTML='<div class="legend">'+series.map(s=>'<span><i style="background:var(--'+s.color+')"></i>'+s.label+'</span>').join('')+(opts.legend||'')+
       '</div><svg tabindex="0" role="img" aria-label="'+series.map(s=>s.label).join('、')+'，可用左右方向键查看"></svg><div hidden class="tip" role="status"></div>';
     const svg=el.querySelector('svg'),tip=el.querySelector('.tip');
     const left=opts.dual?55:50,right=width-(opts.dual?49:13),top=14,bottom=svg.clientHeight-30;
@@ -213,22 +219,33 @@
     }
     series.forEach((s,j)=>{
       const y=scales[opts.dual?j:0],c='var(--'+s.color+')';
-      let path='',connected=false;
+      const paths=new Map();
+      let previous='',style='';
       points.forEach((p,i)=>{
         const v=p[s.key];
-        if(!Number.isFinite(v)){connected=false;return}
+        if(!Number.isFinite(v)){previous='';return}
         const x=horizontal(i),yy=y(v);
         if(opts.bars){
           const w=Math.max(2,bar*.31);
           content+='<rect x="'+(x+(j?1:-w-1))+'" y="'+Math.min(y(0),yy)+'" width="'+w+'" height="'+Math.abs(y(0)-yy)+'" fill="'+c+'"/>';
         }else{
-          const start=!connected||p.Gap;
-          path+=(start?'M':'L')+x.toFixed(2)+' '+yy.toFixed(2);
-          if(start||n<=30)content+='<circle cx="'+x+'" cy="'+yy+'" r="2" fill="'+c+'"/>';
-          connected=true;
+          const xy=x.toFixed(2)+' '+yy.toFixed(2);
+          if(previous){
+            const next=s.segment?.(points[i-1],p)||'';
+            const path=paths.get(next)||'';
+            paths.set(next,path+(!path||style!==next?'M'+previous:'')+'L'+xy);
+            style=next;
+          }else{
+            style=null;
+          }
+          if(!previous||n<=30||s.marker?.(p)){
+            const fill=s.fill?.(p)||c;
+            content+='<circle cx="'+x+'" cy="'+yy+'" r="2" fill="'+fill+'"/>';
+          }
+          previous=xy;
         }
       });
-      if(path)content+='<path fill="none" stroke="'+c+'" stroke-width="1.7" stroke-linejoin="round" d="'+path+'"/>';
+      for(const [kind,path] of paths)content+='<path class="'+kind+'" fill="none" stroke="'+c+'" stroke-width="1.7" stroke-linejoin="round" d="'+path+'"/>';
     });
     svg.innerHTML=content+'<line y1="'+top+'" y2="'+bottom+'" stroke="var(--muted)" stroke-dasharray="3 3" visibility="hidden"/>';
     const cursor=svg.lastElementChild;
@@ -237,7 +254,7 @@
       current=Math.max(0,Math.min(n-1,i));
       const x=horizontal(current),p=points[current];
       cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);cursor.setAttribute('visibility','visible');
-      tip.innerHTML='<b>'+(opts.title||opts.tick)(p)+'</b>'+series.map(s=>'<br>'+s.label+'　'+s.format(p[s.key])).join('')+(opts.extra?'<br>'+opts.extra(p):'');
+      tip.innerHTML='<b>'+(opts.title||opts.tick)(p)+'</b>'+series.map(s=>'<br>'+s.label+'　'+s.format(p[s.key],p)).join('')+(opts.extra?'<br>'+opts.extra(p):'');
       tip.hidden=false;
       tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,x>width/2?x-tip.offsetWidth-8:x+8))+'px';
     }
@@ -259,10 +276,16 @@
     const r=data;
     const dec=v=>fmt(v,3);
     const minute=p=>signed(p.Offset,0)+'m';
+    const legend=(r.Interpolated?'<span><i class="estimate"></i>Gamma 线性估算</span>':'')+
+      (r.CombinedBTC?'<span><i class="legacy"></i>BTC 旧口径（含 USDC）</span>':'');
     plot('line',r.Line,[
       {key:'Price',label:r.Target+' 价格 · 左轴',color:'blue',format:v=>fmt(v),tick:v=>fmt(v,0)},
-      {key:'Gamma',label:r.Source+' Gamma · 右轴',color:'buy',format:v=>signed(v,4),tick:dec}
-    ],{dual:true,time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time)});
+      {key:'Gamma',label:r.Source+' Gamma · 右轴',color:'buy',tick:dec,
+        segment:(a,b)=>[a.CombinedBTC||b.CombinedBTC?'legacy':'',b.Gap?'estimate':''].filter(Boolean).join(' '),
+        marker:p=>p.Gap&&!p.Interpolated,
+        fill:p=>p.CombinedBTC?'var(--warning)':'var(--buy)',
+        format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+(p.CombinedBTC?'（旧口径含 USDC）':'')}
+    ],{dual:true,time:true,legend,tick:p=>stamp(p.Time),title:p=>date(p.Time)});
     plot('curve',r.Curve,[
       {key:'Up',label:'上穿 (%)',color:'buy',format:pct},
       {key:'Down',label:'下穿 (%)',color:'sell',format:pct}
