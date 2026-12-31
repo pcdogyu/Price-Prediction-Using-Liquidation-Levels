@@ -49,6 +49,32 @@ func TestStatsBackfillIsSeparateFromLiveAndPaperHistory(t *testing.T) {
 	}
 }
 
+func TestGammaSnapshotBeforeLegacyAvailability(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	const insert = `INSERT INTO gamma_flip_history(symbol,ts,payload) VALUES
+		('BTCUSDT',?, '{"time":"2026-12-01T10:00:00Z","state":"ok","gamma_value":42}'),
+		('BTCUSDT',?, '{"time":"2026-12-01T10:05:00Z","state":"ok","gamma_value":null}')`
+	if _, err := st.options().ExecContext(ctx, insert, at.UnixMilli(), at.Add(5*time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	// At 10:06 the 10:05 legacy sample was not known yet. Once available,
+	// the null value must neither become neutral nor reuse the previous sign.
+	g, err := st.GammaSnapshotBefore(ctx, "BTCUSDT", at.Add(6*time.Minute))
+	if err != nil || g.State != "ok" || g.GammaValue != 42 {
+		t.Fatal(g, err)
+	}
+	g, err = st.GammaSnapshotBefore(ctx, "BTCUSDT", at.Add(8*time.Minute))
+	if err != nil || g.State != "unavailable" {
+		t.Fatal(g, err)
+	}
+}
+
 func TestOpenWithOptionsDatabaseRoutesGammaWrites(t *testing.T) {
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "liquidation.db")

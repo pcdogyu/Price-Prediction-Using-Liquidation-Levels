@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/gammastats"
 )
 
@@ -84,5 +85,32 @@ func (s *Service) GammaStatistics(ctx context.Context, source, target string, fr
 		report := grid.Analyze(h)
 		c.report = &report
 	}
-	return c.report, nil
+	// Keep the optional snapshot separate from the cached Deribit statistics.
+	report := *c.report
+	g, err := s.store.GammaSnapshotBefore(ctx, source+"USDT", to)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.log.Warn("gamma statistics GEX unavailable", "source", source, "error", err)
+	}
+	report.MarketMaker = marketMakerIndex(g, to)
+	return &report, nil
+}
+
+func marketMakerIndex(g domain.GammaFlipSnapshot, to time.Time) gammastats.MarketMakerIndex {
+	index := gammastats.MarketMakerIndex{State: "unavailable"}
+	if g.Time.IsZero() || !g.Time.Before(to) {
+		return index
+	}
+	index.Time = g.Time.UnixMilli()
+	switch {
+	case g.Time.Before(optionSettlement(to)) || to.Sub(g.Time) > domain.GammaFlipSnapshotMaxAge:
+		index.State = "stale"
+	case g.State == "partial":
+		index.State = "partial"
+	case g.State == "ok":
+		index.State, index.NetGEXUSD = "ok", &g.GammaValue
+	}
+	return index
 }

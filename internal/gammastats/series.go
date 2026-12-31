@@ -118,6 +118,15 @@ type Lag struct {
 	Offset, N         int
 	Pearson, Spearman *float64
 }
+
+// MarketMakerIndex is a separate Binance snapshot for the source asset.
+// Only a complete, fresh chain has a value, including a measured zero.
+type MarketMakerIndex struct {
+	State     string
+	Time      int64
+	NetGEXUSD *float64
+}
+
 type Report struct {
 	Source, Target                             string
 	From, To, First, Last                      int64
@@ -125,6 +134,7 @@ type Report struct {
 	Interpolated                               int
 	Backfilled, Recomputed                     int
 	Current, Delta                             *float64
+	MarketMaker                                MarketMakerIndex
 	Levels, Changes                            []float64
 	Horizons                                   []int
 	Line                                       []Point

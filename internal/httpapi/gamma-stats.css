@@ -19,9 +19,11 @@
 .gs #status{margin:12px 2px}.gs #status.bad{color:var(--sell)}
 .gs-head{justify-content:space-between;gap:5px 20px}
 .gs .two,.gs #summary{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
-.gs #summary{grid-template-columns:repeat(4,minmax(0,1fr))}
-.gs .metric{background:linear-gradient(120deg,var(--panel-start),var(--panel-end));padding:16px 20px}
+.gs #summary{grid-template-columns:repeat(5,minmax(0,1fr))}
+.gs .metric{background:linear-gradient(120deg,var(--panel-start),var(--panel-end));padding:16px clamp(12px,1.35vw,20px);overflow-wrap:anywhere}
 .gs .metric span,.gs .metric small{display:block;color:var(--muted);font-size:13px}
+.gs .metric time{float:right}
+.gs .metric small b{font-weight:500;white-space:nowrap}
 .gs .metric strong{display:block;font-weight:620;letter-spacing:-.02em;font-size:clamp(22px,2.1vw,32px);margin:4px 0}
 .gs .metric.highlight{border-color:color-mix(in srgb,var(--buy) 48%,var(--line))}
 .gs .pos{color:var(--buy)}.gs .neg{color:var(--sell)}
@@ -72,6 +74,7 @@
 @media(max-width:1000px){
 .gs .two{display:block}
 .gs #summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px}
+.gs .metric:last-child{grid-column:1/-1}
 }
 @media(max-width:600px){
 .gs .page-heading{align-items:flex-start}
@@ -87,4 +90,7 @@
 .gs .detail b{width:100%}
 .gs .page-heading h1{font-size:24px}
 .gs #refresh{padding:7px}
+}
+@media(max-width:360px){
+.gs .metric time{display:none}
 }

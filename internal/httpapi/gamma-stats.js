@@ -132,6 +132,22 @@
     if(first)select(first);else detail.textContent='没有满足条件的完整样本。';
   }
 
+  const metric=(label,num,hint,cls='',active=false)=>'<div class="surface metric '+(active?'highlight':'')+'"><span>'+label+'</span><strong class="'+cls+'">'+num+'</strong><small>'+hint+'</small></div>';
+  function marketMaker(r){
+    const g=r.MarketMaker, net=g?.NetGEXUSD;
+    const time=g?.Time?'<time title="'+r.Source+' · '+date(g.Time)+' 北京时间">'+date(g.Time).slice(-5)+'</time>':'';
+    const label='做市商指数 · 估算'+time;
+    if(g?.State!=='ok'||!Number.isFinite(net)){
+      const reason={partial:'合约覆盖不全',stale:'数据已过期'}[g?.State]||'暂无数据';
+      return metric(label,'—','币安净 GEX · '+reason);
+    }
+    const mode=net>0?'高抛低吸':net<0?'追涨杀跌':'中性';
+    const amount=Math.abs(net)>=10000?signed(net/10000)+' 万美元':
+      net!==0&&Math.abs(net)<.01?(net>0?'+':'')+net.toExponential(2)+' 美元':signed(net)+' 美元';
+    const detail=r.Source+' · '+date(g.Time)+' · 净 GEX '+net.toLocaleString('zh-CN',{maximumSignificantDigits:12})+' 美元';
+    return metric(label,mode,'币安净 GEX <b title="'+detail+'">'+amount+'</b>',tone(net));
+  }
+
   function render(r){
     const col=r.Horizons.indexOf(r.Horizon),s=r.Heat[r.CurrentBin]?.[col];
     const history=state.ranges==='自定义'&&$('to').value<today;
@@ -139,8 +155,8 @@
     $('status').textContent=date(r.From)+' 至 '+date(r.To)+' · '+r.Source+' Gamma → '+r.Target+' '+period(r.Horizon)+' 收益 · '+
       (r.Count?'有效记录 '+r.Count.toLocaleString()+' 条，最新起点 '+stamp(r.Last)+(r.Current==null?'（已过期）':''):'暂无符合口径的 Gamma 记录')+
       (!r.Base.N?' · 暂无完整收益窗口':'');
-    const metric=(label,num,hint,cls='',active=false)=>'<div class="surface metric '+(active?'highlight':'')+'"><span>'+label+'</span><strong class="'+cls+'">'+num+'</strong><small>'+hint+'</small></div>';
     $('summary').innerHTML=metric(last+' '+r.Source+' Gamma',signed(r.Current,4),'近 15 分钟变化 '+signed(r.Delta,4),tone(r.Current))+
+      marketMaker(r)+
       metric(period(r.Horizon)+' 历史上涨概率',cell(s,'Up'),'95% 区间 '+(s?.N?ci(s.CI):'—'),tone(s?.Lift),true)+
       metric('历史平均收益',cell(s,'Mean'),'基准上涨率 '+cell(r.Base,'Up'),tone(s?.Mean))+
       metric('区间样本 / 总样本',(s?.N??'—')+' / '+r.Base.N,'较基准提升 '+pp(s?.Lift));

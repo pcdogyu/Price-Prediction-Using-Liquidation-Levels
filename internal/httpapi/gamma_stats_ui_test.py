@@ -8,6 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parent
 queries = []
+maker = dict(State="ok", Time=1798703700000, NetGEXUSD=-1109021.16)
 
 
 def fixture(route):
@@ -24,7 +25,8 @@ def fixture(route):
         points = [dict(Time=start + (end - start) * i // 100, Price=1500 + i,
                        Gamma=-.2 if i < 50 else .2, Crossing=1 if i == 50 else 0) for i in range(101)]
         empty = dict(N=0, Up=0, Above=[0, 0, 0])
-        route.fulfill(json=dict(Source="BTC", Target="BTC", From=start, To=end, First=start, Last=end,
+        route.fulfill(json=dict(Source=q["source"][0], Target=q["target"][0], From=start, To=end, First=start, Last=end,
+                                Current=.2313, Delta=.0189, MarketMaker=maker,
                                 Horizon=60, Horizons=[60], Levels=[0], Changes=[0], CurrentBin=1,
                                 Count=len(points), Line=points, Base=empty, Cross=[empty, empty],
                                 Heat=[[empty], [empty]], Matrix=[[empty, empty]] * 2, Lags=[]))
@@ -47,6 +49,19 @@ with sync_playwright() as pw:
     link = page.locator("#crossLinks")
     toggle = page.get_by_role("button", name="连线", exact=True)
     expect(price).to_be_visible()
+    metrics = page.locator("#summary .metric")
+    expect(metrics).to_have_count(5)
+    index = metrics.nth(1)
+    expect(metrics.first).to_contain_text("+0.2313")
+    expect(index).to_contain_text("做市商指数")
+    expect(index.locator("strong")).to_have_text("追涨杀跌")
+    expect(index.locator("small")).to_contain_text("-110.90 万美元")
+    for width in (1440, 1024, 390, 320):
+        page.set_viewport_size({"width": width, "height": 1000})
+        left, right = metrics.first.bounding_box(), index.bounding_box()
+        assert left["x"] + left["width"] < right["x"] and left["y"] == right["y"]
+        assert metrics.evaluate_all("items => items.every(m => m.scrollWidth <= m.clientWidth)")
+    page.set_viewport_size({"width": 1440, "height": 1100})
     expect(link).to_be_visible()
     expect(link.locator("line")).to_have_count(1)
     toggle.click()
@@ -110,4 +125,17 @@ with sync_playwright() as pw:
     expect(link).to_be_visible()
     assert queries[-1]["from"] == [earliest] and queries[-1]["to"] == [yesterday]
     assert "days" not in queries[-1]
+    for status, net, mode, hint in [
+        ("ok", 876368.67, "高抛低吸", "+87.64 万美元"),
+        ("ok", 0, "中性", "0.00 美元"),
+        ("ok", -.0001, "追涨杀跌", "-1.00e-4 美元"),
+        ("partial", 100, "—", "合约覆盖不全"),
+        ("stale", -1, "—", "数据已过期"),
+        ("unavailable", None, "—", "暂无数据"),
+    ]:
+        maker.update(State=status, NetGEXUSD=net)
+        page.get_by_role("button", name="刷新数据").click()
+        expect(metrics.first).to_contain_text("期末 BTC Gamma")
+        expect(index.locator("strong")).to_have_text(mode)
+        expect(index.locator("small")).to_contain_text(hint)
     browser.close()

@@ -33,14 +33,19 @@ func (s *Service) optionInsights(ctx context.Context, symbol string, now time.Ti
 	return out
 }
 
-func buildOptionInsights(now time.Time, m domain.MarketMetric, g domain.GammaView, history []domain.GammaFlipSnapshot) *domain.OptionInsights {
-	now = now.UTC()
-	// Binance daily options expire at 08:00 UTC. Never compare a late
-	// post-expiry quote to a stale pre-expiry quote.
-	cut := now.Truncate(24 * time.Hour).Add(8 * time.Hour)
+// Binance daily options expire at 08:00 UTC. Do not carry pre-expiry
+// chain exposures into the next delivery cycle.
+func optionSettlement(now time.Time) time.Time {
+	cut := now.UTC().Truncate(24 * time.Hour).Add(8 * time.Hour)
 	if cut.After(now) {
 		cut = cut.Add(-24 * time.Hour)
 	}
+	return cut
+}
+
+func buildOptionInsights(now time.Time, m domain.MarketMetric, g domain.GammaView, history []domain.GammaFlipSnapshot) *domain.OptionInsights {
+	now = now.UTC()
+	cut := optionSettlement(now)
 	out := &domain.OptionInsights{Settlement: cut, State: g.State, ChainTime: g.Time, MarkTime: m.Time}
 	if m.MarkPrice != nil && *m.MarkPrice > 0 && !m.Time.After(now) && now.Sub(m.Time) <= 4*time.Minute {
 		out.Mark = m.MarkPrice

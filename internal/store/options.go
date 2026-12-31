@@ -105,6 +105,41 @@ func (s *Store) GammaStatsObservations(ctx context.Context, symbol string, from,
 	return points, rows.Err()
 }
 
+// GammaSnapshotBefore returns the last Binance chain known before the
+// statistics cutoff. Keep partial samples so an older sign cannot hide a gap.
+func (s *Store) GammaSnapshotBefore(ctx context.Context, symbol string, to time.Time) (domain.GammaFlipSnapshot, error) {
+	rows, err := s.options().QueryContext(ctx, `SELECT COALESCE(c.payload,g.payload)
+		FROM gamma_flip_history g LEFT JOIN option_chain_history c ON c.symbol=g.symbol AND c.ts=g.ts
+		WHERE g.symbol=? AND g.ts<? ORDER BY g.ts DESC`, symbol, to.UnixMilli())
+	if err != nil {
+		return domain.GammaFlipSnapshot{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		var chain domain.OptionChainSnapshot
+		// Missing/null gamma_value must not decode as a measured zero.
+		chain.GammaValue = math.NaN()
+		if err := rows.Scan(&raw); err != nil {
+			return domain.GammaFlipSnapshot{}, err
+		}
+		if err := json.Unmarshal(raw, &chain); err != nil {
+			return domain.GammaFlipSnapshot{}, err
+		}
+		if chain.ObservedAt.IsZero() {
+			// Same collection budget as GammaObservations for legacy rows.
+			chain.ObservedAt = chain.Time.Add(2 * time.Minute)
+		}
+		if chain.Time.Before(to) && chain.ObservedAt.Before(to) {
+			if math.IsNaN(chain.GammaValue) {
+				return domain.GammaFlipSnapshot{Time: chain.Time, State: "unavailable"}, nil
+			}
+			return chain.GammaFlipSnapshot, nil
+		}
+	}
+	return domain.GammaFlipSnapshot{}, rows.Err()
+}
+
 func (s *Store) OptionGammaAvailableFrom(ctx context.Context, since time.Time) (*time.Time, error) {
 	var ts *int64
 	if err := s.options().QueryRowContext(ctx, `SELECT MIN(ts) FROM deribit_gamma_history WHERE ts>=?`, since.UnixMilli()).Scan(&ts); err != nil {
