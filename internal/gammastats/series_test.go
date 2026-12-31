@@ -138,8 +138,11 @@ func TestStatsBackfillUsesAvailableMinuteAndNeverReplacesNative(t *testing.T) {
 	s.AddGamma([]domain.GammaObservation{legacy, recomputed, delayed}, false)
 	s.AddGamma([]domain.GammaObservation{recomputed}, true)
 	r := s.Analyze(5)
-	if r.Count != 3 || r.Backfilled != 2 || r.Recomputed != 1 || r.CombinedBTC != 0 || r.Estimated != 1 || r.Paired != 2 || r.Interpolated != 1 || r.Last != s.at(4) {
+	if r.Count != 3 || r.Backfilled != 2 || r.Recomputed != 1 || r.CombinedBTC != 1 || r.Estimated != 1 || r.Paired != 2 || r.Interpolated != 1 || r.Last != s.at(4) {
 		t.Fatal(r.Count, r.Backfilled, r.Recomputed, r.Line)
+	}
+	if p := r.Line[1]; p.LegacyGamma == nil || *p.LegacyGamma != legacy.Value || p.CombinedBTC {
+		t.Fatal("legacy reference lost or substituted for backfill", p)
 	}
 	if s.rows[1].peer != .4 || r.Line[0].Backfill != "" || r.Line[0].Gamma != .4 || r.Line[1].Gamma != 0 || r.Line[1].Backfill != "mm_chain80" || r.Line[2].Backfill != "" || !r.Line[2].Interpolated || r.Line[3].Backfill != "mm_deribit" {
 		t.Fatal(r.Line)

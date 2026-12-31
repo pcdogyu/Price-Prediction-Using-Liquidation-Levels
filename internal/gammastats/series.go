@@ -60,7 +60,7 @@ func (s *Series) AddGamma(points []domain.GammaObservation, peer bool) {
 		if p.CombinedBTC || !valid {
 			if !peer {
 				s.Removed++
-				if valid && !m.has {
+				if valid && (!m.has || m.backfill != "") {
 					v := p.Value
 					m.legacy = &v
 				}
@@ -75,7 +75,9 @@ func (s *Series) AddGamma(points []domain.GammaObservation, peer bool) {
 		if peer {
 			m.peer, m.paired = p.Value, true
 		} else {
-			m.legacy = nil
+			if p.Backfill == "" {
+				m.legacy = nil
+			}
 			m.backfill = p.Backfill
 			m.gamma, m.has, m.estimated = p.Value, true, p.Estimated
 		}
@@ -102,10 +104,11 @@ type Point struct {
 	Time         int64
 	Gamma        float64
 	Price        *float64
-	Gap          bool   // the segment leading to this point spans missing Gamma
-	Interpolated bool   `json:",omitempty"`
-	CombinedBTC  bool   `json:",omitempty"`
-	Backfill     string `json:",omitempty"`
+	Gap          bool     // the segment leading to this point spans missing Gamma
+	Interpolated bool     `json:",omitempty"`
+	CombinedBTC  bool     `json:",omitempty"`
+	Backfill     string   `json:",omitempty"`
+	LegacyGamma  *float64 `json:",omitempty"` // parallel reference when MM covers a legacy slot
 }
 type Outcome struct {
 	Time                                   int64
@@ -153,10 +156,11 @@ type Report struct {
 
 func (s *Series) prepare(r *Report) {
 	var run, prices, previous int
-	first, last := -1, -1
+	first, last, observed := -1, -1, 0
 	for i := range s.rows {
 		m := &s.rows[i]
 		if m.chartGamma() != nil {
+			observed++
 			if first < 0 {
 				first = i
 			}
@@ -197,7 +201,7 @@ func (s *Series) prepare(r *Report) {
 		previous = i
 	}
 	if first >= 0 {
-		r.Interpolated = last - first + 1 - r.Count - r.CombinedBTC
+		r.Interpolated = last - first + 1 - observed
 		s.overlay(r, first, last)
 	}
 	if r.Count > 0 && r.To-r.Last <= domain.OptionGammaStaleAfter.Milliseconds() {
@@ -233,12 +237,13 @@ func (s *Series) overlay(r *Report, first, last int) {
 		// buckets. Only use estimates in buckets without measurements.
 		if (i-first)%stride != 0 {
 			n := len(r.Line)
-			if n == 1 || (v == nil && !r.Line[n-1].Interpolated) {
+			prev := r.Line[n-1]
+			if n == 1 || (v == nil && !prev.Interpolated) || (i < last && !m.has && prev.Backfill != "") {
 				continue
 			}
 			r.Line = r.Line[:n-1]
 		}
-		pt := Point{Time: s.at(i), CombinedBTC: m.legacy != nil, Backfill: m.backfill}
+		pt := Point{Time: s.at(i), CombinedBTC: !m.has && m.legacy != nil, Backfill: m.backfill, LegacyGamma: m.legacy}
 		if v != nil {
 			pt.Gamma = *v
 		} else {
@@ -246,7 +251,7 @@ func (s *Series) overlay(r *Report, first, last int) {
 			lo, hi := *a.chartGamma(), *b.chartGamma()
 			pt.Gamma = lo + (hi-lo)*float64(i-left)/float64(right-left)
 			pt.Interpolated = true
-			pt.CombinedBTC = a.legacy != nil || b.legacy != nil
+			pt.CombinedBTC = !a.has || !b.has
 		}
 		if n := len(r.Line); n > 0 {
 			pt.Gap = s.at(lastGap) >= r.Line[n-1].Time

@@ -201,7 +201,7 @@
     const label=(x,y,v,a='middle')=>'<text x="'+x+'" y="'+y+'" text-anchor="'+a+'">'+v+'</text>';
     const scales=[];
     for(let axis=0;axis<(opts.dual?2:1);axis++){
-      const keys=opts.dual?[series[axis]]:series;
+      const keys=opts.dual?(axis?series.slice(1):[series[0]]):series;
       const values=points.flatMap(p=>keys.map(s=>p[s.key])).filter(Number.isFinite);
       let lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
       if(opts.symmetric){hi=Math.max(.01,Math.abs(lo),Math.abs(hi));lo=-hi}
@@ -229,12 +229,12 @@
       content+=line(zero,top,zero,bottom,'strong-line')+label(zero,bottom+20,'0');
     }
     series.forEach((s,j)=>{
-      const y=scales[opts.dual?j:0],c='var(--'+s.color+')';
+      const y=scales[opts.dual&&j>0?1:0],c='var(--'+s.color+')';
       const paths=new Map();
       let previous='',style='';
       points.forEach((p,i)=>{
         const v=p[s.key];
-        if(!Number.isFinite(v)){previous='';return}
+        if(!Number.isFinite(v)){if(!s.bridge)previous='';return}
         const x=horizontal(i),yy=y(v);
         if(opts.bars){
           const w=Math.max(2,bar*.31);
@@ -250,8 +250,7 @@
             style=null;
           }
           if(!previous||n<=30||s.marker?.(p)){
-            const fill=s.fill?.(p)||c;
-            content+='<circle cx="'+x+'" cy="'+yy+'" r="2" fill="'+fill+'"/>';
+            content+='<circle cx="'+x+'" cy="'+yy+'" r="2" fill="'+c+'"/>';
           }
           previous=xy;
         }
@@ -265,7 +264,7 @@
       current=Math.max(0,Math.min(n-1,i));
       const x=horizontal(current),p=points[current];
       cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);cursor.setAttribute('visibility','visible');
-      tip.innerHTML='<b>'+(opts.title||opts.tick)(p)+'</b>'+series.map(s=>'<br>'+s.label+'　'+s.format(p[s.key],p)).join('')+(opts.extra?'<br>'+opts.extra(p):'');
+      tip.innerHTML='<b>'+(opts.title||opts.tick)(p)+'</b>'+series.filter(s=>!s.optional||Number.isFinite(p[s.key])).map(s=>'<br>'+s.label+'　'+s.format(p[s.key],p)).join('')+(opts.extra?'<br>'+opts.extra(p):'');
       tip.hidden=false;
       tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,x>width/2?x-tip.offsetWidth-8:x+8))+'px';
     }
@@ -290,19 +289,26 @@
   const dec=v=>fmt(v,3);
   function priceGamma(r){
     const {split}=state;
-    const legend=(r.Interpolated?'<span><i class="estimate"></i>Gamma 线性估算</span>':'')+
-      (r.CombinedBTC?'<span><i class="legacy"></i>BTC 旧口径（含 USDC）</span>':'');
+    // Draw each methodology on its own path. Switching between mixed-USDC
+    // and inverse-only measurements creates artificial spikes.
+    const points=(r.Line||[]).map(p=>p.CombinedBTC?{...p,LegacyGamma:p.Gamma,Gamma:null}:p);
+    const legend=r.Interpolated||points.some(p=>p.CombinedBTC)?'<span><i class="estimate"></i>Gamma 线性估算</span>':'';
     const price={key:'Price',label:r.Target+' 价格'+(split?' · USDT':' · 左轴'),color:'blue',format:v=>fmt(v),tick:v=>fmt(v,0)};
     const gamma={key:'Gamma',label:r.Source+' Gamma'+(split?'':' · 右轴'),color:'buy',tick:dec,
-      segment:(a,b)=>[a.CombinedBTC||b.CombinedBTC?'legacy':'',b.Gap?'estimate':''].filter(Boolean).join(' '),
+      bridge:true,segment:(a,b)=>a.CombinedBTC||b.Gap?'estimate':'',
       marker:p=>p.Gap&&!p.Interpolated,
-      fill:p=>p.CombinedBTC?'var(--warning)':'var(--buy)',
-      format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+(p.CombinedBTC?'（旧口径含 USDC）':'')+
+      format:(v,p)=>signed(v,4)+(p.Interpolated&&!p.CombinedBTC?'（线性估算）':'')+
         (p.Backfill==='mm_chain80'?'（MM 期权链重算）':p.Backfill?'（MM 实测）':'')};
+    const series=split?[gamma]:[price,gamma];
+    if(points.some(p=>Number.isFinite(p.LegacyGamma))){
+      series.push({key:'LegacyGamma',label:'BTC 旧口径（含 USDC）',color:'warning',optional:true,
+        segment:(a,b)=>a.CombinedBTC&&a.Interpolated||b.CombinedBTC&&b.Interpolated?'estimate':'',
+        format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')});
+    }
     const axis={time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time),cursors:[]};
     $('line').classList.toggle('tall',!split);
     $('priceLine').hidden=!split;
-    plot('line',r.Line,split?[gamma]:[price,gamma],{...axis,dual:!split,legend});
+    plot('line',points,series,{...axis,dual:!split,legend});
     if(split)plot('priceLine',r.Line,[price],{...axis,none:'所选时间内没有可用价格'});
     else $('priceLine').replaceChildren();
   }
