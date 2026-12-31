@@ -41,7 +41,14 @@ func (s *Server) gammaStats(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC().Truncate(time.Minute)
 	to := now
 	from := to.AddDate(0, 0, -30)
-	if q.Has("from") || q.Has("to") {
+	if q.Has("hours") {
+		hours, err := strconv.Atoi(q.Get("hours"))
+		if err != nil || !slices.Contains([]int{1, 4, 12, 24, 48}, hours) || q.Has("days") || q.Has("from") || q.Has("to") {
+			problem(w, 400, errors.New("invalid hours"))
+			return
+		}
+		from = to.Add(-time.Duration(hours) * time.Hour)
+	} else if q.Has("from") || q.Has("to") {
 		zone := time.FixedZone("UTC+8", 8*3600)
 		a, e1 := time.ParseInLocation(time.DateOnly, q.Get("from"), zone)
 		b, e2 := time.ParseInLocation(time.DateOnly, q.Get("to"), zone)

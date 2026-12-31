@@ -56,13 +56,36 @@ func TestObservationDelayExclusionAndStaleness(t *testing.T) {
 		{Time: s.From.Add(3 * time.Minute), Value: .4, CombinedBTC: true},
 	}, false)
 	r := s.Analyze(5)
-	if r.Count != 2 || r.First != s.at(2) || r.Last != s.at(3) || r.Removed != 1 || r.Estimated != 1 || r.Current != nil || r.Base.N != 0 || r.Line[1].Gamma != 0 {
+	if r.Count != 2 || r.First != s.at(2) || r.Last != s.at(3) || r.Removed != 1 || r.Estimated != 1 || r.Current != nil || r.Base.N != 0 || r.Line[1].Gamma == nil || *r.Line[1].Gamma != 0 {
 		t.Fatal(r.Line)
 	}
 }
 
-func TestOverlayInterpolatesGammaWithoutChangingStatistics(t *testing.T) {
+func TestBTCMissingGammaKeepsPriceAndBreaksLine(t *testing.T) {
+	for _, target := range []string{"BTC", "ETH"} {
+		s := sample(20)
+		s.Target = target
+		s.rows[4].has, s.rows[5].has = false, false
+		s.rows[4].open, s.rows[5].open = 103, 0
+		s.rows[6].gamma = 0
+		r := s.Analyze(5)
+		if r.Interpolated != 0 || r.Count != 18 || len(r.Line) != 20 || r.Line[4].Price == nil || *r.Line[4].Price != 103 || r.Line[5].Price != nil {
+			t.Fatal("unexpected BTC coverage", target, r.Line)
+		}
+		for i, p := range r.Line {
+			if p.Interpolated || (p.Gamma == nil) != (i == 4 || i == 5) || p.Gap != (i >= 4 && i <= 6) {
+				t.Fatalf("BTC to %s minute %d: %+v", target, i, p)
+			}
+		}
+		if *r.Line[6].Gamma != 0 {
+			t.Fatal("measured zero was changed")
+		}
+	}
+}
+
+func TestETHOverlayInterpolatesGammaWithoutChangingStatistics(t *testing.T) {
 	s := sample(30)
+	s.Source, s.Target = "ETH", "BTC"
 	for i := range s.rows {
 		s.rows[i].has = i == 3 || i == 23
 	}
@@ -74,7 +97,7 @@ func TestOverlayInterpolatesGammaWithoutChangingStatistics(t *testing.T) {
 		t.Fatalf("unexpected extent or extrapolation: %+v", r.Line)
 	}
 	for i, p := range r.Line {
-		if p.Interpolated != (i > 0 && i < 20) || p.Gap != (i > 0) || math.Abs(p.Gamma-(-.4+.04*float64(i))) > 1e-12 {
+		if p.Interpolated != (i > 0 && i < 20) || p.Gap != (i > 0) || p.Gamma == nil || math.Abs(*p.Gamma-(-.4+.04*float64(i))) > 1e-12 {
 			t.Fatalf("minute %d: %+v", i, p)
 		}
 	}
@@ -104,11 +127,15 @@ func TestLegacyBTCOnlyAppearsInOverlay(t *testing.T) {
 	add(2, 2, true, false)
 	add(3, .4, true, false)
 	r := s.Analyze(5)
-	if r.Count != 0 || r.Current != nil || r.Base.N != 0 || r.Removed != 4 || r.CombinedBTC != 2 || r.Interpolated != 1 || len(r.Line) != 3 {
+	if r.Count != 0 || r.Current != nil || r.Base.N != 0 || r.Removed != 4 || r.CombinedBTC != 2 || r.Interpolated != 0 || len(r.Line) != 3 {
 		t.Fatal(r.Count, r.Removed, r.Line)
 	}
-	for i, p := range r.Line {
-		if !p.CombinedBTC || p.Interpolated != (i == 1) || math.Abs(p.Gamma-(-.2+.3*float64(i))) > 1e-12 {
+	if p := r.Line[1]; p.Gamma != nil || p.LegacyGamma != nil || p.CombinedBTC || p.Interpolated || !r.Line[2].LegacyGap {
+		t.Fatal("invalid legacy observation was filled", p)
+	}
+	for i, want := range map[int]float64{0: -.2, 2: .4} {
+		p := r.Line[i]
+		if p.Interpolated || !p.CombinedBTC || p.Gamma == nil || *p.Gamma != want || p.LegacyGamma == nil || *p.LegacyGamma != want {
 			t.Fatal(p)
 		}
 	}
@@ -117,7 +144,7 @@ func TestLegacyBTCOnlyAppearsInOverlay(t *testing.T) {
 	add(1, .7, true, true)
 	add(4, .1, false, false)
 	r = s.Analyze(5)
-	if r.Count != 2 || r.Paired != 0 || r.CombinedBTC != 1 || r.Line[0].CombinedBTC || r.Line[0].Gamma != -.1 || len(r.Events) != 0 {
+	if r.Count != 2 || r.Paired != 0 || r.CombinedBTC != 1 || r.Line[0].CombinedBTC || *r.Line[0].Gamma != -.1 || len(r.Events) != 0 {
 		t.Fatal("legacy overrode a measurement or was counted", r.Line)
 	}
 }
@@ -138,19 +165,42 @@ func TestStatsBackfillUsesAvailableMinuteAndNeverReplacesNative(t *testing.T) {
 	s.AddGamma([]domain.GammaObservation{legacy, recomputed, delayed}, false)
 	s.AddGamma([]domain.GammaObservation{recomputed}, true)
 	r := s.Analyze(5)
-	if r.Count != 3 || r.Backfilled != 2 || r.Recomputed != 1 || r.CombinedBTC != 1 || r.Estimated != 1 || r.Paired != 2 || r.Interpolated != 1 || r.Last != s.at(4) {
+	if r.Count != 3 || r.Backfilled != 2 || r.Recomputed != 1 || r.CombinedBTC != 1 || r.Estimated != 1 || r.Paired != 2 || r.Interpolated != 0 || r.Last != s.at(4) {
 		t.Fatal(r.Count, r.Backfilled, r.Recomputed, r.Line)
 	}
 	if p := r.Line[1]; p.LegacyGamma == nil || *p.LegacyGamma != legacy.Value || p.CombinedBTC {
 		t.Fatal("legacy reference lost or substituted for backfill", p)
 	}
-	if s.rows[1].peer != .4 || r.Line[0].Backfill != "" || r.Line[0].Gamma != .4 || r.Line[1].Gamma != 0 || r.Line[1].Backfill != "mm_chain80" || r.Line[2].Backfill != "" || !r.Line[2].Interpolated || r.Line[3].Backfill != "mm_deribit" {
+	if s.rows[1].peer != .4 || r.Line[0].Backfill != "" || *r.Line[0].Gamma != .4 || *r.Line[1].Gamma != 0 || r.Line[1].Backfill != "mm_chain80" || r.Line[2].Backfill != "" || r.Line[2].Gamma != nil || r.Line[3].Backfill != "mm_deribit" {
 		t.Fatal(r.Line)
 	}
 }
 
-func TestOverlayRetainsArchiveSamplesAndFillsLongGap(t *testing.T) {
+func TestBTCOverlayPreservesIndependentGapsAfterSampling(t *testing.T) {
+	s := sample(2400) // Two minutes per chart bucket.
+	legacy := -.3
+	for i := 0; i < 10; i++ {
+		s.rows[i].legacy = &legacy
+		s.rows[i].backfill = "mm_deribit"
+	}
+	s.rows[2].has = false
+	s.rows[4].legacy = nil
+	s.rows[6], s.rows[7] = minute{open: 101}, minute{open: 102}
+	r := s.Analyze(60)
+	if len(r.Line) != 1200 || r.Interpolated != 0 {
+		t.Fatal(len(r.Line), r.Interpolated)
+	}
+	if !r.Line[1].Gap || r.Line[1].LegacyGap || r.Line[2].Gap || !r.Line[2].LegacyGap {
+		t.Fatal("sampled across a gap", r.Line[:5])
+	}
+	if p := r.Line[3]; p.Gamma != nil || p.LegacyGamma != nil || p.Price == nil || *p.Price != 102 || !r.Line[4].Gap || !r.Line[4].LegacyGap {
+		t.Fatal("missing bucket", p)
+	}
+}
+
+func TestETHOverlayRetainsArchiveSamplesAndFillsLongGap(t *testing.T) {
 	s := sample(7 * 1440)
+	s.Source = "ETH"
 	for i := range s.rows {
 		s.rows[i].has = i%30 == 0 && (i <= 480 || i >= 1230)
 		s.rows[i].gamma = float64(i) / 11000
@@ -165,7 +215,7 @@ func TestOverlayRetainsArchiveSamplesAndFillsLongGap(t *testing.T) {
 		if !p.Interpolated {
 			seen++
 		}
-		if p.Price == nil || math.Abs(p.Gamma-float64(minute)/11000) > 1e-12 || p.Gap != (i > 0) ||
+		if p.Price == nil || p.Gamma == nil || math.Abs(*p.Gamma-float64(minute)/11000) > 1e-12 || p.Gap != (i > 0) ||
 			(i > 0 && (p.Time <= r.Line[i-1].Time || p.Time-r.Line[i-1].Time > 18*60000)) {
 			t.Fatalf("point %d: %+v", i, p)
 		}

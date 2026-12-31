@@ -17,7 +17,7 @@
   const table = (cols,rows) => '<table><thead><tr>'+cols.map(c=>'<th scope="col">'+c+'</th>').join('')+'</tr></thead><tbody>'+
     rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
   const level = (r,i) => (r.Levels[i-1]??-1)+' ～ '+(r.Levels[i]??1);
-  const state = {modes:'BTC',directions:'BTC',ranges:30,periods:60,split:false};
+  const state = {modes:'BTC',directions:'BTC',ranges:'30d',split:false};
   let data, page=0, controller;
   const today = date(Date.now()).slice(0,10);
   for(const id of ['from','to']){
@@ -55,8 +55,8 @@
     };
   }
   controls('directions',['BTC','ETH'],x=>x+' Gamma → '+(x==='BTC'?'ETH':'BTC')+' 价格');
-  controls('ranges',[7,30,60,90,180,'自定义'],x=>typeof x==='number'?x+'天':x);
-  controls('periods',[5,15,30,60,240,720,1440],period);
+  controls('ranges',['1h','4h','12h','24h','48h','7d','30d','60d','90d','180d','自定义'],
+    x=>x.replace('h','小时').replace('d','天'));
   $('dates').onsubmit=e=>{e.preventDefault();load(e.submitter)};
   $('refresh').onclick=()=>load($('refresh'));
   async function load(button){
@@ -65,7 +65,7 @@
     const dual=state.modes==='双币关联';
     const source=dual?state.directions:state.modes;
     const target=dual?(source==='BTC'?'ETH':'BTC'):source;
-    const q=new URLSearchParams({source,target,horizon:state.periods});
+    const q=new URLSearchParams({source,target});
     $('report').hidden=true;
     document.querySelectorAll('.gs [aria-busy]').forEach(b=>b.removeAttribute('aria-busy'));
     $('status').className='';
@@ -77,7 +77,7 @@
         return;
       }
       q.set('from',a);q.set('to',b);
-    }else q.set('days',state.ranges);
+    }else q.set(state.ranges.endsWith('h')?'hours':'days',state.ranges.slice(0,-1));
     $('status').textContent='正在统计 '+source+' Gamma 与 '+target+' 收益…';
     button.setAttribute('aria-busy','true');
     const timer=setTimeout(()=>ctl.abort(),60000);
@@ -144,7 +144,7 @@
     $('coverage').textContent=[
       r.Count?'统计覆盖 '+date(r.First)+' 至 '+date(r.Last):'',
       r.Backfilled?'MM 回补 '+r.Backfilled+' 分钟'+(r.Recomputed?'（含期权链重算 '+r.Recomputed+' 分钟）':''):'',
-      r.Estimated?r.Estimated+' 条使用估算时延':'',
+      r.Estimated?r.Estimated+' 条记录按 150 秒预留采集时延':'',
       r.Interpolated?'Gamma 线性补值 '+r.Interpolated+' 分钟':'',
       r.CombinedBTC?'BTC 旧口径实测 '+r.CombinedBTC+' 分钟':'',
       chartOnly?chartOnly+'仅供看图，不计入统计':'',
@@ -204,13 +204,13 @@
       const keys=opts.dual?(axis?series.slice(1):[series[0]]):series;
       const values=points.flatMap(p=>keys.map(s=>p[s.key])).filter(Number.isFinite);
       let lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
-      if(opts.symmetric){hi=Math.max(.01,Math.abs(lo),Math.abs(hi));lo=-hi}
+      if(opts.symmetricAxis===axis){hi=Math.max(.01,Math.abs(lo),Math.abs(hi));lo=-hi}
       if(lo===hi){const pad=Math.abs(lo)*.001||.01;lo-=pad;hi+=pad}
       const y=v=>bottom-(bottom-top)*(v-lo)/(hi-lo);
       scales.push(y);
       for(let j=0;j<=4;j++){
         const v=lo+(hi-lo)*j/4,yy=y(v);
-        if(!axis)content+=line(left,yy,right,yy,opts.symmetric&&j===2?'strong-line':'chart-grid');
+        if(!axis)content+=line(left,yy,right,yy,opts.symmetricAxis!=null&&j===2?'strong-line':'chart-grid');
         if(values.length)content+=label(axis?right+6:left-6,yy+4,keys[0].tick?.(v)??fmt(v),axis?'start':'end');
       }
     }
@@ -234,7 +234,8 @@
       let previous='',style='';
       points.forEach((p,i)=>{
         const v=p[s.key];
-        if(!Number.isFinite(v)){if(!s.bridge)previous='';return}
+        if(!Number.isFinite(v)){previous='';return}
+        if(s.breakBefore?.(p))previous='';
         const x=horizontal(i),yy=y(v);
         if(opts.bars){
           const w=Math.max(2,bar*.31);
@@ -292,23 +293,22 @@
     // Draw each methodology on its own path. Switching between mixed-USDC
     // and inverse-only measurements creates artificial spikes.
     const points=(r.Line||[]).map(p=>p.CombinedBTC?{...p,LegacyGamma:p.Gamma,Gamma:null}:p);
-    const legend=r.Interpolated||points.some(p=>p.CombinedBTC)?'<span><i class="estimate"></i>Gamma 线性估算</span>':'';
+    const legend=r.Interpolated?'<span><i class="estimate"></i>Gamma 线性估算</span>':'';
     const price={key:'Price',label:r.Target+' 价格'+(split?' · USDT':' · 左轴'),color:'blue',format:v=>fmt(v),tick:v=>fmt(v,0)};
     const gamma={key:'Gamma',label:r.Source+' Gamma'+(split?'':' · 右轴'),color:'buy',tick:dec,
-      bridge:true,segment:(a,b)=>a.CombinedBTC||b.Gap?'estimate':'',
+      breakBefore:p=>r.Source==='BTC'&&p.Gap,segment:(a,b)=>b.Gap?'estimate':'',
       marker:p=>p.Gap&&!p.Interpolated,
-      format:(v,p)=>signed(v,4)+(p.Interpolated&&!p.CombinedBTC?'（线性估算）':'')+
+      format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+
         (p.Backfill==='mm_chain80'?'（MM 期权链重算）':p.Backfill?'（MM 实测）':'')};
     const series=split?[gamma]:[price,gamma];
     if(points.some(p=>Number.isFinite(p.LegacyGamma))){
       series.push({key:'LegacyGamma',label:'BTC 旧口径（含 USDC）',color:'warning',optional:true,
-        segment:(a,b)=>a.CombinedBTC&&a.Interpolated||b.CombinedBTC&&b.Interpolated?'estimate':'',
-        format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')});
+        breakBefore:p=>p.LegacyGap,format:v=>signed(v,4)});
     }
     const axis={time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time),cursors:[]};
     $('line').classList.toggle('tall',!split);
     $('priceLine').hidden=!split;
-    plot('line',points,series,{...axis,dual:!split,legend});
+    plot('line',points,series,{...axis,dual:!split,symmetricAxis:split?0:1,legend});
     if(split)plot('priceLine',r.Line,[price],{...axis,none:'所选时间内没有可用价格'});
     else $('priceLine').replaceChildren();
   }
@@ -319,11 +319,11 @@
     plot('curve',r.Curve,[
       {key:'Up',label:'上穿 (%)',color:'buy',format:pct},
       {key:'Down',label:'下穿 (%)',color:'sell',format:pct}
-    ],{symmetric:true,tick:minute,extra:p=>'样本 '+p.NUp+' / '+p.NDown,none:'暂无完整穿轴窗口'});
+    ],{symmetricAxis:0,tick:minute,extra:p=>'样本 '+p.NUp+' / '+p.NDown,none:'暂无完整穿轴窗口'});
     plot('lags',r.Lags,[
       {key:'Pearson',label:'Pearson',color:'blue',format:dec,tick:dec},
       {key:'Spearman',label:'Spearman',color:'buy',format:dec}
-    ],{bars:true,symmetric:true,tick:p=>signed(p.Offset,0),title:minute,extra:p=>'样本 '+p.N});
+    ],{bars:true,symmetricAxis:0,tick:p=>signed(p.Offset,0),title:minute,extra:p=>'样本 '+p.N});
     const best=r.Lags.filter(p=>p.Spearman!=null).sort((a,b)=>Math.abs(b.Spearman)-Math.abs(a.Spearman))[0];
     $('lagNote').textContent=best?'绝对秩相关最高 · '+(best.Offset===0?'同期':(best.Offset>0?'Gamma 领先 ':'价格领先 ')+Math.abs(best.Offset)+' 分钟')+' · ρ '+dec(best.Spearman)+' · '+best.N+' 对样本':'暂无可比较的变化序列';
     plot('rolling',r.Rolling,[

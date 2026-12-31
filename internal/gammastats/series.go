@@ -102,9 +102,10 @@ func (s *Series) AddCandles(cs []domain.Candle) {
 
 type Point struct {
 	Time         int64
-	Gamma        float64
+	Gamma        *float64 // nil keeps the price timestamp without inventing a BTC value
 	Price        *float64
 	Gap          bool     // the segment leading to this point spans missing Gamma
+	LegacyGap    bool     `json:",omitempty"`
 	Interpolated bool     `json:",omitempty"`
 	CombinedBTC  bool     `json:",omitempty"`
 	Backfill     string   `json:",omitempty"`
@@ -156,11 +157,10 @@ type Report struct {
 
 func (s *Series) prepare(r *Report) {
 	var run, prices, previous int
-	first, last, observed := -1, -1, 0
+	first, last := -1, -1
 	for i := range s.rows {
 		m := &s.rows[i]
 		if m.chartGamma() != nil {
-			observed++
 			if first < 0 {
 				first = i
 			}
@@ -201,7 +201,6 @@ func (s *Series) prepare(r *Report) {
 		previous = i
 	}
 	if first >= 0 {
-		r.Interpolated = last - first + 1 - observed
 		s.overlay(r, first, last)
 	}
 	if r.Count > 0 && r.To-r.Last <= domain.OptionGammaStaleAfter.Milliseconds() {
@@ -215,17 +214,25 @@ func (s *Series) prepare(r *Report) {
 	}
 }
 
-// Keep one point per bucket, preferring measurements. Missing minutes use
-// the two surrounding observations, never extrapolation or a prior estimate.
-// This only populates the chart. The statistical grid remains untouched.
+// Keep one point per bucket, preferring measurements. Only ETH interpolates
+// between observations. Track gaps before sampling so short breaks remain
+// visible on both BTC curves even when a bucket also contains a measurement.
 func (s *Series) overlay(r *Report, first, last int) {
 	stride := (last - first + 1 + 1199) / 1200
-	left, right, lastGap := first, first, -1
+	interpolate := s.Source == "ETH"
+	left, right := first, first
+	lastGap, lastLegacyGap := -1, -1
 	for i := first; i <= last; i++ {
 		m := &s.rows[i]
 		v := m.chartGamma()
-		if v == nil {
+		if !m.has {
 			lastGap = i
+		}
+		if m.legacy == nil {
+			lastLegacyGap = i
+		}
+		if v == nil && interpolate {
+			r.Interpolated++
 			if right < i {
 				left, right = i-1, i+1
 				for s.rows[right].chartGamma() == nil {
@@ -234,27 +241,26 @@ func (s *Series) overlay(r *Report, first, last int) {
 			}
 		}
 		// Preserve the first endpoint and the last measurement of other
-		// buckets. Only use estimates in buckets without measurements.
+		// buckets. Empty buckets still carry their actual candle price.
 		if (i-first)%stride != 0 {
 			n := len(r.Line)
 			prev := r.Line[n-1]
-			if n == 1 || (v == nil && !prev.Interpolated) || (i < last && !m.has && prev.Backfill != "") {
+			if n == 1 || (v == nil && prev.Gamma != nil && !prev.Interpolated) || (i < last && !m.has && prev.Backfill != "") {
 				continue
 			}
 			r.Line = r.Line[:n-1]
 		}
-		pt := Point{Time: s.at(i), CombinedBTC: !m.has && m.legacy != nil, Backfill: m.backfill, LegacyGamma: m.legacy}
-		if v != nil {
-			pt.Gamma = *v
-		} else {
-			a, b := &s.rows[left], &s.rows[right]
-			lo, hi := *a.chartGamma(), *b.chartGamma()
-			pt.Gamma = lo + (hi-lo)*float64(i-left)/float64(right-left)
+		pt := Point{Time: s.at(i), Gamma: v, CombinedBTC: !m.has && m.legacy != nil, Backfill: m.backfill, LegacyGamma: m.legacy}
+		if v == nil && interpolate {
+			lo, hi := *s.rows[left].chartGamma(), *s.rows[right].chartGamma()
+			value := lo + (hi-lo)*float64(i-left)/float64(right-left)
+			pt.Gamma = &value
 			pt.Interpolated = true
-			pt.CombinedBTC = !a.has || !b.has
 		}
 		if n := len(r.Line); n > 0 {
-			pt.Gap = s.at(lastGap) >= r.Line[n-1].Time
+			prev := r.Line[n-1]
+			pt.Gap = s.at(lastGap) >= prev.Time
+			pt.LegacyGap = m.legacy != nil && s.at(lastLegacyGap) >= prev.Time
 		}
 		if m.open > 0 {
 			pt.Price = &m.open

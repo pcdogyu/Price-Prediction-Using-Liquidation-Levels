@@ -66,11 +66,11 @@ go run ./cmd/server
 - 登录后可调用 `GET /api/v1/options/history?symbol=BTCUSDT` 或 `?symbol=ETHUSDT`，默认最近一小时。按 RFC3339 的 `from`、`to` 查询分钟索引，含起点、不含终点，单次最长 24 小时。结果 `data` 按时间升序，`chain` 只关联同币种、同采样时间的快照。没有对应历史时为 null。
 - `action` 的 `long`、`short`、`wait` 对应看多、看空、观望。具体原因见 `insights.plan.state`，价格条件见 `insights.plan.price`。回测只在 `evaluated_at` 之后使用信号，不能按分钟起点 `minute` 成交。只读接口不会触发采集或下单。记录器健康状态见 `option_history_BTCUSDT` 和 `option_history_ETHUSDT`。
 
-“Gamma 统计”页（`/gamma-stats`）独立展示 BTC、ETH 以及双币交叉关系，不接入报警或下单。接口 `GET /api/v1/gamma-stats?source=BTC&target=ETH&days=30&horizon=60` 使用来源币的 Deribit 归一化 Gamma 与目标币的 Binance 永续价格。两币相同时分析自身。周期单位为分钟，可选 5、15、30、60、240、720、1440。可用北京时间日期 `from` 和 `to`（YYYY-MM-DD，含首尾）替代 days，最多 180 天。
+“Gamma 统计”页（`/gamma-stats`）独立展示 BTC、ETH 以及双币交叉关系，不接入报警或下单。接口 `GET /api/v1/gamma-stats?source=BTC&target=ETH&hours=4` 使用来源币的 Deribit 归一化 Gamma 与目标币的 Binance 永续价格。两币相同时分析自身。历史范围可选最近 1、4、12、24、48 小时（`hours`）、最近 1–180 天（`days`，默认 30 天），或北京时间日期 `from` 和 `to`（YYYY-MM-DD，含首尾，最多 180 天），三者互斥。页面摘要和穿轴统计沿用 1 小时收益，热力图展示多周期结果。接口仍支持 `horizon` 参数，单位为分钟，可选 5、15、30、60、240、720、1440。
 
-“价格与 Gamma”默认合并显示，价格用左轴，Gamma 用右轴。“双币关联”左侧的“分拆”按钮可将 Gamma 放在上图、价格放在下图。两图按同一时间轴对齐，鼠标或方向键可同步查看同一时刻的数值。“合并”恢复双轴图。切换布局沿用当前查询结果。
+“价格与 Gamma”默认合并显示，价格用左轴，Gamma 用右轴。“双币关联”左侧的“分拆”按钮可将 Gamma 放在上图、价格放在下图。两图按同一时间轴对齐，鼠标或方向键可同步查看同一时刻的数值。“合并”恢复双轴图。两种布局的 Gamma 轴均以 0 为中心上下对称，价格轴按实际价格独立缩放。切换布局沿用当前查询结果。
 
-图表在相邻实测点之间按时间线性补齐 Gamma，缺口内价格取同一分钟的真实开盘价，缺价留空。接口 `Line` 中的 `Interpolated` 表示估算点，`Gap` 表示前一段跨过缺采样的分钟，`CombinedBTC` 标记只提供旧口径的点。`LegacyGamma` 单独保留含 USDC 的 BTC 旧口径实测值，可与回补值同时展示，两种口径各自连线。浅色估算线和金色旧口径线只用于展示，不写回采样库，不计入统计。图表最多保留 1,200 个点，统计仍使用完整分钟序列。
+BTC Gamma 仅显示实测值，缺测时 `Line[].Gamma` 为 `null`，同一分钟的实际开盘价仍保留，缺价留空。`CombinedBTC` 标记只提供旧口径的点，`LegacyGamma` 单独保留含 USDC 的 BTC 旧口径实测值，可与回补值同时展示。`Gap` 和 `LegacyGap` 分别标记两种口径的缺口，抽稀后仍在缺口处断线。ETH Gamma 在相邻实测点之间按时间线性补齐，`Interpolated` 标记估算点。浅色估算线和金色旧口径线只用于展示，不写回采样库，不计入统计。图表最多保留 1,200 个点，统计仍使用完整分钟序列。
 
 统计页从期权库 `gamma_stats_backfill` 读取经核对的 MM 历史补样。按可用时间对齐到下一分钟，已有同口径数据优先。接口 `Line[].Backfill` 的 `mm_deribit` 表示 MM 的 Deribit 实测值，`mm_chain80` 表示用 MM 的完整 ETH 期权链按相同规则选取持仓量前 80 个反向合约重算的值。缺少完成时间的补样也预留 150 秒。回补记录参与统计，单独保存 365 天，不改写本地采样，不用于报警、交易和期权页模拟订单。
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +48,10 @@ func TestGammaStatsMenuAndQuery(t *testing.T) {
 		get("/assets/gamma-stats."+ext, 200)
 	}
 	const api = "/api/v1/gamma-stats?"
-	for _, q := range []string{"days=0", "days=181", "source=DOGE", "target=ALL", "horizon=2", "from=bad", "from=2000-01-01&to=2000-02-02"} {
+	for _, q := range []string{
+		"days=0", "days=181", "source=DOGE", "target=ALL", "horizon=2", "from=bad", "from=2000-01-01&to=2000-02-02",
+		"hours=0", "hours=bad", "hours=49", "hours=12&days=7", "hours=4&from=2026-12-24", "hours=4&to=2026-12-25",
+	} {
 		get(api+q, 400)
 	}
 	ctx := context.Background()
@@ -65,8 +69,16 @@ func TestGammaStatsMenuAndQuery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var r gammastats.Report
+	for _, hours := range []int{1, 4, 12, 24, 48} {
+		var r gammastats.Report
+		body := get(api+"hours="+strconv.Itoa(hours), 200)
+		if err := json.Unmarshal([]byte(body), &r); err != nil || r.To-r.From != int64(hours)*time.Hour.Milliseconds() ||
+			r.To%time.Minute.Milliseconds() != 0 || r.Horizon != 60 || r.Count != 22 {
+			t.Fatalf("hours=%d err=%v range=%d..%d horizon=%d count=%d", hours, err, r.From, r.To, r.Horizon, r.Count)
+		}
+	}
 	for _, q := range []string{"days=7", "from=" + start.Add(8*time.Hour).Format(time.DateOnly) + "&to=" + time.Now().UTC().Add(8*time.Hour).Format(time.DateOnly)} {
+		var r gammastats.Report
 		body := get(api+"source=BTC&target=ETH&horizon=5&"+q, 200)
 		if err := json.Unmarshal([]byte(body), &r); err != nil || r.Base.N != 4 || r.Joint[0].Up != 100 || r.First != start.Add(time.Minute).UnixMilli() {
 			t.Fatal(err, r.Base, r.First)
