@@ -143,11 +143,12 @@
     const chartOnly=[r.Interpolated&&'补值',r.CombinedBTC&&'旧口径'].filter(Boolean).join('和');
     $('coverage').textContent=[
       r.Count?'统计覆盖 '+date(r.First)+' 至 '+date(r.Last):'',
+      r.Backfilled?'MM 回补 '+r.Backfilled+' 分钟'+(r.Recomputed?'（含期权链重算 '+r.Recomputed+' 分钟）':''):'',
       r.Estimated?r.Estimated+' 条使用估算时延':'',
       r.Interpolated?'Gamma 线性补值 '+r.Interpolated+' 分钟':'',
       r.CombinedBTC?'BTC 旧口径实测 '+r.CombinedBTC+' 分钟':'',
       chartOnly?chartOnly+'仅供看图，不计入统计':'',
-      r.Removed>r.CombinedBTC?'另排除 '+(r.Removed-r.CombinedBTC)+' 条异常或重叠记录':''
+      r.Removed>r.CombinedBTC?'统计已排除 '+r.Removed+' 条旧口径或异常记录':''
     ].filter(Boolean).join(' · ');
     $('joint').hidden=!r.Joint;
     if(r.Joint)$('joint').querySelector('.scroll').innerHTML=table([r.Source+' Gamma',r.Target+' Gamma','有效样本',r.Target+' 上涨率','平均收益','基准提升','95% 上涨率区间'],
@@ -296,7 +297,8 @@
       segment:(a,b)=>[a.CombinedBTC||b.CombinedBTC?'legacy':'',b.Gap?'estimate':''].filter(Boolean).join(' '),
       marker:p=>p.Gap&&!p.Interpolated,
       fill:p=>p.CombinedBTC?'var(--warning)':'var(--buy)',
-      format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+(p.CombinedBTC?'（旧口径含 USDC）':'')};
+      format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+(p.CombinedBTC?'（旧口径含 USDC）':'')+
+        (p.Backfill==='mm_chain80'?'（MM 期权链重算）':p.Backfill?'（MM 实测）':'')};
     const axis={time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time),cursors:[]};
     $('line').classList.toggle('tall',!split);
     $('priceLine').hidden=!split;

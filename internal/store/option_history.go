@@ -11,6 +11,14 @@ import (
 )
 
 const optionHistorySchema = `
+CREATE TABLE IF NOT EXISTS gamma_stats_backfill(
+ symbol TEXT NOT NULL CHECK(symbol IN ('ETHUSDT','BTCUSDT')),
+ ts INTEGER NOT NULL, available_ts INTEGER CHECK(available_ts>=ts),
+ gamma REAL NOT NULL CHECK(gamma BETWEEN -1 AND 1),
+ origin TEXT NOT NULL CHECK(origin IN ('mm_deribit','mm_chain80')),
+ PRIMARY KEY(symbol,ts)
+);
+CREATE INDEX IF NOT EXISTS gamma_stats_backfill_retention ON gamma_stats_backfill(ts);
 CREATE TABLE IF NOT EXISTS deribit_gamma_tiers(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));
 CREATE INDEX IF NOT EXISTS deribit_tiers_retention ON deribit_gamma_tiers(ts);
 CREATE TABLE IF NOT EXISTS option_chain_history(symbol TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(symbol,ts));

@@ -11,6 +11,44 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestStatsBackfillIsSeparateFromLiveAndPaperHistory(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenWithMarketAndAlertsAndOptionsDatabase(filepath.Join(dir, "main.db"), "", "", filepath.Join(dir, "options.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	at := time.UnixMilli(1_700_000_000_000).UTC()
+	ts := at.UnixMilli()
+	if _, err = s.options().ExecContext(ctx, `INSERT INTO gamma_stats_backfill(symbol,ts,available_ts,gamma,origin) VALUES
+	('ETHUSDT',?,?,0,'mm_chain80'),('BTCUSDT',?,NULL,-0.2,'mm_deribit')`, ts, ts+4000, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.options().ExecContext(ctx, `INSERT INTO gamma_stats_backfill VALUES('BTCUSDT',?,NULL,1.01,'mm_deribit')`, ts+1); err == nil {
+		t.Fatal("invalid Gamma accepted")
+	}
+	end := at.Add(time.Minute)
+	for _, sym := range []string{"BTCUSDT", "ETHUSDT"} {
+		obs, err := s.GammaStatsObservations(ctx, sym, at, end)
+		if err != nil || len(obs) != 1 || obs[0].Estimated != (sym == "BTCUSDT") || !obs[0].Time.Equal(at) {
+			t.Fatal(obs, err)
+		}
+		if sym == "ETHUSDT" && (obs[0].Backfill != "mm_chain80" || obs[0].Value != 0 || obs[0].Available.UnixMilli() != ts+4000) {
+			t.Fatal(obs)
+		}
+		if paper, err := s.GammaObservations(ctx, sym, domain.DeribitGammaSource, at, end); err != nil || len(paper) != 0 {
+			t.Fatal(paper, err)
+		}
+		if native, err := s.OptionGammaHistory(ctx, sym, at, end); err != nil || len(native) != 0 {
+			t.Fatal(native, err)
+		}
+	}
+	if report, err := s.CleanupOptionGamma(ctx, at.Add(366*24*time.Hour)); err != nil || report.Expired != 2 {
+		t.Fatal(report, err)
+	}
+}
+
 func TestOpenWithOptionsDatabaseRoutesGammaWrites(t *testing.T) {
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "liquidation.db")

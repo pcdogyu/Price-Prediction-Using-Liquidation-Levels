@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/gammastats"
 )
 
@@ -32,12 +31,14 @@ func (s *Service) GammaStatistics(ctx context.Context, source, target string, fr
 		grid = gammastats.New(from, to, source, target)
 		first := to
 		// End each read transaction before moving to the next batch.
-		for start := from.Add(-3 * time.Minute); start.Before(to); {
+		// MM collection starts can fall late in a minute. Include the full
+		// 150s legacy budget and the wait for the next open.
+		for start := from.Add(-4 * time.Minute); start.Before(to); {
 			end := start.Add(48 * time.Hour)
 			if end.After(to) {
 				end = to
 			}
-			points, err := s.store.GammaObservations(ctx, source+"USDT", domain.DeribitGammaSource, start, end)
+			points, err := s.store.GammaStatsObservations(ctx, source+"USDT", start, end)
 			if err != nil {
 				return nil, err
 			}
@@ -47,7 +48,7 @@ func (s *Service) GammaStatistics(ctx context.Context, source, target string, fr
 					first = points[0].Time
 				}
 				if source != target {
-					peer, err := s.store.GammaObservations(ctx, target+"USDT", domain.DeribitGammaSource, start, end)
+					peer, err := s.store.GammaStatsObservations(ctx, target+"USDT", start, end)
 					if err != nil {
 						return nil, err
 					}

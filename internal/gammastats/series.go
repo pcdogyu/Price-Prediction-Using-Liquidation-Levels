@@ -17,6 +17,7 @@ type minute struct {
 	open, high, low, close float64
 	gamma, peer            float64
 	legacy                 *float64 // BTC including USDC, for the overlay only
+	backfill               string
 	has, paired, estimated bool
 	run, prices            int
 }
@@ -66,10 +67,16 @@ func (s *Series) AddGamma(points []domain.GammaObservation, peer bool) {
 			}
 			continue
 		}
+		// Resolve collisions after availability alignment, even across read
+		// batches. Native top-80 always wins. Legacy BTC is chart-only.
+		if p.Backfill != "" && ((peer && m.paired) || (!peer && m.has)) {
+			continue
+		}
 		if peer {
 			m.peer, m.paired = p.Value, true
 		} else {
 			m.legacy = nil
+			m.backfill = p.Backfill
 			m.gamma, m.has, m.estimated = p.Value, true, p.Estimated
 		}
 	}
@@ -95,9 +102,10 @@ type Point struct {
 	Time         int64
 	Gamma        float64
 	Price        *float64
-	Gap          bool // the segment leading to this point spans missing Gamma
-	Interpolated bool `json:",omitempty"`
-	CombinedBTC  bool `json:",omitempty"`
+	Gap          bool   // the segment leading to this point spans missing Gamma
+	Interpolated bool   `json:",omitempty"`
+	CombinedBTC  bool   `json:",omitempty"`
+	Backfill     string `json:",omitempty"`
 }
 type Outcome struct {
 	Time                                   int64
@@ -127,6 +135,7 @@ type Report struct {
 	From, To, First, Last                      int64
 	Horizon, Count, Estimated, Removed, Paired int
 	Interpolated, CombinedBTC                  int
+	Backfilled, Recomputed                     int
 	Current, Delta                             *float64
 	Levels, Changes                            []float64
 	Horizons                                   []int
@@ -169,6 +178,12 @@ func (s *Series) prepare(r *Report) {
 		run++
 		m.run = run
 		r.Count++
+		if m.backfill != "" {
+			r.Backfilled++
+			if m.backfill == "mm_chain80" {
+				r.Recomputed++
+			}
+		}
 		if m.estimated {
 			r.Estimated++
 		}
@@ -223,7 +238,7 @@ func (s *Series) overlay(r *Report, first, last int) {
 			}
 			r.Line = r.Line[:n-1]
 		}
-		pt := Point{Time: s.at(i), CombinedBTC: m.legacy != nil}
+		pt := Point{Time: s.at(i), CombinedBTC: m.legacy != nil, Backfill: m.backfill}
 		if v != nil {
 			pt.Gamma = *v
 		} else {

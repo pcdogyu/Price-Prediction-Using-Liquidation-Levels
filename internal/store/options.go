@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
@@ -69,6 +71,40 @@ ORDER BY ts`, symbol, from.UnixMilli(), to.UnixMilli())
 	return points, rows.Err()
 }
 
+// GammaStatsObservations includes independent historical measurements only
+// for the statistics page. Live signals and paper orders use their own archive.
+func (s *Store) GammaStatsObservations(ctx context.Context, symbol string, from, to time.Time) ([]domain.GammaObservation, error) {
+	points, err := s.GammaObservations(ctx, symbol, domain.DeribitGammaSource, from, to)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.options().QueryContext(ctx, `SELECT ts,available_ts,gamma,origin FROM gamma_stats_backfill
+		WHERE symbol=? AND ts>=? AND ts<? ORDER BY ts`, symbol, from.UnixMilli(), to.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	n := len(points)
+	for rows.Next() {
+		var p domain.GammaObservation
+		var ts int64
+		var available sql.NullInt64
+		if err := rows.Scan(&ts, &available, &p.Value, &p.Backfill); err != nil {
+			return nil, err
+		}
+		p.Time = time.UnixMilli(ts).UTC()
+		p.Estimated = !available.Valid
+		if available.Valid {
+			p.Available = time.UnixMilli(available.Int64).UTC()
+		}
+		points = append(points, p)
+	}
+	if len(points) > n && n > 0 {
+		slices.SortStableFunc(points, func(a, b domain.GammaObservation) int { return a.Time.Compare(b.Time) })
+	}
+	return points, rows.Err()
+}
+
 func (s *Store) OptionGammaAvailableFrom(ctx context.Context, since time.Time) (*time.Time, error) {
 	var ts *int64
 	if err := s.options().QueryRowContext(ctx, `SELECT MIN(ts) FROM deribit_gamma_history WHERE ts>=?`, since.UnixMilli()).Scan(&ts); err != nil {
@@ -89,7 +125,7 @@ type OptionGammaCleanupReport struct {
 func (s *Store) CleanupOptionGamma(ctx context.Context, now time.Time) (OptionGammaCleanupReport, error) {
 	cutoff := now.UTC().Add(-time.Duration(domain.OptionGammaMaxHours) * time.Hour)
 	var report OptionGammaCleanupReport
-	for _, table := range []string{"binance_gex_minute", "deribit_gamma_history", "deribit_gamma_tiers", "option_plan_history", "gamma_paper_orders", "option_chain_history"} {
+	for _, table := range []string{"binance_gex_minute", "deribit_gamma_history", "gamma_stats_backfill", "deribit_gamma_tiers", "option_plan_history", "gamma_paper_orders", "option_chain_history"} {
 		before := cutoff
 		// A valid decision at the retention boundary can use a prior chain.
 		if table == "option_chain_history" {

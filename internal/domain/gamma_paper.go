@@ -12,6 +12,7 @@ type GammaObservation struct {
 	Time, Available        time.Time
 	Value                  float64
 	CombinedBTC, Estimated bool
+	Backfill               string // statistics only, empty for native measurements
 }
 
 // GammaPaperOrder belongs solely to the historical simulator. It has no account,

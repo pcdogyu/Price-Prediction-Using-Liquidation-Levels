@@ -122,6 +122,30 @@ func TestLegacyBTCOnlyAppearsInOverlay(t *testing.T) {
 	}
 }
 
+func TestStatsBackfillUsesAvailableMinuteAndNeverReplacesNative(t *testing.T) {
+	s := sample(18)
+	clear(s.rows)
+	normal := domain.GammaObservation{Time: s.From, Available: s.From.Add(50 * time.Second), Value: .4}
+	fill := domain.GammaObservation{Time: s.From.Add(10 * time.Second), Available: s.From.Add(45 * time.Second), Value: -.2, Backfill: "mm_deribit"}
+	for _, peer := range []bool{false, true} {
+		s.AddGamma([]domain.GammaObservation{fill}, peer)
+		s.AddGamma([]domain.GammaObservation{normal}, peer)
+		s.AddGamma([]domain.GammaObservation{fill}, peer)
+	}
+	legacy := domain.GammaObservation{Time: s.From.Add(time.Minute), Value: -.3, CombinedBTC: true}
+	recomputed := domain.GammaObservation{Time: s.From.Add(55 * time.Second), Available: s.From.Add(64 * time.Second), Value: 0, Backfill: "mm_chain80"}
+	delayed := domain.GammaObservation{Time: s.From.Add(35 * time.Second), Estimated: true, Value: .6, Backfill: "mm_deribit"}
+	s.AddGamma([]domain.GammaObservation{legacy, recomputed, delayed}, false)
+	s.AddGamma([]domain.GammaObservation{recomputed}, true)
+	r := s.Analyze(5)
+	if r.Count != 3 || r.Backfilled != 2 || r.Recomputed != 1 || r.CombinedBTC != 0 || r.Estimated != 1 || r.Paired != 2 || r.Interpolated != 1 || r.Last != s.at(4) {
+		t.Fatal(r.Count, r.Backfilled, r.Recomputed, r.Line)
+	}
+	if s.rows[1].peer != .4 || r.Line[0].Backfill != "" || r.Line[0].Gamma != .4 || r.Line[1].Gamma != 0 || r.Line[1].Backfill != "mm_chain80" || r.Line[2].Backfill != "" || !r.Line[2].Interpolated || r.Line[3].Backfill != "mm_deribit" {
+		t.Fatal(r.Line)
+	}
+}
+
 func TestOverlayRetainsArchiveSamplesAndFillsLongGap(t *testing.T) {
 	s := sample(7 * 1440)
 	for i := range s.rows {
