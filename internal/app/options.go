@@ -172,6 +172,34 @@ func (s *Service) currentOptionSeries(ctx context.Context, symbol string, now ti
 	return item, nil
 }
 
+// WalkBTCOpens reads price independently of Gamma so a missing observation
+// doesn't erase a candle. Each pair is [UTC milliseconds, Binance minute open].
+func (s *Service) WalkBTCOpens(ctx context.Context, from, to time.Time, yield func([][2]float64) error) error {
+	for from.Before(to) {
+		end := from.Add(48 * time.Hour)
+		if end.After(to) {
+			end = to
+		}
+		candles, err := s.store.CandlesRange(ctx, "BTCUSDT", from, end)
+		if err != nil {
+			return err
+		}
+		opens := make([][2]float64, 0, len(candles))
+		for _, c := range candles {
+			if c.Open > 0 {
+				opens = append(opens, [2]float64{float64(c.Time.UnixMilli()), c.Open})
+			}
+		}
+		if len(opens) > 0 {
+			if err := yield(opens); err != nil {
+				return err
+			}
+		}
+		from = end
+	}
+	return nil
+}
+
 // Each SQLite read ends before the batch is sent to the client. A slow
 // download must not pin the options database WAL for the whole request.
 func (s *Service) WalkOptionGamma(ctx context.Context, symbol string, from, to time.Time, yield func([]domain.OptionGammaPoint) error) error {

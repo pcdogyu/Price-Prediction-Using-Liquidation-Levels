@@ -32,9 +32,22 @@ func startOptionsArray(out *bufio.Writer, metadata any, name string) error {
 	return err
 }
 
-// streamOptions keeps the regular options response shape. Compact requests
-// project just time and Gamma for each historical point, retaining every minute
-// and the full latest contract details used by the table.
+// Join batches without sending their surrounding array brackets.
+func writeOptionBatch(out *bufio.Writer, first *bool, points any) error {
+	block, err := json.Marshal(points)
+	if err != nil {
+		return err
+	}
+	if !*first {
+		out.WriteByte(',')
+	}
+	*first = false
+	_, err = out.Write(block[1 : len(block)-1])
+	return err
+}
+
+// Compact requests retain every minute and the quality and contract flags
+// needed to distinguish real zero crossings from changes in the sample.
 func (s *Server) streamOptions(w http.ResponseWriter, r *http.Request, view domain.OptionsView, since time.Time, compact bool) error {
 	from := view.From
 	if since.After(from) {
@@ -66,32 +79,37 @@ func (s *Server) streamOptions(w http.ResponseWriter, r *http.Request, view doma
 			var points any = batch
 			if compact {
 				type sample struct {
-					Time  time.Time `json:"time"`
-					Gamma *float64  `json:"gamma"`
+					Time          time.Time `json:"time"`
+					Gamma         *float64  `json:"gamma"`
+					Invalid       bool      `json:"invalid,omitempty"`
+					USDCContracts int       `json:"usdc_contracts,omitempty"`
 				}
 				values := make([]sample, len(batch))
 				for j, p := range batch {
-					values[j] = sample{Time: p.Time, Gamma: p.Gamma}
+					values[j] = sample{Time: p.Time, Gamma: p.Gamma, Invalid: p.State != "ok", USDCContracts: p.USDCContracts}
 				}
 				points = values
 			}
-			block, err := json.Marshal(points)
-			if err != nil {
-				return err
-			}
-			if !first {
-				out.WriteByte(',')
-			}
-			first = false
-			_, err = out.Write(block[1 : len(block)-1])
-			return err
+			return writeOptionBatch(out, &first, points)
 		})
 		if err != nil {
 			return err
 		}
 		out.WriteString("]}")
 	}
-	out.WriteString(`]},"sources":`)
+	out.WriteByte(']')
+	if r.URL.Query().Get("btc_price") == "1" {
+		out.WriteString(`,"btc_opens":[`)
+		first := true
+		err := s.svc.WalkBTCOpens(r.Context(), from, view.To, func(batch [][2]float64) error {
+			return writeOptionBatch(out, &first, batch)
+		})
+		if err != nil {
+			return err
+		}
+		out.WriteByte(']')
+	}
+	out.WriteString(`},"sources":`)
 	if err := json.NewEncoder(out).Encode(s.svc.Health()); err != nil {
 		return err
 	}

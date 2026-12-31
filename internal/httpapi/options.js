@@ -9,7 +9,7 @@
   const labels = {ok:'正常', partial:'部分数据缺失', stale:'数据已过期', unavailable:'等待采集'};
   // The cadence comes from the API so the copy cannot drift from the collector.
   const cadence = seconds => Number.isFinite(seconds) && seconds >= 60 && seconds % 60 === 0 ? '每 '+(seconds/60)+' 分钟更新' : Number.isFinite(seconds) && seconds > 0 ? '每 '+seconds+' 秒更新' : '自动更新';
-  const color = token => getComputedStyle(document.documentElement).getPropertyValue('--' + token).trim();
+  const color = token => getComputedStyle($('options-chart')).getPropertyValue('--' + token).trim();
   let latest = null, controller, sequence = 0, insightsTimeout;
   // Keep polling even when the very first request fails, then adopt the server cadence.
   let cadenceSeconds = 60, refreshTimer = null;
@@ -32,24 +32,28 @@
 
   // Parse each minute once. A rolling refresh replaces the overlapping tail,
   // including any samples that arrived after the previous read.
-  function chartSeries({points, ...series}, cached, from, since) {
+  function chartSeries({points, ...series}, cached, from, since, price=false) {
     const first = cached ? lowerBound(cached.times, from) : 0;
     const keep = cached ? Math.max(0, lowerBound(cached.times, since) - first) : 0;
     const times = new Float64Array(keep + points.length), values = new Float64Array(times.length);
+    const quality = new Uint8Array(times.length);
     if (keep) {
       times.set(cached.times.subarray(first, first + keep));
       values.set(cached.values.subarray(first, first + keep));
+      quality.set(cached.quality.subarray(first, first + keep));
     }
     let count = keep;
     for (const point of points) {
-      const at = Date.parse(point.time);
-      if (!valid(at) || !valid(point.gamma)) continue;
+      const at = price ? point[0] : Date.parse(point.time);
+      const value = price ? point[1] : point.gamma;
+      if (!valid(at) || !valid(value) || (price && value<=0)) continue;
       times[count] = at;
-      values[count++] = point.gamma;
+      if (!price && !point.invalid && (!point.state || point.state==='ok')) {
+        quality[count] = point.usdc_contracts>0 ? 2 : 1;
+      }
+      values[count++] = value;
     }
-    let peak = 0;
-    for (let i = 0; i < count; i++) peak = Math.max(peak, Math.abs(values[i]));
-    return {...series, times:times.subarray(0,count), values:values.subarray(0,count), peak};
+    return {...series, times:times.subarray(0,count), values:values.subarray(0,count), quality:quality.subarray(0,count)};
   }
 
   const sampleStep = () => cadenceSeconds * 1000;
@@ -57,7 +61,7 @@
 
   // Keep gap connectors separate from measurements, including when both
   // endpoints are outside the zoomed viewport. Never expand year-long arrays.
-  function drawSeries(ctx, {times, values}, x, y, width) {
+  function drawSeries(ctx, {times, values}, x, y, width, connectGaps=true) {
     const first = Math.max(0, lowerBound(times, chartView.start) - 1);
     const end = Math.min(times.length, lowerBound(times, chartView.end) + 1);
     const dots = end - first <= width / 4;
@@ -67,7 +71,7 @@
     for (let i = first; i < end;) {
       const px = x(times[i]), py = y(values[i]);
       const gap = i === first || isGap(times[i-1], times[i]);
-      if (i > first && gap) {
+      if (connectGaps && i > first && gap) {
         connectors.moveTo(x(times[i-1]), y(values[i-1]));
         connectors.lineTo(px, py);
         hasGaps = true;
@@ -99,7 +103,86 @@
     return hasGaps;
   }
 
-  const hiddenSymbols = new Set();
+  const hiddenSymbols = new Set(['ETHUSDT']);
+  const minuteOf = t => Math.floor(t/60000)*60000;
+  function openAt(prices, at) {
+    const t=minuteOf(at), i=lowerBound(prices.times,t);
+    return prices.times[i]===t ? prices.values[i] : null;
+  }
+
+  function findCrossings({times,values,quality}) {
+    const events=[];
+    let previous=0;
+    for (let i=0;i<times.length;i++) {
+      if (!i || quality[i]!==quality[i-1] || minuteOf(times[i])-minuteOf(times[i-1])!==60000) previous=0;
+      if (!quality[i] || values[i]===0) continue;
+      if (previous*values[i]<0) events.push(times[i]);
+      previous=values[i];
+    }
+    return events;
+  }
+
+  function chartAxis(ctx, series, plot, top, bottom, price=false) {
+    let low=price?Infinity:0, high=price?-Infinity:0;
+    for (const {times,values} of series) {
+      const first=Math.max(0,lowerBound(times,chartView.start)-(price?0:1));
+      const end=Math.min(times.length,lowerBound(times,chartView.end+1)+(price?0:1));
+      for (let i=first;i<end;i++) {
+        low=Math.min(low,values[i]);
+        high=Math.max(high,values[i]);
+      }
+    }
+    ctx.fillStyle=color('muted');
+    if (low===Infinity) {
+      ctx.fillText('当前区间暂无 BTC 价格',plot.left+8,top+24);
+      return null;
+    }
+    const pad=Math.max((high-low)*.06,price ? .05 : .001);
+    low-=pad; high+=pad;
+    const y=value=>top+(high-value)/(high-low)*(bottom-top);
+    ctx.strokeStyle=color('chart-grid');
+    const raw=(high-low)/3, unit=10**Math.floor(Math.log10(raw));
+    const step=[1,1.5,2,2.5,3,4,5,6,7.5,10].find(n=>n*unit>=raw)*unit;
+    for (let i=Math.ceil(low/step);i<=Math.floor(high/step);i++) {
+      const value=i*step, yy=y(value);
+      ctx.beginPath();ctx.moveTo(plot.left,yy);ctx.lineTo(plot.right,yy);ctx.stroke();
+      const label=price?String(Number(value.toFixed(2))):(value>0?'+':'')+Number(value.toFixed(5));
+      ctx.fillText(label,3,yy+4,plot.left-7);
+    }
+    return y;
+  }
+
+  function drawCrossings(ctx, data, x, zero) {
+    const {btc,prices,crossings}=data;
+    const enabled=!hiddenSymbols.has('BTCUSDT');
+    const first=lowerBound(crossings,chartView.start), end=enabled?lowerBound(crossings,chartView.end+1):first;
+    let rises=0, lastX=-Infinity;
+    ctx.fillStyle=color('options-cross');
+    for (let j=first;j<end;j++) {
+      const at=crossings[j], px=x(at), rising=btc.values[lowerBound(btc.times,at)]>0;
+      if (rising) rises++;
+      // Count every event, even when several fall in the same pixel.
+      if (px-lastX<1) continue;
+      lastX=px;
+      ctx.beginPath();ctx.arc(px,zero,3.5,0,2*Math.PI);ctx.fill();
+    }
+    $('options-count').textContent=enabled?'穿越 '+(end-first)+' 次':'';
+    $('options-up').textContent=enabled?'▲ 上穿 '+rises+' 次':'';
+    $('options-down').textContent=enabled?'▼ 下穿 '+(end-first-rises)+' 次':'';
+    $('options-crossings').hidden=!enabled;
+    if (!$('options-crossings').open) return;
+    const rows=[];
+    for (let j=end-1;j>=first && rows.length<12;j--) {
+      const at=crossings[j], value=btc.values[lowerBound(btc.times,at)], price=openAt(prices,at);
+      const change=minutes=>{
+        const after=openAt(prices,at+minutes*60000);
+        return price && after ? paperReturn((after/price-1)*100) : '—';
+      };
+      rows.push('<tr><td>'+when(at)+'</td><td class="'+tone(value)+'">'+(value>0?'▲ 上穿':'▼ 下穿')+
+        '</td><td>'+gamma(value)+'</td><td>'+fmt(price)+'</td><td>'+change(15)+'</td><td>'+change(60)+'</td></tr>');
+    }
+    $('options-cross-rows').innerHTML=rows.join('') || '<tr><td colspan="6">当前视窗未检测到穿越</td></tr>';
+  }
 
   function draw(data) {
     const canvas = $('options-chart'), bounds = canvas.getBoundingClientRect(), dpr = devicePixelRatio || 1;
@@ -108,13 +191,18 @@
     const ctx = canvas.getContext('2d'); ctx.scale(dpr,dpr); ctx.font = '11px system-ui';
     hoverWidth = width; $('options-tooltip').hidden = true;
     const visible = data.series.filter(s => !hiddenSymbols.has(s.symbol));
-    const maximum = visible.reduce((max,s)=>Math.max(max,s.peak),.05)*1.12;
-    const plot = {left:width<500?48:66, right:width-18, top:28, bottom:height-40};
+    const plot = {left:width<500?48:66, right:width-18, top:28, bottom:Math.round(height*.56)};
+    const priceTop=plot.bottom+20, priceBottom=height-40;
+    const day=86400000, offset=8*3600000, to=Date.parse(data.to);
+    const today=$('options-today').getAttribute('aria-pressed')==='true' && data.hours===24;
     // On a new installation show the actual collected span, without fabricating earlier history.
     const earliest = data.series.reduce((at,s)=>Math.min(at,s.times[0] ?? Infinity),Infinity);
-    const start = Number.isFinite(earliest) ? Math.max(Date.parse(data.from), earliest) : Date.parse(data.from);
-    const end = Math.max(start+60000, Date.parse(data.to));
-    if (!chartView || chartView.hours !== data.hours) chartView = {hours:data.hours, start, end, interacted:false};
+    const start = today ? Math.floor((to+offset)/day)*day-offset :
+      Number.isFinite(earliest) ? Math.max(Date.parse(data.from), earliest) : Date.parse(data.from);
+    const end = Math.max(start+60000, to);
+    if (!chartView || chartView.hours !== data.hours || chartView.today!==today || (today && chartView.baseStart!==start)) {
+      chartView = {hours:data.hours, start, end, today, interacted:false};
+    }
     chartView.baseStart = start; chartView.baseEnd = end;
     if (!chartView.interacted) {chartView.start=start;chartView.end=end;}
     const fullSpan = Math.max(60000, end-start), minSpan = Math.min(fullSpan, 60*60000);
@@ -126,37 +214,42 @@
     chartPlot = plot;
     const viewStart = chartView.start, viewEnd = chartView.end;
     const x = at => plot.left+(at-viewStart)/(viewEnd-viewStart)*(plot.right-plot.left);
-    const y = value => plot.top+(maximum-value)/(2*maximum)*(plot.bottom-plot.top);
+    const y=chartAxis(ctx,visible,plot,plot.top,plot.bottom);
+    const priceY=chartAxis(ctx,[data.prices],plot,priceTop,priceBottom,true);
+    const span=viewEnd-viewStart;
+    const beijing=t=>new Date(t+offset).toISOString().slice(5,16).replace('T',' ');
+    const a=beijing(viewStart), b=beijing(viewEnd);
+    $('options-period').textContent=a+' – '+(a.slice(0,5)===b.slice(0,5)?b.slice(6):b);
+    $('options-top-label').textContent=visible.length?'上图为 '+visible.map(s=>s.underlying).join(' / ')+' Gamma':'';
     ctx.strokeStyle=color('chart-grid'); ctx.fillStyle=color('muted');
-    for (let i=0;i<5;i++) {
-      const value=maximum-i*maximum/2, yy=y(value);
-      ctx.beginPath(); ctx.moveTo(plot.left,yy); ctx.lineTo(plot.right,yy); ctx.stroke();
-      ctx.fillText(value.toFixed(4),3,yy+4);
-    }
-    const span=viewEnd-viewStart, day=86400000, offset=8*3600000;
-    const ticks=width<500?3:7;
-    // Align multi-day labels with midnight in Beijing, not arbitrary hours.
-    const midnight=Math.ceil((viewStart+offset)/day)*day-offset;
-    const tickStep=span>2*day ? Math.ceil(span/(ticks*day))*day : span/(ticks-1);
-    for (let i=0;i<ticks;i++) {
-      const at=(span>2*day ? midnight : viewStart)+i*tickStep, xx=x(at);
-      if (at>viewEnd) break;
-      ctx.strokeStyle=color('chart-grid'); ctx.beginPath(); ctx.moveTo(xx,plot.top); ctx.lineTo(xx,plot.bottom); ctx.stroke();
+    const ticks=width<500?3:Math.min(10,Math.floor(width/110));
+    const stepMinutes=[1,2,5,10,15,30,60,120,180,240,360,480,720,1440].find(n=>n*60000>=span/ticks);
+    const tickStep=stepMinutes?stepMinutes*60000:Math.ceil(span/(ticks*day))*day;
+    const firstTick=Math.ceil((viewStart+offset)/tickStep)*tickStep-offset;
+    for (let at=firstTick;at<=viewEnd;at+=tickStep) {
+      const xx=x(at);
+      ctx.strokeStyle=color('chart-grid'); ctx.beginPath(); ctx.moveTo(xx,plot.top);ctx.lineTo(xx,priceBottom);ctx.stroke();
       const date=new Date(at);
       const text=span>48*3600000?date.toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit'}):span>24*3600000?date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):date.toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false});
       ctx.fillText(text,Math.max(plot.left,Math.min(plot.right-ctx.measureText(text).width,xx-ctx.measureText(text).width/2)),height-12);
     }
     ctx.strokeStyle=color('options-zero'); ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(plot.left,y(0)); ctx.lineTo(plot.right,y(0)); ctx.stroke();
-    ctx.fillStyle=color('options-zero'); ctx.fillText('0 轴',plot.right-30,y(0)-7);
     ctx.save(); ctx.beginPath(); ctx.rect(plot.left,plot.top,plot.right-plot.left,plot.bottom-plot.top); ctx.clip();
     let hasGaps = false;
     for (const series of visible) {
-      const lineColor=color(series.underlying==='BTC'?'options-btc':'options-eth');
-      ctx.strokeStyle=lineColor; ctx.fillStyle=lineColor; ctx.lineWidth=2;
+      const lineColor=color(series.underlying==='BTC'?'options-gamma':'options-eth');
+      ctx.strokeStyle=lineColor; ctx.fillStyle=lineColor; ctx.lineWidth=1.8;
       if (drawSeries(ctx, series, x, y, plot.right-plot.left)) hasGaps = true;
     }
     $('options-gap-note').hidden = !hasGaps;
     ctx.restore();
+    if (priceY) {
+      ctx.save();ctx.beginPath();ctx.rect(plot.left,priceTop,plot.right-plot.left,priceBottom-priceTop);ctx.clip();
+      ctx.strokeStyle=ctx.fillStyle=color('options-price');ctx.lineWidth=1.8;
+      drawSeries(ctx,data.prices,x,priceY,plot.right-plot.left,false);
+      ctx.restore();
+    }
+    drawCrossings(ctx,data,x,y(0));
     if (!visible.length) {
       ctx.fillStyle=color('muted');
       ctx.fillText('点击下方币对图例显示曲线',plot.left+8,plot.top+25);
@@ -352,17 +445,19 @@
     alert.hidden=!message;
   }
 
-  function render(raw, since) {
+  function render({btc_opens=[], ...raw}, since) {
     const series = raw.series.map(s => chartSeries(s, since && latest.data.series.find(old=>old.symbol===s.symbol), Date.parse(raw.from), since));
     const measured = series.reduce((sum,s)=>sum+s.times.length,0);
-    const data = {...raw,series,measured};
+    const prices=chartSeries({points:btc_opens},since && latest.data.prices,Date.parse(raw.from),since,true);
+    const btc=series.find(s=>s.symbol==='BTCUSDT');
+    const data = {...raw,series,measured,btc,prices,crossings:findCrossings(btc)};
     latest={data};
     showInsights(data);
     if (Number.isFinite(data.refresh_seconds)&&data.refresh_seconds>0) cadenceSeconds=data.refresh_seconds;
     scheduleRefresh();
     $('options-method').textContent=data.method;
     $('options-status').textContent='已加载 '+measured+' 个点 · '+cadence(data.refresh_seconds);
-    $('options-window').textContent='窗口 '+data.hours+' 小时 · 分钟数据保留 '+data.retention_days+' 天 · 查询截止 '+when(data.to)+' · 历史起始 '+when(data.available_from);
+    $('options-window').textContent='已加载窗口 '+data.hours+' 小时 · 分钟数据保留 '+data.retention_days+' 天 · 查询截止 '+when(data.to)+' · 历史起始 '+when(data.available_from);
     $('options-rows').innerHTML=data.series.map(series=>{
       const point=series.latest;
       const sourceTime=Date.parse(point?.source_to)>0?point.source_to:point?.time;
@@ -431,7 +526,7 @@
     $('options-status').textContent='正在读取 Deribit Gamma…';
     try {
       const hours = Number($('options-hours').value);
-      const params = new URLSearchParams({hours});
+      const params = new URLSearchParams({hours,btc_price:1});
       let since = null;
       if (hours > 336) {
         params.set('compact','1');
@@ -464,7 +559,18 @@
   }
 
   $('options-filters').addEventListener('submit',event=>{event.preventDefault();load();});
-  $('options-hours').addEventListener('change',()=>load());
+  function rollingWindow() {
+    $('options-today').setAttribute('aria-pressed','false');
+    load();
+  }
+  $('options-today').addEventListener('click',()=>{
+    const today=$('options-today');
+    today.setAttribute('aria-pressed',String(today.getAttribute('aria-pressed')!=='true'));
+    $('options-hours').value=24;
+    if (latest?.data.hours===24 && !controller) draw(latest.data);
+    else load();
+  });
+  $('options-hours').addEventListener('change',rollingWindow);
   $('options-chart').addEventListener('pointerdown',event=>{
     if (event.button!==0 || !chartView || !chartPlot) return;
     const rect=event.currentTarget.getBoundingClientRect(), px=(event.clientX-rect.left)*hoverWidth/rect.width;
@@ -491,6 +597,7 @@
     const rect=$('options-chart').getBoundingClientRect();
     const px=chartPlot.left+(at-chartView.start)/(chartView.end-chartView.start)*(chartPlot.right-chartPlot.left);
     const nearby=[];
+    let priceTime=Math.round(at/60000)*60000;
     for (const {symbol,times,values} of latest.data.series) {
       if (hiddenSymbols.has(symbol)) continue;
       const next=lowerBound(times,at);
@@ -505,9 +612,18 @@
       }
       const i=next>0 && (next===times.length || at-times[next-1]<times[next]-at) ? next-1 : next;
       if (i<times.length && times[i]>=chartView.start && times[i]<=chartView.end) {
-        nearby.push(symbol+' '+gamma(values[i])+' · '+when(times[i]));
+        if (Math.abs(at-times[i])>sampleStep()/2) continue;
+        let label='';
+        if (symbol==='BTCUSDT') {
+          priceTime=times[i];
+          const events=latest.data.crossings;
+          if (events[lowerBound(events,priceTime)]===priceTime) label=values[i]>0?' ▲ 上穿':' ▼ 下穿';
+        }
+        nearby.push(symbol+' '+gamma(values[i])+label+' · '+when(times[i]));
       }
     }
+    const price=openAt(latest.data.prices,priceTime);
+    if (price!==null || nearby.length) nearby.push('BTC 永续 '+(price===null?'缺价':fmt(price)+' USDT')+' · '+when(minuteOf(priceTime)));
     if (!nearby.length) {tooltip.hidden=true;return;}
     tooltip.textContent=nearby.join('\n');
     tooltip.hidden=false; tooltip.style.left=Math.max(8,Math.min(rect.width-tooltip.offsetWidth-8,px+12))+'px'; tooltip.style.top='12px';
@@ -526,6 +642,7 @@
   $('options-chart').addEventListener('dblclick',event=>{event.preventDefault();if(!chartView)return;chartView.interacted=false;draw(latest.data);});
   $('options-chart').addEventListener('pointerleave',()=>{if(!drag){$('options-tooltip').hidden=true;gex?.hover(null);}});
   const repaint=()=>{if(latest)draw(latest.data);};
+  $('options-crossings').addEventListener('toggle',repaint);
   for (const button of document.querySelectorAll('.options-legend button[data-symbol]')) {
     button.addEventListener('click', () => {
       const symbol = button.dataset.symbol;
@@ -542,7 +659,7 @@
   scheduleRefresh();
   const gex=window.setupBinanceGEX?.({
     base, showDeribit, getView:()=>chartView,
-    setHours:hours=>{$('options-hours').value=hours;load();},
+    setHours:hours=>{$('options-hours').value=hours;rollingWindow();},
     setView:view=>{if(chartView && latest){Object.assign(chartView,view);repaint();}}
   });
   load();

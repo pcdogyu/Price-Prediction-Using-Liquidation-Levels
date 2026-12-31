@@ -224,7 +224,7 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	compact := query.Get("compact") == "1"
-	if hours > 14*24 || compact || !since.IsZero() {
+	if hours > 14*24 || compact || !since.IsZero() || query.Get("btc_price") == "1" {
 		view, err := s.svc.OptionsMetadata(r.Context(), hours)
 		if err != nil {
 			problem(w, 503, err)

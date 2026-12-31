@@ -120,6 +120,52 @@ func TestOptionsYearStreamPreservesMinutesAndIncrementalWindow(t *testing.T) {
 	}
 }
 
+func TestOptionsBTCComparison(t *testing.T) {
+	srv, st := testService(t, config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	defer st.Close()
+	ctx := context.Background()
+	start := time.Now().UTC().Truncate(time.Minute).Add(-49 * time.Hour)
+	g := -.1
+	p := domain.OptionGammaPoint{Symbol: "BTCUSDT", Source: "deribit", Time: start, Gamma: &g, Contracts: 80, State: "partial", USDCContracts: 10}
+	if err := st.SaveOptionGamma(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	last := start.Add(48 * time.Hour)
+	var cs []domain.Candle
+	for _, at := range []time.Time{start, last} {
+		for sym, price := range map[string]float64{"BTCUSDT": 92000, "ETHUSDT": 3000} {
+			cs = append(cs, domain.Candle{Exchange: "binance", Symbol: sym, Time: at, Open: price, Close: price + 1, High: price + 2, Low: price - 2})
+		}
+	}
+	if err := st.UpsertCandles(ctx, cs); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		query string
+		count int
+	}{
+		{"", 0}, {"&btc_price=1", 2}, {"&btc_price=1&compact=1", 2},
+		{"&btc_price=1&compact=1&since=" + strconv.FormatInt(last.UnixMilli(), 10), 1},
+	} {
+		w := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/options?hours=72"+tc.query, nil))
+		var packet struct {
+			Data struct {
+				Opens [][2]float64 `json:"btc_opens"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &packet); err != nil || w.Code != 200 || len(packet.Data.Opens) != tc.count {
+			t.Fatalf("%s: status %d, err %v, prices %v", tc.query, w.Code, err, packet.Data.Opens)
+		}
+		if tc.count > 0 && packet.Data.Opens[tc.count-1] != [2]float64{float64(last.UnixMilli()), 92000} {
+			t.Fatal(packet.Data.Opens)
+		}
+		if tc.count == 2 && strings.Contains(tc.query, "compact") && (!strings.Contains(w.Body.String(), `"invalid":true`) || !strings.Contains(w.Body.String(), `"usdc_contracts":10`)) {
+			t.Fatal("compact history lost sample quality")
+		}
+	}
+}
+
 func TestOptionsAssetFollowsServerCadence(t *testing.T) {
 	srv, st := testService(t, config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	defer st.Close()

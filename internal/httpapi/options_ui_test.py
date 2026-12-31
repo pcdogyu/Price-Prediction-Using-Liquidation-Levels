@@ -65,11 +65,11 @@ with sync_playwright() as playwright:
     if production:
         # A second request can straddle a minute boundary. Compare the chart
         # with the exact response it consumed, including during collection.
-        with page.expect_response(base + "/api/v1/options?hours=24", timeout=180000) as request:
+        with page.expect_response(base + "/api/v1/options?hours=24&btc_price=1", timeout=180000) as request:
             page.goto(base + "/options", wait_until="domcontentloaded")
         response = request.value
     else:
-        response = context.request.get(base + "/api/v1/options")
+        response = context.request.get(base + "/api/v1/options?btc_price=1")
     assert response.status == 200
     baseline = response.json()
     assert baseline["data"]["hours"] == 24
@@ -120,6 +120,20 @@ with sync_playwright() as playwright:
     assert page.locator("#options-hours").get_attribute("max") == "8760"
     expect(page.locator("#options-window")).to_contain_text("分钟数据保留 365 天")
     expect(page.locator("#options-status")).to_contain_text("每 1 分钟更新")
+    assert baseline["data"]["btc_opens"]
+    canvas = page.locator("#options-chart")
+    start_cn = datetime.datetime.fromisoformat(canvas.get_attribute("data-range-start").replace("Z", "+00:00")).astimezone(datetime.timezone(datetime.timedelta(hours=8)))
+    assert start_cn.hour == start_cn.minute == start_cn.second == 0
+    page.locator("#options-today").click()
+    expect(page.locator("#options-today")).to_have_attribute("aria-pressed", "false")
+    eth = page.get_by_role("button", name="ETHUSDT Deribit")
+    expect(eth).to_have_attribute("aria-pressed", "false")
+    canvas.hover(position={"x": 400, "y": 390})
+    expect(page.locator("#options-tooltip")).to_contain_text("USDT ·")
+    expect(page.locator("#options-tooltip")).not_to_contain_text("ETHUSDT")
+    if production:
+        canvas.screenshot(path=str(artifacts / "options-btc-comparison.png"))
+        print("BTC opens", len(baseline["data"]["btc_opens"]), page.locator("#options-up").inner_text(), page.locator("#options-down").inner_text())
     if production:
         now = datetime.datetime.now(datetime.timezone.utc)
         expect(page.locator(".option-card")).to_have_count(2)
@@ -157,12 +171,41 @@ with sync_playwright() as playwright:
     else:
         expect(page.locator("#options-rows tr").nth(0)).to_contain_text("0.396667")
         expect(page.locator("#options-rows tr").nth(1)).to_contain_text("-0.396667")
-        canvas = page.locator("#options-chart")
+        sample = copy.deepcopy(baseline)
+        d = sample["data"]
+        start = datetime.datetime(2026, 12, 24, tzinfo=datetime.timezone.utc)
+        def slot(i):
+            return start + datetime.timedelta(minutes=i)
+        d.update({"from": slot(0).isoformat(), "to": slot(70).isoformat()})
+        d["series"][1]["points"] = []
+        pts = [{"time": slot(i).isoformat(), "gamma": v}
+               for i, v in enumerate([-.1, 0, -.1, 0, .2, .3, -.2, .1, .1, -.2, None, .2]) if v is not None]
+        pts[7]["state"] = "partial"
+        pts[9]["usdc_contracts"] = 1
+        d["series"][0]["points"] = pts
+        d["btc_opens"] = [[int(slot(i).timestamp()*1000), v] for i,v in [(4, 100), (19, 102), (64, 99)]]
+        state["custom"] = sample
+        refresh()
+        expect(page.locator("#options-up")).to_have_text("▲ 上穿 1 次")
+        expect(page.locator("#options-down")).to_have_text("▼ 下穿 1 次")
+        page.locator("#options-crossings summary").click()
+        rows = page.locator("#options-cross-rows tr")
+        expect(rows).to_have_count(2)
+        expect(rows.first).to_contain_text("下穿")
+        expect(rows.first.locator("td").nth(3)).to_have_text("—")
+        expect(rows.last).to_contain_text("+2.00%")
+        expect(rows.last).to_contain_text("-1.00%")
+        canvas.hover(position={"x": 66 + (canvas.bounding_box()["width"]-84)*4/70, "y": 390})
+        expect(page.locator("#options-tooltip")).to_contain_text("▲ 上穿")
+        expect(page.locator("#options-tooltip")).to_contain_text("100.00 USDT")
+        page.locator("#options-crossings summary").click()
+        state["custom"] = None
+        refresh()
+        eth.click()
         canvas.hover(position={"x": 400, "y": 120})
         expect(page.locator("#options-tooltip")).to_contain_text("BTCUSDT")
         expect(page.locator("#options-tooltip")).to_contain_text("ETHUSDT")
         btc = page.get_by_role("button", name="BTCUSDT Deribit")
-        eth = page.get_by_role("button", name="ETHUSDT Deribit")
         tooltip = page.locator("#options-tooltip")
         before = len(records)
         btc.locator("i").click()
@@ -172,7 +215,8 @@ with sync_playwright() as playwright:
         expect(tooltip).not_to_contain_text("BTCUSDT")
         eth.press("Space")
         canvas.hover(position={"x": 400, "y": 120})
-        expect(tooltip).to_be_hidden()
+        expect(tooltip).to_contain_text("BTC 永续")
+        expect(tooltip).not_to_contain_text("ETHUSDT")
         expect(page.locator(".options-zero")).to_be_visible()
         btc.click()
         assert len(records) == before
@@ -188,7 +232,7 @@ with sync_playwright() as playwright:
             page.locator("#options-hours").dispatch_event("change")
             loaded()
             expect(page.locator("#options-window")).to_contain_text(f"窗口 {hours} 小时")
-        assert records[-1] == {"hours": ["8760"], "compact": ["1"]}
+        assert records[-1] == {"hours": ["8760"], "btc_price": ["1"], "compact": ["1"]}
         # A long gap connects both observations, without increasing the point count.
         sparse = copy.deepcopy(baseline)
         sparse["data"].update({"from": "2026-12-24T16:00:00Z", "to": "2026-12-25T20:30:00Z"})
@@ -207,11 +251,9 @@ with sync_playwright() as playwright:
         # Inspect both lines between endpoints, away from the grid.
         line_pixels = """(canvas, x) => {
           const ctx = canvas.getContext('2d');
-          return [0.25, -0.25].map(value => {
-            const y = 28 + (1 - value / (0.375 * 1.12)) * (canvas.height - 68) / 2;
-            const pixels = ctx.getImageData(Math.floor(x)-2, Math.floor(y)-2, 5, 5).data;
-            return pixels.some((v,i) => i%4===0 && Math.abs(v-pixels[i+1])>25);
-          });
+          const pixels = ctx.getImageData(Math.floor(x)-2, 28, 5, Math.round(canvas.height*.56)-28).data;
+          return [1,-1].map(dir => pixels.some((v,i) => i%4===0 && pixels[i+3]>60 &&
+            pixels[i+1]-v>28 && (pixels[i+2]-v)*dir>18));
         }"""
         assert canvas.evaluate(line_pixels, middle) == [True, True]
         # Only the enabled line should remain after a zoom and legend click.
@@ -312,7 +354,7 @@ with sync_playwright() as playwright:
     # Both themes and narrow viewports must retain the legend, readable text, and contained table.
     if production:
         page.locator("#options-hours").fill("8760")
-        with page.expect_response(base + "/api/v1/options?hours=8760&compact=1", timeout=180000) as request:
+        with page.expect_response(base + "/api/v1/options?hours=8760&btc_price=1&compact=1", timeout=180000) as request:
             page.locator("#options-hours").dispatch_event("change")
         loaded()
         expect(page.locator("#options-window")).to_contain_text("窗口 8760 小时")
