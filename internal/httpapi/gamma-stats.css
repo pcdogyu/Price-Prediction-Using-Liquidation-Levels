@@ -44,6 +44,13 @@
 .gs .detail{gap:7px 20px;margin-top:12px;background:var(--chart-bg);padding:12px 16px;border-radius:9px;font-size:13px}
 .gs .detail span{color:var(--muted);margin-right:5px}
 .gs .chart{position:relative;min-width:0}
+.gs .linked-charts{position:relative;display:flow-root;--cross-up:#4ade80;--cross-down:#fb6161}
+:root[data-theme="light"] .gs .linked-charts{--cross-up:#09833a;--cross-down:#d62932}
+.gs #crossLinks{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.gs #crossLinks line{stroke-dasharray:4 4;stroke-width:1.25;opacity:.6}
+.gs .cross-dot{stroke:var(--panel);stroke-width:1.2}
+.gs .linked-charts .legend span{background:var(--panel)}
+.gs .linked-charts svg text{paint-order:stroke;stroke:var(--panel);stroke-width:3px}
 .gs .chart svg{display:block;width:100%;height:245px;overflow:visible;touch-action:pan-y}
 .gs .tall svg{height:300px}
 .gs .chart svg:focus-visible{outline:2px solid var(--buy)}

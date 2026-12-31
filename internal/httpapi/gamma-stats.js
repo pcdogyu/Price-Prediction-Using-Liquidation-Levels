@@ -140,15 +140,12 @@
       metric('历史平均收益',cell(s,'Mean'),'基准上涨率 '+cell(r.Base,'Up'),tone(s?.Mean))+
       metric('区间样本 / 总样本',(s?.N??'—')+' / '+r.Base.N,'较基准提升 '+pp(s?.Lift));
     $('pair').textContent=r.CurrentBin<0?'无新鲜 Gamma，暂停区间估计':'摘要对应 Gamma 区间 '+level(r,r.CurrentBin);
-    const chartOnly=[r.Interpolated&&'补值',r.CombinedBTC&&'旧口径'].filter(Boolean).join('和');
     $('coverage').textContent=[
       r.Count?'统计覆盖 '+date(r.First)+' 至 '+date(r.Last):'',
       r.Backfilled?'MM 回补 '+r.Backfilled+' 分钟'+(r.Recomputed?'（含期权链重算 '+r.Recomputed+' 分钟）':''):'',
       r.Estimated?r.Estimated+' 条记录按 150 秒预留采集时延':'',
-      r.Interpolated?'Gamma 线性补值 '+r.Interpolated+' 分钟':'',
-      r.CombinedBTC?'BTC 旧口径实测 '+r.CombinedBTC+' 分钟':'',
-      chartOnly?chartOnly+'仅供看图，不计入统计':'',
-      r.Removed>r.CombinedBTC?'统计已排除 '+r.Removed+' 条旧口径或异常记录':''
+      r.Interpolated?'Gamma 线性补值 '+r.Interpolated+' 分钟，仅供看图，不计入统计':'',
+      r.Removed?'已排除 '+r.Removed+' 条不符合统计口径的记录':''
     ].filter(Boolean).join(' · ');
     $('joint').hidden=!r.Joint;
     if(r.Joint)$('joint').querySelector('.scroll').innerHTML=table([r.Source+' Gamma',r.Target+' Gamma','有效样本',r.Target+' 上涨率','平均收益','基准提升','95% 上涨率区间'],
@@ -181,6 +178,17 @@
   $('prev').onclick=()=>{page--;events()};
   $('next').onclick=()=>{page++;events()};
 
+  // Snap prices to whole USDT. Equal intervals on either side of the
+  // midpoint keep the middle grid line aligned with zero on the Gamma axis.
+  function priceGrid(low,high){
+    const target=Math.max(1,(high-low)/6);
+    const unit=10**Math.floor(Math.log10(target));
+    const step=[1,2,2.5,5,10].map(n=>n*unit).find(n=>Number.isInteger(n)&&n>=target);
+    const mid=Math.round((low+high)/(2*step))*step;
+    const half=Math.max(2,Math.ceil(Math.max(mid-low,high-mid)/step));
+    return {lo:mid-half*step,hi:mid+half*step,intervals:2*half};
+  }
+
   // The same SVG renderer supports separate units on the right axis,
   // disconnected samples and a keyboard-accessible inspection cursor.
   function plot(id,points,series,opts={}){
@@ -200,17 +208,19 @@
     const line=(x1,y1,x2,y2,c='chart-grid')=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="var(--'+c+')"/>';
     const label=(x,y,v,a='middle')=>'<text x="'+x+'" y="'+y+'" text-anchor="'+a+'">'+v+'</text>';
     const scales=[];
+    let intervals=4;
     for(let axis=0;axis<(opts.dual?2:1);axis++){
       const keys=opts.dual?(axis?series.slice(1):[series[0]]):series;
       const values=points.flatMap(p=>keys.map(s=>p[s.key])).filter(Number.isFinite);
       let lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
+      if(values.length&&keys[0].grid)({lo,hi,intervals}=keys[0].grid(lo,hi));
       if(opts.symmetricAxis===axis){hi=Math.max(.01,Math.abs(lo),Math.abs(hi));lo=-hi}
       if(lo===hi){const pad=Math.abs(lo)*.001||.01;lo-=pad;hi+=pad}
       const y=v=>bottom-(bottom-top)*(v-lo)/(hi-lo);
       scales.push(y);
-      for(let j=0;j<=4;j++){
-        const v=lo+(hi-lo)*j/4,yy=y(v);
-        if(!axis)content+=line(left,yy,right,yy,opts.symmetricAxis!=null&&j===2?'strong-line':'chart-grid');
+      for(let j=0;j<=intervals;j++){
+        const v=lo+(hi-lo)*(j/intervals),yy=y(v);
+        if(!axis)content+=line(left,yy,right,yy,opts.symmetricAxis!=null&&j===intervals/2?'strong-line':'chart-grid');
         if(values.length)content+=label(axis?right+6:left-6,yy+4,keys[0].tick?.(v)??fmt(v),axis?'start':'end');
       }
     }
@@ -234,8 +244,7 @@
       let previous='',style='';
       points.forEach((p,i)=>{
         const v=p[s.key];
-        if(!Number.isFinite(v)){previous='';return}
-        if(s.breakBefore?.(p))previous='';
+        if(!Number.isFinite(v)){if(!s.connectGaps)previous='';return}
         const x=horizontal(i),yy=y(v);
         if(opts.bars){
           const w=Math.max(2,bar*.31);
@@ -243,7 +252,7 @@
         }else{
           const xy=x.toFixed(2)+' '+yy.toFixed(2);
           if(previous){
-            const next=s.segment?.(points[i-1],p)||'';
+            const next=s.segment?.(p)||'';
             const path=paths.get(next)||'';
             paths.set(next,path+(!path||style!==next?'M'+previous:'')+'L'+xy);
             style=next;
@@ -265,7 +274,7 @@
       current=Math.max(0,Math.min(n-1,i));
       const x=horizontal(current),p=points[current];
       cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);cursor.setAttribute('visibility','visible');
-      tip.innerHTML='<b>'+(opts.title||opts.tick)(p)+'</b>'+series.filter(s=>!s.optional||Number.isFinite(p[s.key])).map(s=>'<br>'+s.label+'　'+s.format(p[s.key],p)).join('')+(opts.extra?'<br>'+opts.extra(p):'');
+      tip.innerHTML='<b>'+(opts.title||opts.tick)(p)+'</b>'+series.map(s=>'<br>'+s.label+'　'+s.format(p[s.key],p)).join('')+(opts.extra?'<br>'+opts.extra(p):'');
       tip.hidden=false;
       tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,x>width/2?x-tip.offsetWidth-8:x+8))+'px';
     }
@@ -286,31 +295,55 @@
       if(e.key==='Escape')clear();
       if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();inspect(current+(e.key==='ArrowLeft'?-1:1))}
     };
+    return {svg,horizontal,scales};
+  }
+  function drawCrossings(points,main,prices){
+    const overlay=$('crossLinks');
+    overlay.replaceChildren();
+    if(!main)return;
+    // Both plots share the same time scale. Account for the actual legend
+    // heights and spacing between SVGs, including wrapped mobile legends.
+    const bounds=overlay.getBoundingClientRect(),chart=main.svg.getBoundingClientRect();
+    const zero=main.scales.at(-1)(0),gammaTop=chart.top-bounds.top;
+    const priceTop=prices?prices.svg.getBoundingClientRect().top-bounds.top:0;
+    let links='',gammaDots='',priceDots='';
+    points.forEach((p,i)=>{
+      if(!p.Crossing)return;
+      const x=main.horizontal(i),linkX=chart.left-bounds.left+x;
+      const color=p.Crossing>0?'var(--cross-up)':'var(--cross-down)';
+      const dot=y=>'<circle class="cross-dot" cx="'+x+'" cy="'+y+'" r="4" fill="'+color+'"/>';
+      gammaDots+=dot(zero);
+      if(!prices||!Number.isFinite(p.Price))return;
+      const y=prices.scales[0](p.Price);
+      links+='<line x1="'+linkX+'" x2="'+linkX+'" y1="'+(gammaTop+zero)+'" y2="'+(priceTop+y)+'" stroke="'+color+'"/>';
+      priceDots+=dot(y);
+    });
+    // Links sit behind the axis labels. Dots sit on top of their curves.
+    overlay.innerHTML=links;
+    main.svg.insertAdjacentHTML('beforeend',gammaDots);
+    prices?.svg.insertAdjacentHTML('beforeend',priceDots);
   }
   const dec=v=>fmt(v,3);
   function priceGamma(r){
     const {split}=state;
-    // Draw each methodology on its own path. Switching between mixed-USDC
-    // and inverse-only measurements creates artificial spikes.
-    const points=(r.Line||[]).map(p=>p.CombinedBTC?{...p,LegacyGamma:p.Gamma,Gamma:null}:p);
-    const legend=r.Interpolated?'<span><i class="estimate"></i>Gamma 线性估算</span>':'';
-    const price={key:'Price',label:r.Target+' 价格'+(split?' · USDT':' · 左轴'),color:'blue',format:v=>fmt(v),tick:v=>fmt(v,0)};
+    const points=r.Line||[];
+    let legend=r.Interpolated?'<span><i class="estimate"></i>Gamma 线性估算</span>':'';
+    if(points.some(p=>p.Crossing))legend+='<span><i style="background:var(--cross-up)"></i>上穿零轴</span><span><i style="background:var(--cross-down)"></i>下穿零轴</span>';
+    const price={key:'Price',label:r.Target+' 价格'+(split?' · USDT':' · 左轴'),color:'blue',grid:priceGrid,format:v=>fmt(v),tick:v=>fmt(v,0)};
     const gamma={key:'Gamma',label:r.Source+' Gamma'+(split?'':' · 右轴'),color:'buy',tick:dec,
-      breakBefore:p=>r.Source==='BTC'&&p.Gap,segment:(a,b)=>b.Gap?'estimate':'',
-      marker:p=>p.Gap&&!p.Interpolated,
+      connectGaps:r.Source==='BTC',
+      segment:p=>r.Source==='ETH'&&p.Gap?'estimate':'',
+      marker:p=>r.Source==='ETH'&&p.Gap&&!p.Interpolated,
       format:(v,p)=>signed(v,4)+(p.Interpolated?'（线性估算）':'')+
         (p.Backfill==='mm_chain80'?'（MM 期权链重算）':p.Backfill?'（MM 实测）':'')};
     const series=split?[gamma]:[price,gamma];
-    if(points.some(p=>Number.isFinite(p.LegacyGamma))){
-      series.push({key:'LegacyGamma',label:'BTC 旧口径（含 USDC）',color:'warning',optional:true,
-        breakBefore:p=>p.LegacyGap,format:v=>signed(v,4)});
-    }
-    const axis={time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time),cursors:[]};
+    const axis={time:true,tick:p=>stamp(p.Time),title:p=>date(p.Time)+(p.Crossing>0?' · 上穿零轴':p.Crossing<0?' · 下穿零轴':''),cursors:[]};
     $('line').classList.toggle('tall',!split);
     $('priceLine').hidden=!split;
-    plot('line',points,series,{...axis,dual:!split,symmetricAxis:split?0:1,legend});
-    if(split)plot('priceLine',r.Line,[price],{...axis,none:'所选时间内没有可用价格'});
-    else $('priceLine').replaceChildren();
+    const main=plot('line',points,series,{...axis,dual:!split,symmetricAxis:split?0:1,legend});
+    const prices=split?plot('priceLine',points,[price],{...axis,none:'所选时间内没有可用价格'}):main;
+    if(!split)$('priceLine').replaceChildren();
+    drawCrossings(points,main,prices);
   }
   function charts(){
     const r=data;

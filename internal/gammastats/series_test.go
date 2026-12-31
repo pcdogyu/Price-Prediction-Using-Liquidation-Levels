@@ -61,7 +61,58 @@ func TestObservationDelayExclusionAndStaleness(t *testing.T) {
 	}
 }
 
-func TestBTCMissingGammaKeepsPriceAndBreaksLine(t *testing.T) {
+func TestChartCrossingsUseAllMeasuredMinutes(t *testing.T) {
+	s := sample(20)
+	// Touch zero without crossing, then cross down through two real zeros.
+	s.rows[1].gamma = 0
+	s.rows[3].gamma, s.rows[4].gamma, s.rows[5].gamma = 0, 0, -.1
+	s.rows[6].gamma, s.rows[6].open = .1, 0
+	s.rows[7].gamma, s.rows[7].open = -.2, 103
+	s.rows[8].has = false
+	s.AddGamma([]domain.GammaObservation{{Time: s.From.Add(7 * time.Minute), Value: .2, CombinedBTC: true}}, false)
+	s.rows[19].gamma = -.1
+	r := s.Analyze(5)
+	want := map[int]int{5: -1, 6: 1, 7: -1, 19: -1}
+	for i, p := range r.Line {
+		if p.Crossing != want[i] {
+			t.Fatalf("minute %d: crossing %d, want %d", i, p.Crossing, want[i])
+		}
+	}
+	if r.Line[6].Price != nil || r.Line[7].Price == nil || *r.Line[7].Price != 103 {
+		t.Fatal("crossing price must be the open of the same minute or missing")
+	}
+	if len(r.Events) != 1 || r.Events[0].Time != s.at(7) || r.Events[0].Up {
+		t.Fatal("chart markers changed the statistical event filter", r.Events)
+	}
+}
+
+func TestChartCrossingsSurviveSamplingAndCooldown(t *testing.T) {
+	s := sample(2880)
+	s.Source = "ETH"
+	s.rows[18].gamma, s.rows[18].open = -.1, 98
+	s.rows[19].open = 103
+	s.rows[23].has = false
+	s.rows[24].gamma = -.1
+	r := s.Analyze(60)
+	var marked []Point
+	for i, p := range r.Line {
+		if p.Crossing != 0 {
+			if i == 0 || r.Line[i-1].Time != p.Time-60000 || p.Interpolated {
+				t.Fatalf("lost crossing context: %+v", p)
+			}
+			marked = append(marked, p)
+		}
+	}
+	// The gap at 23 prevents a down-crossing at 24. The up-crossing at
+	// 25 is real even though the statistical cooldown is still active.
+	if len(marked) != 3 || marked[0].Time != s.at(18) || marked[0].Crossing != -1 || *marked[0].Price != 98 ||
+		marked[1].Time != s.at(19) || marked[1].Crossing != 1 || *marked[1].Price != 103 ||
+		marked[2].Time != s.at(25) || marked[2].Crossing != 1 || len(r.Events) != 1 {
+		t.Fatal(marked, r.Events)
+	}
+}
+
+func TestBTCMissingGammaKeepsPriceWithoutFilling(t *testing.T) {
 	for _, target := range []string{"BTC", "ETH"} {
 		s := sample(20)
 		s.Target = target
@@ -114,7 +165,7 @@ func TestETHOverlayInterpolatesGammaWithoutChangingStatistics(t *testing.T) {
 	}
 }
 
-func TestLegacyBTCOnlyAppearsInOverlay(t *testing.T) {
+func TestLegacyBTCExcludedFromChartAndStatistics(t *testing.T) {
 	s := sample(20)
 	for i := range s.rows {
 		s.rows[i].has = false
@@ -127,25 +178,19 @@ func TestLegacyBTCOnlyAppearsInOverlay(t *testing.T) {
 	add(2, 2, true, false)
 	add(3, .4, true, false)
 	r := s.Analyze(5)
-	if r.Count != 0 || r.Current != nil || r.Base.N != 0 || r.Removed != 4 || r.CombinedBTC != 2 || r.Interpolated != 0 || len(r.Line) != 3 {
+	if r.Count != 0 || r.Current != nil || r.Base.N != 0 || r.Removed != 4 || r.Interpolated != 0 || len(r.Line) != 0 {
 		t.Fatal(r.Count, r.Removed, r.Line)
-	}
-	if p := r.Line[1]; p.Gamma != nil || p.LegacyGamma != nil || p.CombinedBTC || p.Interpolated || !r.Line[2].LegacyGap {
-		t.Fatal("invalid legacy observation was filled", p)
-	}
-	for i, want := range map[int]float64{0: -.2, 2: .4} {
-		p := r.Line[i]
-		if p.Interpolated || !p.CombinedBTC || p.Gamma == nil || *p.Gamma != want || p.LegacyGamma == nil || *p.LegacyGamma != want {
-			t.Fatal(p)
-		}
 	}
 	add(1, -.1, false, false)
 	add(1, .7, true, false)
 	add(1, .7, true, true)
 	add(4, .1, false, false)
 	r = s.Analyze(5)
-	if r.Count != 2 || r.Paired != 0 || r.CombinedBTC != 1 || r.Line[0].CombinedBTC || *r.Line[0].Gamma != -.1 || len(r.Events) != 0 {
+	if r.Count != 2 || r.Paired != 0 || len(r.Line) != 4 || *r.Line[0].Gamma != -.1 || len(r.Events) != 0 {
 		t.Fatal("legacy overrode a measurement or was counted", r.Line)
+	}
+	if r.Line[2].Gamma != nil || r.Line[2].Price == nil || r.Line[3].Crossing != 0 || *r.Line[3].Gamma != .1 {
+		t.Fatal("legacy bridged a gap or created a crossing", r.Line)
 	}
 }
 
@@ -165,35 +210,28 @@ func TestStatsBackfillUsesAvailableMinuteAndNeverReplacesNative(t *testing.T) {
 	s.AddGamma([]domain.GammaObservation{legacy, recomputed, delayed}, false)
 	s.AddGamma([]domain.GammaObservation{recomputed}, true)
 	r := s.Analyze(5)
-	if r.Count != 3 || r.Backfilled != 2 || r.Recomputed != 1 || r.CombinedBTC != 1 || r.Estimated != 1 || r.Paired != 2 || r.Interpolated != 0 || r.Last != s.at(4) {
+	if r.Count != 3 || r.Backfilled != 2 || r.Recomputed != 1 || r.Removed != 1 || r.Estimated != 1 || r.Paired != 2 || r.Interpolated != 0 || r.Last != s.at(4) {
 		t.Fatal(r.Count, r.Backfilled, r.Recomputed, r.Line)
-	}
-	if p := r.Line[1]; p.LegacyGamma == nil || *p.LegacyGamma != legacy.Value || p.CombinedBTC {
-		t.Fatal("legacy reference lost or substituted for backfill", p)
 	}
 	if s.rows[1].peer != .4 || r.Line[0].Backfill != "" || *r.Line[0].Gamma != .4 || *r.Line[1].Gamma != 0 || r.Line[1].Backfill != "mm_chain80" || r.Line[2].Backfill != "" || r.Line[2].Gamma != nil || r.Line[3].Backfill != "mm_deribit" {
 		t.Fatal(r.Line)
 	}
 }
 
-func TestBTCOverlayPreservesIndependentGapsAfterSampling(t *testing.T) {
+func TestBTCOverlayPreservesMissingMinutesAfterSampling(t *testing.T) {
 	s := sample(2400) // Two minutes per chart bucket.
-	legacy := -.3
-	for i := 0; i < 10; i++ {
-		s.rows[i].legacy = &legacy
-		s.rows[i].backfill = "mm_deribit"
-	}
 	s.rows[2].has = false
-	s.rows[4].legacy = nil
+	s.rows[4].backfill = "mm_deribit"
+	s.rows[5].has = false
 	s.rows[6], s.rows[7] = minute{open: 101}, minute{open: 102}
 	r := s.Analyze(60)
 	if len(r.Line) != 1200 || r.Interpolated != 0 {
 		t.Fatal(len(r.Line), r.Interpolated)
 	}
-	if !r.Line[1].Gap || r.Line[1].LegacyGap || r.Line[2].Gap || !r.Line[2].LegacyGap {
-		t.Fatal("sampled across a gap", r.Line[:5])
+	if !r.Line[1].Gap || r.Line[2].Gap || r.Line[2].Time != s.at(4) || r.Line[2].Backfill != "mm_deribit" {
+		t.Fatal("gap or measurement lost", r.Line[:5])
 	}
-	if p := r.Line[3]; p.Gamma != nil || p.LegacyGamma != nil || p.Price == nil || *p.Price != 102 || !r.Line[4].Gap || !r.Line[4].LegacyGap {
+	if p := r.Line[3]; p.Gamma != nil || p.Price == nil || *p.Price != 102 || !r.Line[4].Gap {
 		t.Fatal("missing bucket", p)
 	}
 }

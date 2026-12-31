@@ -16,17 +16,10 @@ var Changes = [...]float64{-0.1, -0.02, 0.02, 0.1}
 type minute struct {
 	open, high, low, close float64
 	gamma, peer            float64
-	legacy                 *float64 // BTC including USDC, for the overlay only
 	backfill               string
 	has, paired, estimated bool
 	run, prices            int
-}
-
-func (m *minute) chartGamma() *float64 {
-	if m.has {
-		return &m.gamma
-	}
-	return m.legacy
+	crossing               int // sign on the first nonzero minute across zero
 }
 
 type Series struct {
@@ -60,24 +53,17 @@ func (s *Series) AddGamma(points []domain.GammaObservation, peer bool) {
 		if p.CombinedBTC || !valid {
 			if !peer {
 				s.Removed++
-				if valid && (!m.has || m.backfill != "") {
-					v := p.Value
-					m.legacy = &v
-				}
 			}
 			continue
 		}
 		// Resolve collisions after availability alignment, even across read
-		// batches. Native top-80 always wins. Legacy BTC is chart-only.
+		// batches. Native top-80 always wins.
 		if p.Backfill != "" && ((peer && m.paired) || (!peer && m.has)) {
 			continue
 		}
 		if peer {
 			m.peer, m.paired = p.Value, true
 		} else {
-			if p.Backfill == "" {
-				m.legacy = nil
-			}
 			m.backfill = p.Backfill
 			m.gamma, m.has, m.estimated = p.Value, true, p.Estimated
 		}
@@ -104,12 +90,10 @@ type Point struct {
 	Time         int64
 	Gamma        *float64 // nil keeps the price timestamp without inventing a BTC value
 	Price        *float64
-	Gap          bool     // the segment leading to this point spans missing Gamma
-	LegacyGap    bool     `json:",omitempty"`
-	Interpolated bool     `json:",omitempty"`
-	CombinedBTC  bool     `json:",omitempty"`
-	Backfill     string   `json:",omitempty"`
-	LegacyGamma  *float64 `json:",omitempty"` // parallel reference when MM covers a legacy slot
+	Crossing     int    `json:",omitempty"` // +1 up, -1 down
+	Gap          bool   // the segment leading to this point spans missing Gamma
+	Interpolated bool   `json:",omitempty"`
+	Backfill     string `json:",omitempty"`
 }
 type Outcome struct {
 	Time                                   int64
@@ -138,7 +122,7 @@ type Report struct {
 	Source, Target                             string
 	From, To, First, Last                      int64
 	Horizon, Count, Estimated, Removed, Paired int
-	Interpolated, CombinedBTC                  int
+	Interpolated                               int
 	Backfilled, Recomputed                     int
 	Current, Delta                             *float64
 	Levels, Changes                            []float64
@@ -156,31 +140,34 @@ type Report struct {
 }
 
 func (s *Series) prepare(r *Report) {
-	var run, prices, previous int
-	first, last := -1, -1
+	var run, prices, first, last, lastSign int
 	for i := range s.rows {
 		m := &s.rows[i]
-		if m.chartGamma() != nil {
-			if first < 0 {
-				first = i
-			}
-			last = i
-			if m.legacy != nil {
-				r.CombinedBTC++
-			}
-		}
 		if m.open > 0 {
 			prices++
 		} else {
 			prices = 0
 		}
 		m.prices = prices
+		m.crossing = 0
 		if !m.has {
-			run = 0
+			run, lastSign = 0, 0
 			continue
 		}
 		run++
 		m.run = run
+		// Detect on consecutive observations before chart sampling or event
+		// cooldown. A measured zero alone does not change the last sign.
+		if m.gamma != 0 {
+			sign := 1
+			if m.gamma < 0 {
+				sign = -1
+			}
+			if lastSign*sign < 0 {
+				m.crossing = sign
+			}
+			lastSign = sign
+		}
 		r.Count++
 		if m.backfill != "" {
 			r.Backfilled++
@@ -194,73 +181,72 @@ func (s *Series) prepare(r *Report) {
 		if m.paired {
 			r.Paired++
 		}
-		if r.First == 0 {
-			r.First = s.at(i)
+		if r.Count == 1 {
+			first = i
 		}
-		r.Last = s.at(i)
-		previous = i
+		last = i
 	}
-	if first >= 0 {
-		s.overlay(r, first, last)
+	if r.Count == 0 {
+		return
 	}
-	if r.Count > 0 && r.To-r.Last <= domain.OptionGammaStaleAfter.Milliseconds() {
-		m := s.rows[previous]
+	r.First, r.Last = s.at(first), s.at(last)
+	s.overlay(r, first, last)
+	if r.To-r.Last <= domain.OptionGammaStaleAfter.Milliseconds() {
+		m := s.rows[last]
 		r.Current = &m.gamma
 		r.CurrentBin = bin(m.gamma, Levels[:])
 		if m.run > 15 {
-			d := m.gamma - s.rows[previous-15].gamma
+			d := m.gamma - s.rows[last-15].gamma
 			r.Delta = &d
 		}
 	}
 }
 
-// Keep one point per bucket, preferring measurements. Only ETH interpolates
-// between observations. Track gaps before sampling so short breaks remain
-// visible on both BTC curves even when a bucket also contains a measurement.
+// Keep a point per bucket plus the two sides of each crossing. Only ETH
+// interpolates between observations. BTC gaps retain the actual candle price.
 func (s *Series) overlay(r *Report, first, last int) {
 	stride := (last - first + 1 + 1199) / 1200
 	interpolate := s.Source == "ETH"
 	left, right := first, first
-	lastGap, lastLegacyGap := -1, -1
+	lastGap := -1
 	for i := first; i <= last; i++ {
 		m := &s.rows[i]
-		v := m.chartGamma()
 		if !m.has {
 			lastGap = i
 		}
-		if m.legacy == nil {
-			lastLegacyGap = i
-		}
-		if v == nil && interpolate {
+		if !m.has && interpolate {
 			r.Interpolated++
 			if right < i {
 				left, right = i-1, i+1
-				for s.rows[right].chartGamma() == nil {
+				for !s.rows[right].has {
 					right++
 				}
 			}
 		}
 		// Preserve the first endpoint and the last measurement of other
 		// buckets. Empty buckets still carry their actual candle price.
-		if (i-first)%stride != 0 {
+		nearCross := m.crossing != 0 || (i < last && s.rows[i+1].crossing != 0)
+		if (i-first)%stride != 0 && !nearCross {
 			n := len(r.Line)
 			prev := r.Line[n-1]
-			if n == 1 || (v == nil && prev.Gamma != nil && !prev.Interpolated) || (i < last && !m.has && prev.Backfill != "") {
+			if n == 1 || (!m.has && prev.Gamma != nil && !prev.Interpolated) {
 				continue
 			}
-			r.Line = r.Line[:n-1]
+			if prev.Crossing == 0 {
+				r.Line = r.Line[:n-1]
+			}
 		}
-		pt := Point{Time: s.at(i), Gamma: v, CombinedBTC: !m.has && m.legacy != nil, Backfill: m.backfill, LegacyGamma: m.legacy}
-		if v == nil && interpolate {
-			lo, hi := *s.rows[left].chartGamma(), *s.rows[right].chartGamma()
+		pt := Point{Time: s.at(i), Crossing: m.crossing, Backfill: m.backfill}
+		if m.has {
+			pt.Gamma = &m.gamma
+		} else if interpolate {
+			lo, hi := s.rows[left].gamma, s.rows[right].gamma
 			value := lo + (hi-lo)*float64(i-left)/float64(right-left)
 			pt.Gamma = &value
 			pt.Interpolated = true
 		}
 		if n := len(r.Line); n > 0 {
-			prev := r.Line[n-1]
-			pt.Gap = s.at(lastGap) >= prev.Time
-			pt.LegacyGap = m.legacy != nil && s.at(lastLegacyGap) >= prev.Time
+			pt.Gap = s.at(lastGap) >= r.Line[n-1].Time
 		}
 		if m.open > 0 {
 			pt.Price = &m.open
@@ -379,30 +365,18 @@ func (s *Series) Analyze(h int) Report {
 func (s *Series) events(r *Report, base []Outcome) {
 	var groups [2][]Outcome
 	var indices []int
-	var lastSign, cooldown int
+	var cooldown int
 	h := r.Horizon
 	for i, m := range s.rows {
-		if m.run <= 1 {
-			lastSign = 0
-		}
-		if !m.has || m.gamma == 0 {
-			continue
-		}
-		sign := 1
-		if m.gamma < 0 {
-			sign = -1
-		}
-		crossed := sign*lastSign < 0
-		lastSign = sign
-		if !crossed || i < cooldown || !s.valid(i, h) {
+		if m.crossing == 0 || i < cooldown || !s.valid(i, h) {
 			continue
 		}
 		cooldown = i + h
 		o := s.outcome(i, h)
-		k := (1 - sign) / 2
+		k := (1 - m.crossing) / 2
 		groups[k] = append(groups[k], o)
 		indices = append(indices, i)
-		r.Events = append(r.Events, Event{o, sign > 0, m.open, s.rows[i+h-1].close, m.estimated})
+		r.Events = append(r.Events, Event{o, m.crossing > 0, m.open, s.rows[i+h-1].close, m.estimated})
 	}
 	for k, g := range groups {
 		r.Cross[k] = summarize(g, base)
