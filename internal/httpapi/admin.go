@@ -70,6 +70,7 @@ func defaultAdminMenu() []adminMenuItem {
 		{Key: "market-info", Title: "市场信息", Href: "/market-info", Group: "liquidation"},
 		{Key: "options", Title: "期权", Href: "/options", Group: "liquidation"},
 		gammaStatsMenuItem,
+		makerMenuItem,
 	}
 	menu = append(menu, defaultTVBotMenuItems()...)
 	return append(menu,
@@ -361,6 +362,7 @@ func migrateAdminMenu(menu []adminMenuItem) ([]adminMenuItem, bool) {
 	return finish(migrated, changed)
 }
 
+var makerMenuItem = adminMenuItem{Key: "market-maker", Title: "做市商", Href: "/market-maker", Group: "liquidation"}
 var gammaStatsMenuItem = adminMenuItem{Key: "gamma-stats", Title: "Gamma 统计", Href: "/gamma-stats", Group: "liquidation"}
 
 func ensureAdminMenuItems(menu []adminMenuItem) ([]adminMenuItem, bool) {
@@ -379,6 +381,22 @@ func ensureAdminMenuItems(menu []adminMenuItem) ([]adminMenuItem, bool) {
 		menu = append(menu, adminMenuItem{})
 		copy(menu[insert+1:], menu[insert:])
 		menu[insert] = gammaStatsMenuItem
+	}
+	insert = -1
+	for i, item := range menu {
+		if item.Key == makerMenuItem.Key || item.Href == makerMenuItem.Href {
+			insert = -1
+			break
+		}
+		if item.Key == gammaStatsMenuItem.Key || item.Href == gammaStatsMenuItem.Href {
+			insert = i + 1
+		}
+	}
+	if insert >= 0 {
+		menu = append(menu, adminMenuItem{})
+		copy(menu[insert+1:], menu[insert:])
+		menu[insert] = makerMenuItem
+		added = true
 	}
 	for _, item := range menu {
 		if item.Key == "system-info" || item.Href == "/system" {

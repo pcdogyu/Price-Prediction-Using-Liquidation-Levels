@@ -1,0 +1,174 @@
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const base = document.querySelector('meta[name="app-base"]').content;
+  const iso = ms => new Date(ms+28800000).toISOString().slice(0,16);
+  const stamp = ms => ms ? iso(ms).replace('T',' ') : '—';
+  const num = Number.isFinite;
+  const fmt = (v,d=2) => num(v)?v.toLocaleString('zh-CN',{maximumFractionDigits:d}):'—';
+  const compact = v => !num(v)?'—':Math.abs(v)>=1e8?fmt(v/1e8)+'亿':Math.abs(v)>=1e4?fmt(v/1e4)+'万':v&&Math.abs(v)<.01?v.toPrecision(2):fmt(v);
+  const signed = v => (v>0?'+':'')+compact(v);
+  const tone = v => v>0?'up':v<0?'down':'';
+  const detail = v => '<b class="'+tone(v)+'" title="'+fmt(v,6)+'">'+signed(v)+'</b>';
+  const period = m => m>1440?m/1440+'天':m>=60?m/60+'小时':m+'分钟';
+  const metric = (k,v) => '<div><dt>'+k+'</dt><dd>'+v+'</dd></div>';
+  const labels = {Change:'净 GEX 变化',Position:'持仓 GEX',Trade:'成交 GEX'};
+  const modes = {BTC:'Change',ETH:'Change'}, pain = {};
+  let report, timer, controller, focusHash=true;
+  const atParam = new URLSearchParams(location.search).get('at');
+  if (atParam && /^\d{13}$/.test(atParam)) $('at').value=iso(+atParam);
+
+  function table(a) {
+    const key=modes[a.Coin], rows=a.Windows;
+    const scale=k=>Math.max(1,...rows.map(r=>Math.abs(r[k]||0)));
+    const amount=(r,k)=>{
+      const n=r[k],w=100*Math.sqrt(Math.abs(n||0)/scale(k));
+      return '<td class="amount '+tone(n)+'" style="--w:'+w+'%" title="'+fmt(n,6)+'">'+signed(n)+(k==='Change'&&r.Snapshots?'*':'')+'</td>';
+    };
+    return '<table><thead><tr><th>周期</th><th>'+labels[key]+'</th><th>主动买入</th><th>主动卖出</th><th>权利金净额</th></tr></thead><tbody>'+
+      rows.map(r=>'<tr><td>'+period(r.Minutes)+'</td>'+amount(r,key)+'<td>'+compact(r.Buy)+'</td><td>'+compact(r.Sell)+'</td>'+
+        (num(r.Premium)?amount(r,'Premium'):'<td class="dim" title="完整分钟 '+r.Coverage+' / '+r.Minutes+'">'+(r.Coverage?'覆盖 '+Math.floor(r.Coverage/r.Minutes*100)+'%':'暂无数据')+'</td>')+'</tr>').join('')+'</tbody></table>';
+  }
+
+  function asset(a) {
+    const id=a.Coin, net=a.Index.NetGEXUSD, day=a.Windows[5], p=a.Progress;
+    const mode=a.Index.State==='ok'?(net>0?'高抛低吸':net<0?'追涨杀跌':'中性'):({stale:'数据已过期',partial:'覆盖不全'}[a.Index.State]||'暂无数据');
+    const dates=Object.keys(a.Pain||{}).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    if(!dates.includes(pain[id]))pain[id]=dates[0];
+    const opts=dates.map(d=>'<option '+(d===pain[id]?'selected':'')+'>'+d+'</option>').join('');
+    const picker=opts?' <select aria-label="'+id+' 最大痛点到期日" class="expiry">'+opts+'</select>':'';
+    const load=p.Total?(p.Finished?'本轮已扫描':'扫描中')+' '+p.Done+'/'+p.Total+' 项'+(p.Failed?' · '+p.Failed+' 项失败':''):'等待扫描';
+    return '<section id="'+id+'" class="surface mm-asset" style="--coin:'+(id==='BTC'?'#e5ad53':'#8298fa')+'">'+
+      '<header class="mm-head"><div class="mm-title"><h2>'+id+'</h2><span class="mm-price">'+fmt(a.Spot)+'</span><small>指数价 · USDT</small></div>'+
+      '<div class="mm-index"><small>做市商指数 · 估算</small><strong class="'+tone(net)+'">'+mode+'</strong><small>净 GEX</small>'+detail(net)+'<small>'+stamp(a.Index.Time)+'</small></div></header>'+
+      '<dl class="mm-grid">'+metric('正 GEX · Call',detail(a.Positive))+metric('负 GEX · Put',detail(a.Negative))+metric('Gamma 翻转点',fmt(a.Flip))+metric('Gamma 墙',fmt(a.Wall))+metric('看涨墙',fmt(a.CallWall))+metric('看跌墙',fmt(a.PutWall))+
+      metric('持仓量 · '+id,compact(a.OI))+metric('持仓变化 · 24h',detail(a.OIChange))+metric('持仓 Put/Call',fmt(a.PCR,3))+metric('平值 IV · 24h',num(a.IV)?fmt(a.IV*100)+'%':'—')+metric('预计波幅 · 24h',num(a.Move)?'±'+fmt(a.Move):'—')+metric('最大痛点'+picker,'<span class="pain">'+fmt(a.Pain?.[pain[id]])+'</span>')+'</dl>'+
+      '<div class="mm-main"><div><div class="mm-sub"><h3>多周期流向</h3><select class="mode" aria-label="'+id+' GEX 口径">'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(modes[id]===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
+      '<div class="mm-scroll flows">'+table(a)+'</div><p class="mm-foot"><span>最近 1 分钟权利金 '+detail(a.Latest?.Premium)+'</span><span>24h 成交量 <b>'+compact(day.Volume)+' '+id+'</b></span><span>成交 Put/Call <b>'+fmt(day.VolumePCR,3)+'</b></span></p></div>'+
+      '<div><div class="mm-sub"><h3>敞口与权利金</h3><small>每 '+period(report.Step)+' · '+a.Bars.filter(b=>num(b.Premium)).length+'/'+a.Bars.length+' 根权利金柱完整</small></div>'+figure('trend',id+' 净 GEX、GEX 变化和权利金净额')+'</div></div>'+
+      '<details class="distribution"><summary>行权价与到期日分布 <small>'+(a.Levels?.length||0)+' 个行权价 · '+(a.Expiries?.length||0)+' 个到期日</small></summary><div class="mm-dist">'+figure('strikes',id+' 按行权价的净 GEX')+figure('expiryPlot',id+' 按到期日的净 GEX')+'</div></details>'+
+      '<details class="archive"><summary>365 天历史回补 <small>'+load+' · '+(a.Archive?.length||0)+' 天可查样本</small></summary>'+
+      '<p>按 UTC 日汇总可查询合约，可能缺少已到期合约。样本单列，只有成交笔数核对一致的完整分钟才补入上表。'+(p.Updated?' 最近检查 '+stamp(p.Updated):'')+'</p><div class="mm-scroll mm-history"></div></details></section>';
+  }
+  function figure(cls,label){
+    return '<figure><canvas tabindex="0" class="'+cls+'" aria-label="'+label+'，左右键查看明细"></canvas><figcaption></figcaption></figure>';
+  }
+  function archive(a){
+    $(a.Coin).querySelector('.mm-history').innerHTML=a.Archive?.length?
+      '<table><thead><tr><th>日期</th><th>合约数</th><th>成交量</th><th>主动买入</th><th>主动卖出</th><th>样本净额</th></tr></thead><tbody>'+
+      a.Archive.map(d=>'<tr><td>'+new Date(d.At).toISOString().slice(0,10)+'</td><td>'+d.Contracts+'</td><td>'+compact(d.Calls+d.Puts)+'</td><td>'+compact(d.Buy)+'</td><td>'+compact(d.Sell)+'</td><td>'+detail(d.Buy-d.Sell)+'</td></tr>').join('')+'</tbody></table>':'<p>暂无已核验的日样本。</p>';
+  }
+
+  function draw(canvas,a,index) {
+    const width=canvas.clientWidth,height=canvas.clientHeight;
+    if(!width||!height)return;
+    const ratio=Math.min(2,devicePixelRatio||1), ctx=canvas.getContext('2d');
+    canvas.width=width*ratio;canvas.height=height*ratio;ctx.scale(ratio,ratio);
+    const style=getComputedStyle(canvas), css=k=>style.getPropertyValue('--'+k).trim();
+    const trend=canvas.className==='trend',strike=canvas.className==='strikes',mode=modes[a.Coin];
+    const data=(trend?a.Bars:strike?a.Levels:a.Expiries)||[], n=data.length;
+    const series=trend?[['Net','净 GEX · USD / 1%'],[mode,labels[mode]+' · USD / 1%'],['Premium','权利金净额 · USDT']]:[['net_gex_usd',strike?'行权价 · 净 GEX':'到期日 · 净 GEX']];
+    const left=width<460?76:85,step=(width-left-9)/Math.max(n,1),x=i=>left+(i+.5)*step;
+    const line=(x1,y1,x2,y2,c)=>{ctx.strokeStyle=c;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke()};
+    const text=(v,x,y,align='left',color=css('muted'))=>{ctx.textAlign=align;ctx.fillStyle=color;ctx.fillText(v,x,y)};
+    const label=(v,full)=>trend?stamp(v.Start).slice(full?5:report.Step>=15?5:11,full||report.Step<15?16:10):strike?fmt(v.strike,0):v.expiry.slice(full?0:5);
+    ctx.font='12px system-ui';
+    series.forEach(([key,title],j)=>{
+      const band=(height-24)/series.length,top=band*j+26,h=band-34;
+      const values=data.map(d=>d[key]).filter(num),curve=key==='Net';
+      text(title,1,top-10,'left',css('text'));
+      if(!values.length){text('暂无完整数据',width/2,top+h/2,'center');return}
+      const max=Math.max(...values),min=Math.min(...values),pad=Math.max(.01,(max-min)*.09,Math.abs(max)*.002);
+      const high=curve?max+pad:Math.max(Math.abs(min),Math.abs(max),.01), low=curve?min-pad:-high;
+      const y=v=>top+h*(high-v)/(high-low);
+      for(const v of [high,(low+high)/2,low]){
+        line(left,y(v),width,y(v),css('line'));text(compact(v),left-6,y(v)+4,'right');
+      }
+      if(low<0&&high>0)line(left,y(0),width,y(0),css('muted'));
+      ctx.lineWidth=1.5;
+      data.forEach((d,i)=>{
+        if(trend&&Math.floor((d.Start+57600000)/86400000)!==Math.floor((d.Start+report.Step*60000+57600000)/86400000)){
+          ctx.setLineDash([3,4]);line(x(i),top,x(i),top+h,css('spot'));ctx.setLineDash([]);
+        }
+        const v=d[key];if(!num(v))return;
+        if(curve){
+          if(i&&num(data[i-1][key]))line(x(i-1),y(data[i-1][key]),x(i),y(v),css('coin'));
+          else {ctx.fillStyle=css('coin');ctx.fillRect(x(i)-1,y(v)-1,2,2)}
+        }else{
+          const bar=Math.min(38,Math.max(1,step*.76));
+          ctx.fillStyle=css(v>=0?'buy':'sell');ctx.fillRect(x(i)-bar/2,y(0),bar,y(v)-y(0));
+        }
+      });
+      ctx.lineWidth=1;
+      if(num(index))line(x(index),top,x(index),top+h,css('text'));
+    });
+    const count=Math.min(n,Math.max(2,Math.floor((width-left)/80)));
+    for(let i=0;i<count;i++){
+      const k=Math.round(i*(n-1)/Math.max(1,count-1));
+      text(label(data[k],false),x(k),height-5,i===0?'left':i===count-1?'right':'center');
+    }
+    const tip=canvas.nextElementSibling;
+    tip.textContent=trend?'移动指针或用左右键查看 · 金色虚线标注交割':'移动指针或用左右键查看各档敞口';
+    if(!n){tip.textContent='当前快照缺少分布数据';return}
+    if(num(index)){
+      const d=data[index];
+      tip.textContent=label(d,true)+'  '+series.map(([k,title])=>title.split(' ·')[0]+' '+signed(d[k])).join('  ')+(strike?'  Call OI '+fmt(d.call_oi)+'  Put OI '+fmt(d.put_oi):'')+(d.Snapshots?' · 链快照':'');
+    }
+    const move=i=>draw(canvas,a,Math.min(n-1,Math.max(0,i)));
+    canvas.onpointermove=e=>move(Math.floor((e.clientX-canvas.getBoundingClientRect().left-left)/step));
+    canvas.onpointerleave=()=>draw(canvas,a);
+    canvas.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();move((index??n-1)+(e.key==='ArrowLeft'?-1:1))}};
+  }
+
+  const plots=new ResizeObserver(entries=>entries.forEach(e=>e.target.redraw?.()));
+  function render(data){
+    const opened=new Set([...document.querySelectorAll('.mm-asset details[open]')].map(d=>d.parentNode.id+d.className));
+    const active=document.activeElement, parent=active?.closest('.mm-asset');
+    const selector=parent&&active.className?'.'+active.className:parent&&active.tagName==='SUMMARY'?'.'+active.parentNode.className+' summary':null;
+    report=data;plots.disconnect();
+    $('assets').innerHTML=data.Assets.map(asset).join('');
+    for(const a of data.Assets){
+      const root=$(a.Coin),find=s=>root.querySelector(s);
+      for(const c of root.querySelectorAll('canvas')){
+        c.redraw=()=>draw(c,a);plots.observe(c);
+      }
+      find('.mode').onchange=e=>{modes[a.Coin]=e.target.value;find('.flows').innerHTML=table(a);find('.trend').redraw()};
+      if(find('.expiry'))find('.expiry').onchange=e=>{pain[a.Coin]=e.target.value;find('.pain').textContent=fmt(a.Pain[e.target.value])};
+      find('.archive').ontoggle=()=>{if(find('.archive').open)archive(a)};
+      for(const d of root.querySelectorAll('details'))d.open=opened.has(a.Coin+d.className);
+      find('.distribution').ontoggle=()=>{if(find('.distribution').open){find('.strikes').redraw();find('.expiryPlot').redraw()}};
+      if(find('.archive').open)archive(a);
+    }
+    if(selector)$(parent.id)?.querySelector(selector)?.focus({preventScroll:true});
+    if(focusHash&&['#BTC','#ETH'].includes(location.hash))$(location.hash.slice(1)).scrollIntoView();
+    focusHash=false;
+  }
+  const redraw=()=>document.querySelectorAll('.mm canvas').forEach(c=>c.redraw?.());
+  new MutationObserver(redraw).observe(document.documentElement,{attributes:true,attributeFilter:['class','data-theme','style']});
+  async function load(){
+    clearTimeout(timer);controller?.abort();
+    const current=controller=new AbortController(),stop=setTimeout(()=>current.abort(),25000);
+    const button=$('reload'),status=$('status'),at=$('at').value;
+    button.disabled=true;button.setAttribute('aria-busy','true');$('live').hidden=!at;
+    status.className='';status.textContent='正在更新…';
+    try{
+      const url=new URL(base+'api/v1/market-maker',location.href);
+      url.searchParams.set('span',$('span').value);
+      if(at)url.searchParams.set('at',Date.parse(at.slice(0,16)+':00+08:00'));
+      const response=await fetch(url,{signal:current.signal,cache:'no-store'});
+      if(!response.ok)throw Error(response.status===400?'请选择最近 365 天内的有效时间':'读取失败，请重试');
+      const data=await response.json();if(current!==controller)return;
+      render(data);
+      status.textContent=(at?'历史回看':'实时')+' · 统计至 '+stamp(data.End)+' · GEX 为 USD / 1%，权利金为 USDT';
+    }catch(e){
+      if(current===controller){status.className='error';status.textContent=(e.name==='AbortError'?'请求超时，请重试':e.message)+(report?' · 保留上次结果 '+stamp(report.End):'')}
+    }finally{
+      clearTimeout(stop);
+      if(current===controller){button.disabled=false;button.removeAttribute('aria-busy');if(!at)timer=setTimeout(load,60000)}
+    }
+  }
+  $('span').onchange=$('reload').onclick=load;
+  $('at').onchange=load;
+  $('live').onclick=()=>{$('at').value='';history.replaceState(null,'',location.pathname+location.hash);load()};
+  load();
+})();

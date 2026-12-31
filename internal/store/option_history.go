@@ -31,6 +31,9 @@ CREATE INDEX IF NOT EXISTS gamma_paper_retention ON gamma_paper_orders(ts);`
 // This is part of the same transaction that publishes gamma_latest. The
 // exchange timestamps the chain at request start, before OI is collected.
 func saveOptionChain(ctx context.Context, tx *sql.Tx, g domain.GammaView, snapshot domain.GammaFlipSnapshot) error {
+	if err := saveMakerProfile(ctx, tx, g); err != nil {
+		return err
+	}
 	chain := domain.OptionChainSnapshot{GammaFlipSnapshot: snapshot, ObservedAt: time.Now().UTC(),
 		GammaWall: g.GammaWall, ATMIV24h: g.ATMIV24h, Expiries: g.Expiries}
 	payload, err := json.Marshal(chain)

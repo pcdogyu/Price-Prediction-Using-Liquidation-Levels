@@ -156,7 +156,7 @@
       (r.Count?'有效记录 '+r.Count.toLocaleString()+' 条，最新起点 '+stamp(r.Last)+(r.Current==null?'（已过期）':''):'暂无符合口径的 Gamma 记录')+
       (!r.Base.N?' · 暂无完整收益窗口':'');
     $('summary').innerHTML=metric(last+' '+r.Source+' Gamma',signed(r.Current,4),'近 15 分钟变化 '+signed(r.Delta,4),tone(r.Current))+
-      marketMaker(r)+
+      '<a class="maker-link" href="'+base+'market-maker?at='+r.To+'#'+r.Source+'" title="查看 '+r.Source+' 做市商详情">'+marketMaker(r)+'</a>'+
       metric(period(r.Horizon)+' 历史上涨概率',cell(s,'Up'),'95% 区间 '+(s?.N?ci(s.CI):'—'),tone(s?.Lift),true)+
       metric('历史平均收益',cell(s,'Mean'),'基准上涨率 '+cell(r.Base,'Up'),tone(s?.Mean))+
       metric('区间样本 / 总样本',(s?.N??'—')+' / '+r.Base.N,'较基准提升 '+pp(s?.Lift));

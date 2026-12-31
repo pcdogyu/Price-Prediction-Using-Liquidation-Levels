@@ -19,7 +19,7 @@ import (
 func TestGammaStatsMenuAndQuery(t *testing.T) {
 	old := []adminMenuItem{{Key: "custom"}, {Key: "options"}, {Key: "system-info"}}
 	items, changed := ensureAdminMenuItems(old)
-	if !changed || len(items) != 4 || items[2] != gammaStatsMenuItem || items[0].Key != "custom" {
+	if !changed || len(items) != 5 || items[3] != makerMenuItem || items[2] != gammaStatsMenuItem || items[0].Key != "custom" {
 		t.Fatal(items)
 	}
 	if _, again := ensureAdminMenuItems(items); again {
@@ -36,11 +36,12 @@ func TestGammaStatsMenuAndQuery(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	for _, path := range []string{"/options", "/gamma-stats", "/alerts"} {
+	for _, path := range []string{"/options", "/gamma-stats", "/market-maker", "/alerts"} {
 		doc := get(path, 200)
 		i := strings.Index(doc, `href="/liquidation/options"`)
 		j := strings.Index(doc, `href="/liquidation/gamma-stats"`)
-		if i < 0 || j <= i || strings.Count(doc[i:j], "<a ") != 1 {
+		k := strings.Index(doc, `href="/liquidation/market-maker"`)
+		if i < 0 || j <= i || k <= j || strings.Count(doc[j:k], "<a ") != 1 || strings.Count(doc[i:j], "<a ") != 1 {
 			t.Fatal("menu order", path, i, j)
 		}
 	}

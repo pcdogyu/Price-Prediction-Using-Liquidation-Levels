@@ -11,7 +11,7 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
 
-const gexSchema = `
+const gexSchema = makerSchema + `
 CREATE TABLE IF NOT EXISTS binance_gex_minute(
  symbol TEXT NOT NULL, ts INTEGER NOT NULL, net_open REAL, net_close REAL,
  oi_flow REAL, trade_call REAL, trade_put REAL,
@@ -60,6 +60,11 @@ func (s *Store) SaveGEX(ctx context.Context, m domain.GEXMinute, b domain.GEXBas
 	if err != nil {
 		return err
 	}
+	if p := m.Premium; p != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO maker_minute VALUES(?,?,?,?,?,?,0) ON CONFLICT(symbol,ts) DO UPDATE SET buy=excluded.buy,sell=excluded.sell,calls=excluded.calls,puts=excluded.puts,backfill=0 WHERE maker_minute.backfill=1", m.Symbol, m.Start, p.Buy, p.Sell, p.Calls, p.Puts); err != nil {
+			return err
+		}
+	}
 	if b.At != 0 {
 		_, err = tx.ExecContext(ctx, `INSERT INTO binance_gex_baseline VALUES(?,?,?)
  ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,payload=excluded.payload WHERE excluded.ts>binance_gex_baseline.ts`, m.Symbol, b.At, raw)
@@ -96,6 +101,17 @@ func (s *Store) GEXMinutes(ctx context.Context, symbol string, from, to int64) (
 }
 
 func (s *Store) InvalidateGEXTrade(ctx context.Context, symbol string, start int64) error {
-	_, err := s.options().ExecContext(ctx, `UPDATE binance_gex_minute SET trade_call=NULL,trade_put=NULL,trade_issue='成交迟到',updated=? WHERE symbol=? AND ts=?`, time.Now().UnixMilli(), symbol, start)
-	return err
+	tx, err := s.options().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM maker_minute WHERE symbol=? AND ts=?", symbol, start); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE binance_gex_minute SET trade_call=NULL,trade_put=NULL,trade_issue='成交迟到',updated=? WHERE symbol=? AND ts=?`, time.Now().UnixMilli(), symbol, start)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }

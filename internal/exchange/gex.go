@@ -26,6 +26,7 @@ type gexOI struct {
 	units float64
 }
 type gexTrade struct {
+	Price    string `json:"p"`
 	Symbol   string `json:"s"`
 	Side     string `json:"S"`
 	ID       int64  `json:"t"`
@@ -138,6 +139,8 @@ func (b *gexBook) tradeFlow(m *domain.GEXMinute, connectedSince int64, contracts
 		m.TradeIssue = "成交订阅中断或刚启动"
 	}
 	var call, put float64
+	var premium domain.Premium
+	complete := m.TradeIssue == ""
 	for _, t := range b.trades[m.Start] {
 		if t.Type == "BLOCK" {
 			m.Blocks++
@@ -145,12 +148,29 @@ func (b *gexBook) tradeFlow(m *domain.GEXMinute, connectedSince int64, contracts
 		}
 		size, ok := positiveNumber(t.Quantity)
 		c, known := contracts[t.Symbol]
+		price, priced := positiveNumber(t.Price)
+		direction := t.Type == "MARKET" && t.Maker != nil && ((*t.Maker && t.Side == "SELL") || (!*t.Maker && t.Side == "BUY"))
+		if !direction || !ok || size <= 0 || !known || !priced || price <= 0 || c.Unit <= 0 {
+			complete = false
+		} else {
+			volume := size * c.Unit
+			if *t.Maker {
+				premium.Sell += price * volume
+			} else {
+				premium.Buy += price * volume
+			}
+			if c.Side == "PUT" {
+				premium.Puts += volume
+			} else {
+				premium.Calls += volume
+			}
+		}
 		q, matched := b.mark(t.Symbol, t.Time)
 		if !ok || size == 0 || !known || !matched {
 			m.TradeIssue = "成交缺少有效报价或合约"
 			continue
 		}
-		if t.Type != "MARKET" || t.Maker == nil || (*t.Maker && t.Side != "SELL") || (!*t.Maker && t.Side != "BUY") {
+		if !direction {
 			m.TradeIssue = "成交方向不明"
 			continue
 		}
@@ -168,6 +188,9 @@ func (b *gexBook) tradeFlow(m *domain.GEXMinute, connectedSince int64, contracts
 	if m.TradeIssue == "" {
 		m.Call = &call
 		m.Put = &put
+	}
+	if complete {
+		m.Premium = &premium
 	}
 	delete(b.trades, m.Start)
 	for k, t := range b.seen {

@@ -494,6 +494,7 @@ const binanceGammaMetadataCacheTTL = 5 * time.Minute
 func BuildGamma(symbol string, spot float64, rows []OptionExposure, at time.Time) domain.GammaView {
 	g := domain.GammaView{Symbol: symbol, State: "ok", Time: at, SpotPrice: spot, Levels: []domain.GammaLevel{}, Expiries: []domain.GammaExpiry{}, Warnings: []string{}, Method: "Binance Options Gamma × OI × 合约单位 × 标的指数价格² × 1%；CALL 正、PUT 负。公开期权链估算，不代表做市商真实净仓。"}
 	levels := map[float64]domain.GammaLevel{}
+	byExpiry := map[string]map[float64]domain.GammaLevel{}
 	expiries := map[string]domain.GammaExpiry{}
 	for _, r := range rows {
 		strike := f(r.Contract.Strike)
@@ -516,6 +517,16 @@ func BuildGamma(symbol string, spot float64, rows []OptionExposure, at time.Time
 		l.AbsoluteGEXUSD += v
 		levels[strike] = l
 		exp := time.UnixMilli(r.Contract.Expiry).UTC().Format("2006-01-02")
+		if byExpiry[exp] == nil {
+			byExpiry[exp] = map[float64]domain.GammaLevel{}
+		}
+		pos := byExpiry[exp][strike]
+		if sign > 0 {
+			pos.CallOI += r.OI * r.Contract.Unit
+		} else {
+			pos.PutOI += r.OI * r.Contract.Unit
+		}
+		byExpiry[exp][strike] = pos
 		e := expiries[exp]
 		e.Expiry = exp
 		e.Contracts++
@@ -524,6 +535,12 @@ func BuildGamma(symbol string, spot float64, rows []OptionExposure, at time.Time
 		g.Contracts++
 		g.NetGEXUSD += v * sign
 		g.AbsoluteGEXUSD += v
+	}
+	g.MaxPain = map[string]float64{}
+	for exp, positions := range byExpiry {
+		if price := maxPainStrike(positions); price > 0 {
+			g.MaxPain[exp] = price
+		}
 	}
 	maxExposure := 0.
 	for _, l := range levels {
@@ -546,6 +563,33 @@ func BuildGamma(symbol string, spot float64, rows []OptionExposure, at time.Time
 	buildGammaFlip(&g, rows, at)
 	g.ATMIV24h = atmIV24h(spot, rows, at)
 	return g
+}
+
+// The convex payout slope starts at -total puts and rises by put+call
+// interest at each strike. The first non-negative slope minimizes payout.
+func maxPainStrike(levels map[float64]domain.GammaLevel) float64 {
+	var strikes []float64
+	for k := range levels {
+		strikes = append(strikes, k)
+	}
+	sort.Float64s(strikes)
+	var puts, total, seen float64
+	for _, k := range strikes {
+		l := levels[k]
+		puts += l.PutOI
+		total += l.CallOI + l.PutOI
+	}
+	if total == 0 {
+		return 0
+	}
+	for _, k := range strikes {
+		l := levels[k]
+		seen += l.CallOI + l.PutOI
+		if seen+1e-12*total >= puts {
+			return k
+		}
+	}
+	return 0
 }
 
 const deltaExposureMethod = "DEX = Σ(期权 Delta × OI × 合约单位 × 标的指数价格)。正值表示期权链净正 Delta，做市商短期权代理下对应买入标的；负值对应卖出。公开 OI 不含持仓方向，因此仅作方向性对冲敞口估算，不代表做市商真实净仓。"

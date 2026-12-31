@@ -50,6 +50,7 @@ func (s *Service) startDashboard(ctx context.Context) {
 	go s.gammaLoop(ctx)
 	if !s.cfg.DisableBinanceGEX {
 		go s.gexLoop(ctx)
+		go s.makerBackfill(ctx)
 	}
 	for _, symbol := range []string{"BTCUSDT", "ETHUSDT"} {
 		if point, err := s.store.LatestOptionGamma(ctx, symbol); err == nil {

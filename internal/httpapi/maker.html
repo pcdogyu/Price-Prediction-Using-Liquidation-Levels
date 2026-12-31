@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="app-base" content="{{BASE}}"><script src="{{BASE}}assets/theme.js"></script>
+<title>做市商 · 清算墙雷达</title>
+<link rel="stylesheet" href="{{BASE}}assets/pages.css">
+<link rel="stylesheet" href="{{BASE}}assets/theme.css">
+<link rel="stylesheet" href="{{BASE}}assets/maker.css">
+<script src="{{BASE}}assets/shared.js" defer></script>
+<script src="{{BASE}}assets/maker.js" defer></script>
+</head>
+<body data-page="market-maker">{{NAV}}
+<main class="workspace mm">
+<header class="page-heading">
+<div><h1>做市商</h1><p>币安期权 · 北京时间 · 基于公开期权链估算对冲行为</p></div>
+<div class="mm-actions"><a class="btn" href="#BTC">BTC ↓</a><a class="btn" href="#ETH">ETH ↓</a>
+<label>回看至 <input id="at" type="datetime-local"></label>
+<button id="live" type="button" hidden>回到实时</button><button id="reload" type="button">刷新</button></div>
+</header>
+<div class="mm-top"><span role="status" id="status">正在读取期权快照…</span>
+<label>趋势范围 <select id="span"><option value="60">1 小时</option><option value="240">4 小时</option><option value="1440" selected>24 小时</option><option value="4320">3 天</option><option value="10080">7 天</option><option value="20160">14 天</option><option value="43200">30 天</option></select></label></div>
+<div id="assets"></div>
+<details class="surface mm-method"><summary>指标口径与历史覆盖</summary>
+<p>净 GEX 以标的价格变动 1% 对应的美元敞口计，Call 计正，Put 计负。正值估算为高抛低吸，负值估算为追涨杀跌。无法据此确认做市商真实仓位。超过 15 分钟、跨交割或合约覆盖不足的快照不判方向。</p>
+<p>净变化包含行情重估、持仓变化和合约到期。持仓 GEX 只计算连续合约的数量变化。成交 GEX 按成交时 Gamma 加权，主动买为正。表中「*」表示用期初和期末的期权链快照计算，竖线标注北京时间 16 点交割。</p>
+<p>权利金净额 = 主动买入额 − 主动卖出额，正为净流入，负为净流出，单位 USDT。实时成交排除大宗交易。成交量、持仓量按标的币计。缺少完整成交记录时展示已覆盖分钟占比，缺失值不计作零。</p>
+<p>Gamma 墙取绝对 GEX 最大的行权价。看涨墙和看跌墙分别取 Call 和 Put 持仓量最大的行权价。最大痛点取指定到期日总内在价值最低的行权价。预计波幅按指数价 × 24 小时平值 IV ÷ √365 计算。</p>
+</details>
+</main>
+</body></html>
