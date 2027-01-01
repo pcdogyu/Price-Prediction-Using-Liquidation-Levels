@@ -3,6 +3,7 @@ package gammastats
 import (
 	"encoding/json"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -39,11 +40,52 @@ func TestAlignmentAndMissingSamples(t *testing.T) {
 	if math.Abs(r.Base.Mean-2) > 1e-9 || math.Abs(r.Base.Range-8) > 1e-9 || r.Base.RV <= 0 || r.Heat[5][0].N != 1 {
 		t.Fatal(r.Base)
 	}
+	for step, grid := range r.Volatility {
+		total := 0
+		for i, v := range grid.Rows {
+			total += v.N
+			if step == "0.20" && v != r.Heat[i][0].Volatility {
+				t.Fatalf("original grid differs from heatmap at %d", i)
+			}
+		}
+		if total != r.Base.N {
+			t.Fatalf("%s grid: %d samples, want %d", step, total, r.Base.N)
+		}
+	}
 	if r.Curve[12].NUp != 1 || *r.Curve[12].Up != 0 || r.Curve[12].Down != nil {
 		t.Fatal(r.Curve[12])
 	}
 	if _, err := json.Marshal(r); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVolatilityGrids(t *testing.T) {
+	grids := volatilityGrids([]Outcome{
+		{Gamma: -1}, {Gamma: -.4}, {Gamma: -.2}, {Gamma: -.05},
+		{Gamma: 0, High: .5, RV: 1}, {Gamma: .025, High: .5, Low: -.5, RV: 2},
+		{Gamma: .049, High: 1, Low: -1, RV: 3},
+		{Gamma: .05, High: 3}, {Gamma: .15}, {Gamma: .2}, {Gamma: 1},
+	})
+	for step, count := range map[string]int{"0.025": 22, "0.05": 14, "0.10": 10, "0.20": 8} {
+		g := grids[step]
+		if len(g.Rows) != count || len(g.Levels) != count-1 || !slices.IsSorted(g.Levels) {
+			t.Fatalf("bad %s grid: %v", step, g.Levels)
+		}
+	}
+	g := grids["0.05"]
+	if !slices.Equal(g.Levels, []float64{-.4, -.3, -.2, -.15, -.1, -.05, 0, .05, .1, .15, .2, .3, .4}) {
+		t.Fatal(g.Levels)
+	}
+	for i, n := range []int{1, 1, 0, 1, 0, 0, 1, 3, 1, 0, 1, 1, 0, 1} {
+		if g.Rows[i].N != n {
+			t.Fatalf("bin %d: got %d want %d", i, g.Rows[i].N, n)
+		}
+	}
+	v := g.Rows[7]
+	if math.Abs(v.Range-3.5/3) > 1e-10 || v.RV != 2 || v.Above != [3]float64{200.0 / 3, 100.0 / 3, 0} ||
+		g.Rows[8].Above[2] != 100 || grids["0.025"].Rows[12].N != 2 {
+		t.Fatal(g.Rows)
 	}
 }
 

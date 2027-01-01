@@ -9,11 +9,71 @@ import (
 )
 
 type Summary struct {
-	N, Days                                        int
-	Up, Down, Mean, High, Low, Range, RV, Drawdown float64
-	Above                                          [3]float64
-	Baseline, Lift                                 *float64
-	CI, LiftCI                                     []float64
+	Volatility
+	Days                                int
+	Up, Down, Mean, High, Low, Drawdown float64
+	Baseline, Lift                      *float64
+	CI, LiftCI                          []float64
+}
+
+type Volatility struct {
+	N         int
+	Range, RV float64
+	Above     [3]float64
+}
+
+func (v *Volatility) add(o Outcome) {
+	v.N++
+	v.Range += o.High - o.Low
+	v.RV += o.RV
+	for i, threshold := range [...]float64{0.5, 1, 2} {
+		if o.High-o.Low > threshold {
+			v.Above[i]++
+		}
+	}
+}
+
+func (v *Volatility) normalize() {
+	if v.N == 0 {
+		return
+	}
+	n := float64(v.N)
+	v.Range /= n
+	v.RV /= n
+	for i := range v.Above {
+		v.Above[i] *= 100 / n
+	}
+}
+
+type VolatilityGrid struct {
+	Levels []float64
+	Rows   []Volatility
+}
+
+// Subdivide the dense centre in integer thousandths so exact boundary
+// observations stay in the same bin at every resolution. Keep the original
+// 0.20 grid available for direct comparisons with the return heatmap.
+func volatilityGrids(samples []Outcome) map[string]VolatilityGrid {
+	grids := make(map[string]VolatilityGrid, 4)
+	for label, step := range map[string]int{"0.025": 25, "0.05": 50, "0.10": 100, "0.20": 200} {
+		levels := Levels[:]
+		if step < 200 {
+			levels = []float64{-.4, -.3}
+			for i := -200; i <= 200; i += step {
+				levels = append(levels, float64(i)/1000)
+			}
+			levels = append(levels, .3, .4)
+		}
+		rows := make([]Volatility, len(levels)+1)
+		for _, o := range samples {
+			rows[bin(o.Gamma, levels)].add(o)
+		}
+		for i := range rows {
+			rows[i].normalize()
+		}
+		grids[label] = VolatilityGrid{Levels: levels, Rows: rows}
+	}
+	return grids
 }
 
 type counts struct{ n, up int }
@@ -28,8 +88,8 @@ func (c counts) rate() float64 { return 100 * float64(c.up) / float64(c.n) }
 func day(ms int64) int64       { return (ms + 8*3600000) / 86400000 }
 
 func summarize(group, baseline []Outcome) Summary {
-	s := Summary{N: len(group)}
-	if s.N == 0 {
+	var s Summary
+	if len(group) == 0 {
 		return s
 	}
 	days := map[int64]int{}
@@ -54,13 +114,8 @@ func summarize(group, baseline []Outcome) Summary {
 		s.Mean += o.Return
 		s.High += o.High
 		s.Low += o.Low
-		s.RV += o.RV
+		s.Volatility.add(o)
 		s.Drawdown += o.Drawdown
-		for i, x := range []float64{0.5, 1, 2} {
-			if o.High-o.Low > x {
-				s.Above[i]++
-			}
-		}
 	}
 	s.Days = len(days)
 	n := float64(s.N)
@@ -69,12 +124,8 @@ func summarize(group, baseline []Outcome) Summary {
 	s.Mean /= n
 	s.High /= n
 	s.Low /= n
-	s.Range = s.High - s.Low
-	s.RV /= n
+	s.Volatility.normalize()
 	s.Drawdown /= n
-	for i := range s.Above {
-		s.Above[i] *= 100 / n
-	}
 	var total counts
 	for _, o := range baseline {
 		total.add(o)

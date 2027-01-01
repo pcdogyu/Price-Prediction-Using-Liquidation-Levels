@@ -141,6 +141,7 @@ type Report struct {
 	Base                                       Summary
 	CurrentBin                                 int
 	Heat, Matrix                               [][]Summary
+	Volatility                                 map[string]VolatilityGrid
 	Joint                                      []Summary
 	Events                                     []Event
 	Cross                                      [2]Summary
@@ -330,6 +331,7 @@ func (s *Series) Analyze(h int) Report {
 		}
 	}
 	r.Base = summarize(selected, nil)
+	r.Volatility = volatilityGrids(selected)
 	var joint [4][]Outcome
 	var paired, withDelta []Outcome
 	cells := make([][][]Outcome, n)

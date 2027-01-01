@@ -17,7 +17,7 @@
   const table = (cols,rows) => '<table><thead><tr>'+cols.map(c=>'<th scope="col">'+c+'</th>').join('')+'</tr></thead><tbody>'+
     rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
   const level = (r,i) => (r.Levels[i-1]??-1)+' ～ '+(r.Levels[i]??1);
-  const state = {modes:'BTC',directions:'BTC',ranges:'30d',
+  const state = {modes:'BTC',directions:'BTC',ranges:'30d',precision:'0.05',
     layout:$('layout').querySelector('[aria-pressed=true]').value,links:{split:true,combined:false}};
   let data, page=0, controller;
   let view=null,drag=null,frame=0;
@@ -29,7 +29,7 @@
   }
   $('from').value=date(now-6*dayMs).slice(0,10);
   $('to').value=today;
-  function controls(id,items,label=x=>x){
+  function controls(id,items,label=x=>x,onChange=load){
     const rail=$(id);
     rail.innerHTML='<span>'+rail.getAttribute('aria-label')+'</span>';
     for (const x of items){
@@ -40,14 +40,13 @@
       b.onclick=()=>{
         state[id]=x;
         rail.querySelectorAll(':scope > button').forEach(v=>v.setAttribute('aria-pressed',b===v));
-        $('directions').hidden=state.modes!=='双币关联';
-        $('dates').hidden=state.ranges!=='自定义';
-        load(b);
+        onChange(b);
       };
       rail.append(b);
     }
   }
   controls('modes',['BTC','ETH','双币关联']);
+  controls('precision',['0.025','0.05','0.10','0.20'],undefined,renderVolatility);
   $('modes').lastElementChild.before($('layout'));
   const layouts=$('layout').querySelectorAll('button');
   for(const b of layouts){
@@ -64,6 +63,8 @@
   $('dates').onsubmit=e=>{e.preventDefault();load(e.submitter)};
   $('refresh').onclick=()=>load($('refresh'));
   async function load(button){
+    $('directions').hidden=state.modes!=='双币关联';
+    $('dates').hidden=state.ranges!=='自定义';
     controller?.abort();
     const ctl=controller=new AbortController();
     const dual=state.modes==='双币关联';
@@ -148,6 +149,37 @@
     return metric(label,mode,'币安净 GEX <b title="'+detail+'">'+amount+'</b>',tone(net));
   }
 
+  function sampleCount(n){
+    const [tier,hint,range]=!n?['empty-bin','','无']:
+      n<10?['small','仅观察','不足 10 个']:n<30?['caution','谨慎参考','10–29 个']:
+      n<100?['normal','常规','30–99 个']:['large','重点关注','至少 100 个'];
+    return '<span class="vol-count '+tier+'" title="'+range+'样本">'+n+'<small>'+hint+'</small></span>';
+  }
+
+  function renderVolatility(){
+    const grid=data.Volatility[state.precision];
+    const scope=state.precision==='0.20'?'沿用原区间':'±0.2 内细分';
+    $('gridNote').textContent=scope+' · 共 '+data.Base.N+' 个样本 · 不足 10 个不着色';
+    const cols=['Gamma 区间','样本','平均振幅','平均 RV','振幅 > 0.5%','振幅 > 1%','振幅 > 2%'];
+    const rows=grid.Rows.map((v,i)=>({
+      label:level(grid,i), n:v.N, values:[v.Range,v.RV,...v.Above]
+    })).reverse();
+    const eligible=rows.filter(r=>r.n>=10);
+    const peaks=cols.slice(2).map((_,j)=>Math.max(0,...eligible.map(r=>r.values[j])));
+    const vol=$('vol');
+    vol.innerHTML=table(cols,rows.map(({label,n,values})=>[
+      label,sampleCount(n),...values.map(x=>n?pct(x):'—')
+    ]));
+    const body=vol.querySelector('tbody');
+    rows.forEach(({n,values},i)=>{
+      const row=body.rows[i];
+      if(n<10){row.className='vol-small';return}
+      values.forEach((x,j)=>{
+        if(x>0&&peaks[j])row.cells[j+2].style.setProperty('--intensity',32*x/peaks[j]+'%');
+      });
+    });
+  }
+
   function render(r){
     const col=r.Horizons.indexOf(r.Horizon),s=r.Heat[r.CurrentBin]?.[col];
     const history=state.ranges==='自定义'&&$('to').value<today;
@@ -176,8 +208,7 @@
     changeNames.push('≥ '+r.Changes.at(-1));
     const change=r.Delta==null?2:r.Changes.filter(x=>r.Delta>=x).length;
     heatmap('matrix',r,changeNames,r.Matrix,change);
-    $('vol').innerHTML=table(['Gamma 区间','样本','平均振幅','平均 RV','振幅 > 0.5%','振幅 > 1%','振幅 > 2%'],
-      r.Heat.map((row,i)=>{const v=row[col];return [level(r,i),v.N,cell(v,'Range'),cell(v,'RV'),...v.Above.map(n=>v.N?pct(n):'—')]}).reverse());
+    renderVolatility();
     $('cross').innerHTML='<div class="detail">'+r.Cross.map((v,i)=>'<div><span>'+(i?'下穿':'上穿')+' '+v.N+' 次</span>顺向率 '+cell(v,i?'Down':'Up')+'</div>').join('')+'</div>';
     $('test').innerHTML=table(['事件','样本','上涨率','平均收益','相对基准提升','95% 提升区间（百分点）','探索性判断'],r.Cross.map((v,i)=>{
       const bounds=v.LiftCI;

@@ -44,7 +44,12 @@
 <section class="surface"><h2>领先与滞后</h2><p class="note">5 分钟 Gamma 变化与 5 分钟收益 · 正偏移表示 Gamma 领先</p><div class="chart" id="lags"></div><p id="lagNote" class="note"></p></section>
 </div>
 <section class="surface"><div class="gs-head"><h2>Gamma 与变化速度</h2><span>行代表当前值 · 列代表近 15 分钟变化量 · 格内为上涨概率</span></div><div id="matrix"></div></section>
-<section class="surface"><div class="gs-head"><h2>未来波动率与振幅</h2><span>振幅为区间高低价差 ÷ 入场价 · RV 为未年化已实现波动率</span></div><div id="vol" class="scroll"></div></section>
+<section class="surface">
+<div class="gs-head"><h2>未来波动率与振幅</h2><div class="rail" id="precision" role="group" aria-label="网格精度"></div></div>
+<div class="gs-head note"><span id="gridNote"></span><span class="vol-scale">同列比较　低<i aria-hidden="true"></i>高</span></div>
+<div id="vol" class="scroll"></div>
+<p class="note">振幅为区间高低价差 ÷ 入场价 · RV 为未年化已实现波动率。样本量提示仅供参考，不代表统计显著性。</p>
+</section>
 <section class="surface"><div class="gs-head"><h2>近 30 天滚动预测能力</h2><span>逐日回看最多 7 天已结束的样本 · 仅使用选定范围</span></div><div class="chart" id="rolling"></div></section>
 <section class="surface"><div class="gs-head"><h2>穿轴事件与统计显著性</h2><label>方向 <select id="eventFilter"><option value="all">全部</option><option value="up">上穿</option><option value="down">下穿</option></select></label></div>
 <div id="test" class="scroll"></div><div id="events" class="scroll"></div>
