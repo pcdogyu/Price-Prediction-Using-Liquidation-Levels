@@ -53,12 +53,37 @@ func TestMakerPageCrossingsPerSymbol(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, e := report.Assets[0].Crossings, report.Assets[1].Crossings
+		for _, asset := range report.Assets {
+			count := 0
+			for _, bar := range asset.Bars {
+				for _, event := range bar.Crosses {
+					if event.At <= bar.Start || event.At > bar.Start+bar.Minutes*minuteMS {
+						t.Fatalf("misplaced crossing: %+v", bar)
+					}
+					count++
+				}
+			}
+			if span == 43200 && count != 2 || span != 43200 && count != 0 {
+				t.Fatalf("%s %d minutes: got %d crossings", asset.Coin, span, count)
+			}
+		}
 		if b.Minutes != 4320 || len(b.Events) != 1 || b.Events[0].At != end.AddDate(0, 0, -2).UnixMilli() {
 			t.Fatal("BTC should stop at three days", b)
 		}
 		if e.Minutes != 10080 || len(e.Events) != 1 || e.Events[0].At != end.AddDate(0, 0, -5).UnixMilli() || e.Compared != 2 || e.Current == nil || e.Current.Price != 98 {
 			t.Fatal("ETH fallback lost the current price or window", e)
 		}
+	}
+}
+
+func TestAddTrendCrosses(t *testing.T) {
+	bars := []MakerFlow{{Start: 0, Minutes: 5}, {Start: 5 * minuteMS, Minutes: 5}}
+	addTrendCrosses(bars, []MakerCross{
+		{At: 0}, {At: minuteMS, Direction: 1}, {At: 5 * minuteMS, Direction: -1},
+		{At: 10 * minuteMS, Direction: 1}, {At: 11 * minuteMS},
+	})
+	if len(bars[0].Crosses) != 2 || bars[0].Crosses[1].Direction != -1 || len(bars[1].Crosses) != 1 || bars[1].Crosses[0].At != 10*minuteMS {
+		t.Fatal(bars)
 	}
 }
 

@@ -21,7 +21,8 @@ func TestMakerUnderlyingPrice(t *testing.T) {
 	const symbol = "BTCUSDT"
 	sample := time.Now().UTC().Truncate(time.Minute).Add(-time.Minute)
 	const spot = 49421.05
-	if err := st.SaveGamma(ctx, domain.GammaView{Symbol: symbol, State: "ok", Time: sample, SpotPrice: spot, NetGEXUSD: -123}); err != nil {
+	flip := 49617.83
+	if err := st.SaveGamma(ctx, domain.GammaView{Symbol: symbol, State: "ok", Time: sample, SpotPrice: spot, NetGEXUSD: -123, GammaFlip: &flip, FlipState: "ok"}); err != nil {
 		t.Fatal(err)
 	}
 	chain, _, err := st.MakerSnapshot(ctx, symbol, sample)
@@ -38,6 +39,10 @@ func TestMakerUnderlyingPrice(t *testing.T) {
 		want := bar.Start >= first.UnixMilli() && bar.Start+minuteMS <= sample.Add(15*time.Minute).UnixMilli()
 		if want != (bar.Spot != nil) || want && (*bar.Spot != spot || bar.SpotTime != sample.UnixMilli()) {
 			t.Fatalf("incorrect index price at %d: %+v", bar.Start, bar)
+		}
+		wantFlip := want && !sample.Before(optionSettlement(time.UnixMilli(bar.Start+minuteMS)))
+		if wantFlip != (bar.Flip != nil) || wantFlip && *bar.Flip != flip {
+			t.Fatalf("incorrect Flip at %d: %+v", bar.Start, bar)
 		}
 		if (bar.Net != nil) != (bar.Start == first.UnixMilli()) {
 			t.Fatal("price carry-forward changed GEX coverage")

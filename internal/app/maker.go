@@ -19,8 +19,10 @@ const minuteMS = domain.GEXMinuteMS
 var makerPeriods = []int64{5, 15, 60, 240, 720, 1440, 4320, 10080, 20160, 43200}
 
 type MakerFlow struct {
-	Spot                                                                *float64 `json:"Spot,omitempty"`
-	SpotTime                                                            int64    `json:"SpotTime,omitempty"`
+	Spot                                                                *float64     `json:"Spot,omitempty"`
+	SpotTime                                                            int64        `json:"SpotTime,omitempty"`
+	Flip                                                                *float64     `json:"Flip,omitempty"`
+	Crosses                                                             []MakerCross `json:"Crosses,omitempty"`
 	Start, Minutes                                                      int64
 	Net, Change, Position, Trade, Buy, Sell, Premium, Volume, VolumePCR *float64
 	Coverage, Expired                                                   int
@@ -234,15 +236,23 @@ func (s *Service) makerAsset(ctx context.Context, sym string, cutoff time.Time, 
 	if err != nil {
 		return a, err
 	}
-	price := curve[-1]
+	price, level := curve[-1], curve[-1]
 	for t := from; t < end; t += step * minuteMS {
-		f := makerFlow(rows, t+step*minuteMS, step)
+		barEnd := t + step*minuteMS
+		f := makerFlow(rows, barEnd, step)
 		point := curve[(t-from)/(step*minuteMS)]
 		if point.Spot != nil {
 			price = point
 		}
-		if price.Spot != nil && t+step*minuteMS-price.SpotTime <= domain.GammaFlipSnapshotMaxAge.Milliseconds() {
+		if price.Spot != nil && barEnd-price.SpotTime <= domain.GammaFlipSnapshotMaxAge.Milliseconds() {
 			f.Spot, f.SpotTime = price.Spot, price.SpotTime
+		}
+		if point.SnapshotTime != 0 {
+			level = point
+		}
+		if level.Flip != nil && barEnd-level.SnapshotTime <= domain.GammaFlipSnapshotMaxAge.Milliseconds() &&
+			level.SnapshotTime >= optionSettlement(time.UnixMilli(barEnd)).UnixMilli() {
+			f.Flip = level.Flip
 		}
 		if f.Net == nil && point.Net != nil {
 			f.Net = point.Net
@@ -254,6 +264,17 @@ func (s *Service) makerAsset(ctx context.Context, sym string, cutoff time.Time, 
 		}
 		a.Bars = append(a.Bars, f)
 	}
+	// The table has its own 3/7-day window. Only replay the older portion
+	// for longer charts; never extend the table or the notification window.
+	historyFrom := end - a.Crossings.Minutes*minuteMS
+	if from < historyFrom {
+		older, err := s.makerCrossHistory(ctx, sym, time.UnixMilli(from).UTC(), time.UnixMilli(historyFrom).UTC())
+		if err != nil {
+			return a, err
+		}
+		addTrendCrosses(a.Bars, older.Events)
+	}
+	addTrendCrosses(a.Bars, a.Crossings.Events)
 	return a, nil
 }
 

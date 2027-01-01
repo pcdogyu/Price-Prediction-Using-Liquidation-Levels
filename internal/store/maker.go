@@ -100,12 +100,12 @@ func (s *Store) MakerMinutes(ctx context.Context, sym string, from, to int64) ([
 }
 
 type MakerCurvePoint struct {
-	Net, Spot *float64
-	SpotTime  int64
+	Net, Spot, Flip        *float64
+	SpotTime, SnapshotTime int64
 }
 
-// Bucket by collection completion, retaining the last pre-window index price
-// in bucket -1. Only prices can carry forward between bars.
+// Bucket by collection completion, retaining the last pre-window prices
+// in bucket -1. An incomplete chain explicitly invalidates the previous Flip.
 func (s *Store) MakerCurve(ctx context.Context, sym string, from, to, step int64) (map[int64]MakerCurvePoint, error) {
 	rows, err := s.options().QueryContext(ctx, `SELECT g.ts,coalesce(c.payload,g.payload) FROM gamma_flip_history g LEFT JOIN option_chain_history c USING(symbol,ts) WHERE g.symbol=? AND g.ts>=? AND g.ts<? ORDER BY g.ts`, sym, from-domain.GammaFlipSnapshotMaxAge.Milliseconds(), to)
 	if err != nil {
@@ -120,10 +120,12 @@ func (s *Store) MakerCurve(ctx context.Context, sym string, from, to, step int64
 			return nil, err
 		}
 		var v struct {
-			State    string
-			Observed time.Time `json:"observed_at"`
-			Net      *float64  `json:"gamma_value"`
-			Spot     *float64  `json:"spot_price"`
+			State     string
+			Observed  time.Time `json:"observed_at"`
+			Net       *float64  `json:"gamma_value"`
+			Spot      *float64  `json:"spot_price"`
+			Flip      *float64  `json:"gamma_flip"`
+			FlipState string    `json:"flip_state"`
 		}
 		if err = json.Unmarshal(raw, &v); err != nil {
 			return nil, err
@@ -140,6 +142,10 @@ func (s *Store) MakerCurve(ctx context.Context, sym string, from, to, step int64
 			bucket = (t - from) / step
 		}
 		p := out[bucket]
+		p.SnapshotTime, p.Flip = ts, nil
+		if v.State == "ok" && v.FlipState == "ok" && v.Flip != nil && *v.Flip > 0 {
+			p.Flip = v.Flip
+		}
 		if bucket >= 0 && v.State == "ok" && v.Net != nil {
 			p.Net = v.Net
 		}

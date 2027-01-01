@@ -24,6 +24,21 @@ type MakerCrossHistory struct {
 	Minutes  int64
 }
 
+// A close precisely on a bar boundary belongs to the interval just ended.
+func addTrendCrosses(bars []MakerFlow, events []MakerCross) {
+	if len(bars) == 0 || bars[0].Minutes <= 0 {
+		return
+	}
+	start, step := bars[0].Start, bars[0].Minutes*minuteMS
+	for _, e := range events {
+		if e.At <= start || e.At > start+int64(len(bars))*step {
+			continue
+		}
+		i := (e.At - start - 1) / step
+		bars[i].Crosses = append(bars[i].Crosses, e)
+	}
+}
+
 // Keep each symbol's history independent of the chart span and the notification poll.
 func (s *Service) makerPageCrossings(ctx context.Context, symbol string, end time.Time) (MakerCrossHistory, error) {
 	start := end.Add(-3 * 24 * time.Hour)
