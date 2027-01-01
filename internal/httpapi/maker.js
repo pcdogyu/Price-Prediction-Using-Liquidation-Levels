@@ -11,7 +11,7 @@
   const tone = v => v>0?'up':v<0?'down':'';
   const detail = v => '<b class="'+tone(v)+'" title="'+fmt(v,6)+'">'+signed(v)+'</b>';
   const period = m => m>1440?m/1440+'天':m>=60?m/60+'小时':m+'分钟';
-  const metric = (k,v) => '<div><dt>'+k+'</dt><dd>'+v+'</dd></div>';
+  const metric = (k,v,cls) => '<div'+(cls?' class="'+cls+'"':'')+'><dt>'+k+'</dt><dd>'+v+'</dd></div>';
   const labels = {Change:'净 GEX 变化',Position:'持仓 GEX',Trade:'成交 GEX'};
   const modes = {BTC:'Change',ETH:'Change'}, pain = {};
   let report, timer, controller, focusHash=true;
@@ -36,6 +36,17 @@
     if(above!==1 && above!==-1)return fmt(a.Flip)+'<small class="mm-flip">两侧方向未知</small>';
     const side=(label,sign)=>'<span>'+label+' <b class="'+tone(sign)+'">'+(sign>0?'磁吸效应':'波动放大')+'</b></span>';
     return fmt(a.Flip)+'<small class="mm-flip">'+side('上方',above)+side('下方',-above)+'</small>';
+  }
+
+  function flipRegime(a) {
+    const label=$('at').value?'回看时效应':'当前效应';
+    if(a.Index.State!=='ok'||!num(a.Spot)||!num(a.Flip)||a.Spot<=0||a.Flip<=0)return metric(label,'—','mm-regime');
+    const side=Math.sign(a.Spot-a.Flip);
+    if(!side)return metric(label,'位于翻转点','mm-regime');
+    // Older snapshots lack the repriced side sign but retain net GEX at the index price.
+    const sign=Math.abs(a.FlipAboveSign)===1?side*a.FlipAboveSign:Math.sign(a.Index.NetGEXUSD);
+    const value=sign>0?'磁吸效应':sign<0?'追涨杀跌':'方向未知';
+    return metric(label+' · Flip '+(side>0?'上方':'下方'),'<strong class="'+tone(sign)+'">'+value+'</strong>','mm-regime');
   }
 
   const effect=e=>'<strong class="'+tone(e.Effect)+'">'+(e.Effect>0?'磁吸效应':e.Effect<0?'波动放大':'方向未知')+'</strong>';
@@ -69,7 +80,8 @@
       '<header class="mm-head"><div class="mm-title"><h2>'+id+'</h2><span class="mm-price">'+fmt(a.Spot)+'</span><small>指数价 · USDT</small></div>'+
       '<div class="mm-index"><small>做市商指数 · 估算</small><strong class="'+tone(net)+'">'+mode+'</strong><small>净 GEX</small>'+detail(net)+'<small>'+stamp(a.Index.Time)+'</small></div></header>'+
       '<dl class="mm-grid">'+metric('正 GEX · Call',detail(a.Positive))+metric('负 GEX · Put',detail(a.Negative))+metric('Gamma 翻转点',flipMetric(a))+metric('Gamma 墙',fmt(a.Wall))+metric('看涨墙',fmt(a.CallWall))+metric('看跌墙',fmt(a.PutWall))+
-      metric('持仓量 · '+id,compact(a.OI))+metric('持仓变化 · 24h',detail(a.OIChange))+metric('持仓 Put/Call',fmt(a.PCR,3))+metric('平值 IV · 24h',num(a.IV)?fmt(a.IV*100)+'%':'—')+metric('预计波幅 · 24h',num(a.Move)?'±'+fmt(a.Move):'—')+metric('最大痛点'+picker,'<span class="pain">'+fmt(a.Pain?.[pain[id]])+'</span>')+'</dl>'+
+      metric('持仓量 · '+id,compact(a.OI))+metric('持仓 Put/Call',fmt(a.PCR,3))+flipRegime(a)+
+      metric('平值 IV · 24h',num(a.IV)?fmt(a.IV*100)+'%':'—')+metric('预计波幅 · 24h',num(a.Move)?'±'+fmt(a.Move):'—')+metric('最大痛点'+picker,'<span class="pain">'+fmt(a.Pain?.[pain[id]])+'</span>','mm-pain')+'</dl>'+
       '<div class="mm-main"><div><div class="mm-sub"><h3>多周期流向</h3>'+
       '<small class="flow-key"><span class="up">← 净流入</span><span class="down">净流出 →</span></small>'+
       '<select class="mode" aria-label="'+id+' GEX 口径">'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(modes[id]===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
