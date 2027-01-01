@@ -49,6 +49,19 @@ func TestMakerCrosses(t *testing.T) {
 	if check(q).Events[0].Effect != 0 {
 		t.Fatal("inferred legacy direction")
 	}
+	q.SpotPrice, q.GammaValue = 99, 500
+	h = check(q)
+	if !h.Events[0].Inferred || h.Events[0].Effect != -1 || h.Events[1].Effect != 1 || !h.Current.Inferred {
+		t.Fatal("incorrect inference from a positive exposure below the nearest flip")
+	}
+	q.SpotPrice = 101
+	if check(q).Events[0].Effect != 1 {
+		t.Fatal("incorrect inference above flip")
+	}
+	q.SpotPrice = level
+	if check(q).Events[0].Effect != 0 {
+		t.Fatal("ambiguous spot at flip")
+	}
 	q.Time = start.Add(-16 * time.Minute)
 	if check(q).Compared != 0 {
 		t.Fatal("stale snapshot")

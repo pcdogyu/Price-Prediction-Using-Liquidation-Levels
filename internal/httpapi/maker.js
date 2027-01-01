@@ -38,20 +38,21 @@
     return fmt(a.Flip)+'<small class="mm-flip">'+side('上方',above)+side('下方',-above)+'</small>';
   }
 
-  const effect=sign=>'<strong class="'+tone(sign)+'">'+(sign>0?'磁吸效应':sign<0?'波动放大':'方向未知')+'</strong>';
+  const effect=e=>'<strong class="'+tone(e.Effect)+'">'+(e.Effect>0?'磁吸效应':e.Effect<0?'波动放大':'方向未知')+'</strong>'+
+    (e.Inferred?' <span class="unit dim">推算</span>':'');
   function crossingHistory(a) {
     const h=a.Crossings, events=h?.Events||[], c=h?.Current;
     const now=$('at').value?'回看时':'当前';
     const status=c?'<span>'+now+'收盘价 <b>'+fmt(c.Price)+'</b></span><span>'+(c.Direction>0?'高于':c.Direction<0?'低于':'等于')+' Flip '+fmt(c.Flip)+'</span>'+
-      (c.Direction?effect(c.Effect):''):'暂无有效价格或 Flip';
+      (c.Direction?effect(c):''):'暂无有效价格或 Flip';
     const head='<details class="crossings"><summary>价格穿越 Gamma Flip 历史 <small><span>'+period(+$('span').value)+'内 '+events.length+' 次</span>'+status+'</small></summary>'+
-      '<p>按币安 1 分钟收盘价确认，时间为北京时间。有效对比 '+(h?.Compared||0)+' 分钟。旧快照缺少方向时，穿越后效应显示未知。</p>';
+      '<p>按币安 1 分钟收盘价确认，时间为北京时间。有效对比 '+(h?.Compared||0)+' 分钟。标注“推算”的效应根据当时的指数价、最近的 Flip 和净 GEX 正负估计。</p>';
     if(!events.length)return head+'<p class="empty">'+(h?.Compared?'所选范围内未确认穿越。':'所选范围缺少连续收盘价或有效 Flip 快照。')+'</p></details>';
     return head+'<div class="mm-scroll mm-history"><table><thead><tr><th>确认时间</th><th>方向</th><th>Flip 价 <span class="unit">USDT</span></th><th>收盘价 <span class="unit">USDT</span></th><th>穿越后效应</th></tr></thead><tbody>'+
       events.slice().reverse().map(e=>{
         const t=stamp(e.At);
         return '<tr><td>'+t.slice(0,10)+' <time>'+t.slice(11)+'</time></td><td class="'+tone(e.Direction)+'">'+(e.Direction>0?'↑ 上穿':'↓ 下穿')+
-          '</td><td title="'+fmt(e.Flip,6)+'">'+fmt(e.Flip)+'</td><td title="'+fmt(e.Price,6)+'">'+fmt(e.Price)+'</td><td>'+effect(e.Effect)+'</td></tr>';
+          '</td><td title="'+fmt(e.Flip,6)+'">'+fmt(e.Flip)+'</td><td title="'+fmt(e.Price,6)+'">'+fmt(e.Price)+'</td><td>'+effect(e)+'</td></tr>';
       }).join('')+'</tbody></table></div></details>';
   }
 

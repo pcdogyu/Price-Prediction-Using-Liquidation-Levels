@@ -14,6 +14,7 @@ type MakerCross struct {
 	At                int64
 	Price, Flip       float64
 	Direction, Effect int
+	Inferred          bool
 }
 
 type MakerCrossHistory struct {
@@ -51,11 +52,18 @@ func makerSide(price, flip float64) int {
 	return 0
 }
 
-func makerEffect(p store.MakerFlipPoint, side int) int {
+func makerCrossAt(p store.MakerFlipPoint, at time.Time, price float64) MakerCross {
+	c := MakerCross{At: at.UnixMilli(), Price: price, Flip: *p.GammaFlip, Direction: makerSide(price, *p.GammaFlip)}
 	if p.FlipAboveSign == 1 || p.FlipAboveSign == -1 {
-		return p.FlipAboveSign * side
+		c.Effect = p.FlipAboveSign * c.Direction
+	} else if p.FlipAboveSign == 0 && p.SpotPrice > 0 {
+		// Legacy snapshots only contain the nearest root and the observed
+		// net exposure at spot. This proxy can differ from the repriced curve.
+		spotSide := makerSide(p.SpotPrice, c.Flip)
+		c.Effect = makerSide(p.GammaValue, 0) * spotSide * c.Direction
+		c.Inferred = c.Effect != 0
 	}
-	return 0
+	return c
 }
 
 // Use the same already published level for both closes. Repricing the chain
@@ -90,7 +98,7 @@ func makerCrosses(candles []domain.Candle, points []store.MakerFlipPoint, from, 
 		if after == 0 {
 			touchLevel, touchSide = flip, before
 		} else if before == -after && !c.Time.Before(from) {
-			h.Events = append(h.Events, MakerCross{At: at.UnixMilli(), Price: c.Close, Flip: flip, Direction: after, Effect: makerEffect(p, after)})
+			h.Events = append(h.Events, makerCrossAt(p, at, c.Close))
 		}
 	}
 	// The current regime uses the newest known flip, even if it changed
@@ -103,8 +111,8 @@ func makerCrosses(candles []domain.Candle, points []store.MakerFlipPoint, from, 
 	if len(candles) > 0 && flipAt(p, end) {
 		last := candles[len(candles)-1]
 		if last.Time.Add(time.Minute).Equal(end) && last.Close > 0 {
-			side := makerSide(last.Close, *p.GammaFlip)
-			h.Current = &MakerCross{At: end.UnixMilli(), Price: last.Close, Flip: *p.GammaFlip, Direction: side, Effect: makerEffect(p, side)}
+			current := makerCrossAt(p, end, last.Close)
+			h.Current = &current
 		}
 	}
 	return h
