@@ -236,8 +236,9 @@
     const active=document.activeElement, parent=active?.closest('.mm-asset');
     const selector=parent&&active.className?'.'+active.className:parent&&active.tagName==='SUMMARY'?'.'+active.parentNode.className+' summary':null;
     report=data;plots.disconnect();
-    $('assets').innerHTML=data.Assets.map(asset).join('');
-    for(const a of data.Assets){
+    const assets=[...data.Assets].sort((a,b)=>Number(b.Coin==='ETH')-Number(a.Coin==='ETH'));
+    $('assets').innerHTML=assets.map(asset).join('');
+    for(const a of assets){
       const root=$(a.Coin),find=s=>root.querySelector(s);
       for(const c of root.querySelectorAll('canvas')){
         c.redraw=()=>draw(c,a);plots.observe(c);
