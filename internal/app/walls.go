@@ -48,6 +48,7 @@ func (s *Service) startDashboard(ctx context.Context) {
 	}
 	go s.marketInfoLoop(ctx)
 	go s.gammaLoop(ctx)
+	go s.makerTelegramLoop(ctx)
 	if !s.cfg.DisableBinanceGEX {
 		go s.gexLoop(ctx)
 		go s.makerBackfill(ctx)

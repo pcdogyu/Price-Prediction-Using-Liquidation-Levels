@@ -886,6 +886,9 @@ func (s *Store) DeleteAuthUser(ctx context.Context, username string) error {
 	if _, err = tx.ExecContext(ctx, `DELETE FROM auth_users WHERE username=?`, username); err != nil {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM maker_telegram WHERE username=?`, username); err != nil {
+		return err
+	}
 	if (s.authDB == nil || s.authDB == s.db) && (s.settingsDB == nil || s.settingsDB == s.db) {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM user_theme WHERE username=?`, username); err != nil {
 			return err

@@ -28,6 +28,7 @@ type MakerAsset struct {
 	Coin                                                                                 string
 	Index                                                                                gammastats.MarketMakerIndex
 	FlipAboveSign                                                                        int
+	Crossings                                                                            MakerCrossHistory
 	Spot, Positive, Negative, Flip, Wall, CallWall, PutWall, OI, OIChange, PCR, IV, Move *float64
 	Levels                                                                               []domain.GammaLevel
 	Expiries                                                                             []domain.GammaExpiry
@@ -223,6 +224,10 @@ func (s *Service) makerAsset(ctx context.Context, sym string, cutoff time.Time, 
 		a.Windows = append(a.Windows, f)
 	}
 	from := end - span*minuteMS
+	a.Crossings, err = s.makerCrossHistory(ctx, sym, time.UnixMilli(from).UTC(), time.UnixMilli(end).UTC())
+	if err != nil {
+		return a, err
+	}
 	curve, err := s.store.MakerCurve(ctx, sym, from, end, step*minuteMS)
 	if err != nil {
 		return a, err

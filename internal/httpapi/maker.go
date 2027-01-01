@@ -2,11 +2,16 @@ package httpapi
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/app"
 )
 
 //go:embed maker.html
@@ -45,4 +50,49 @@ func (s *Server) maker(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, report)
+}
+
+func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	user, ok := s.unifiedUser(r)
+	if !ok || user == "" {
+		problem(w, 401, errors.New("请先登录"))
+		return
+	}
+	ctx := r.Context()
+	var err error
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPost:
+		var in struct {
+			Token  string `json:"token"`
+			ChatID string `json:"chat_id"`
+		}
+		kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+		dec.DisallowUnknownFields()
+		if kind != "application/json" || dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+			problem(w, 400, app.ErrMakerSettings)
+			return
+		}
+		err = s.svc.SaveMakerTelegram(ctx, user, in.Token, in.ChatID)
+	case http.MethodDelete:
+		err = s.svc.DeleteMakerTelegram(ctx, user)
+	default:
+		w.Header().Set("Allow", "GET, POST, DELETE")
+		w.WriteHeader(405)
+		return
+	}
+	if errors.Is(err, app.ErrMakerSettings) {
+		problem(w, 400, app.ErrMakerSettings)
+		return
+	}
+	if err == nil {
+		v, readErr := s.svc.MakerTelegram(ctx, user)
+		if readErr == nil {
+			writeJSON(w, 200, v)
+			return
+		}
+	}
+	problem(w, 503, errors.New("通知设置暂时不可用"))
 }

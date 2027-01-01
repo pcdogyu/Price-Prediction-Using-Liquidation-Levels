@@ -56,5 +56,21 @@
 .mm .mm-history{max-height:300px;margin-top:8px}
 .mm .mm-method p{margin:10px 0;line-height:1.8}
 .mm .mm-history th{position:sticky;top:0;background:var(--panel)}
+.mm .crossings summary small{display:inline-flex;gap:4px 12px;align-items:baseline;flex-wrap:wrap}
+.mm .crossings summary b{color:var(--text);font-weight:600}
+.mm .crossings .mm-history{max-height:252px}
+.mm .crossings time{font-variant-numeric:tabular-nums}
+.mm .crossings .empty{padding-top:10px}
+.mm-telegram form{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin:16px 0 10px}
+.mm-telegram label{display:grid;gap:6px;flex:1 1 240px;min-width:0}
+.mm-telegram input{width:100%;min-width:0}
+.mm-telegram button,.mm-telegram input{min-height:38px}
+.mm-telegram #tg-save{background:var(--buy);border-color:var(--buy);color:var(--bg);font-weight:650}
+@media(max-width:720px){
+  .mm .crossings summary small{display:flex;margin:5px 0 0}
+  .mm .crossings :is(td,th){font-size:12px;padding:8px 3px}
+  .mm .crossings :is(time,.unit){display:block}
+  .mm .crossings .unit{color:var(--muted);font-size:11px}
+}
 @media(max-width:1120px){.mm-main{grid-template-columns:1fr}.mm-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.mm .mm-main canvas{height:330px}}
 @media(max-width:720px){.mm .page-heading{align-items:start}.mm .mm-actions{gap:8px}.mm-actions label{order:4;width:100%}.mm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.mm-head,.mm-grid,.mm-main,.mm-asset details,.mm-method{padding:12px}.mm-grid dd{font-size:15px}.mm-title,.mm-index{gap:8px}.mm-dist{grid-template-columns:1fr}.mm .mm-price{font-size:18px}.mm :is(td,th){padding:8px 5px}.mm summary small{display:block;margin:4px 0}.mm .mm-main canvas{height:355px}.mm-top{gap:5px}.mm .mm-asset{scroll-margin-top:64px}}

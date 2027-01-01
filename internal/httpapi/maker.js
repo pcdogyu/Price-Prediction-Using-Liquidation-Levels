@@ -38,6 +38,23 @@
     return fmt(a.Flip)+'<small class="mm-flip">'+side('上方',above)+side('下方',-above)+'</small>';
   }
 
+  const effect=sign=>'<strong class="'+tone(sign)+'">'+(sign>0?'磁吸效应':sign<0?'波动放大':'方向未知')+'</strong>';
+  function crossingHistory(a) {
+    const h=a.Crossings, events=h?.Events||[], c=h?.Current;
+    const now=$('at').value?'回看时':'当前';
+    const status=c?'<span>'+now+'收盘价 <b>'+fmt(c.Price)+'</b></span><span>'+(c.Direction>0?'高于':c.Direction<0?'低于':'等于')+' Flip '+fmt(c.Flip)+'</span>'+
+      (c.Direction?effect(c.Effect):''):'暂无有效价格或 Flip';
+    const head='<details class="crossings"><summary>价格穿越 Gamma Flip 历史 <small><span>'+period(+$('span').value)+'内 '+events.length+' 次</span>'+status+'</small></summary>'+
+      '<p>按币安 1 分钟收盘价确认，时间为北京时间。有效对比 '+(h?.Compared||0)+' 分钟。旧快照缺少方向时，穿越后效应显示未知。</p>';
+    if(!events.length)return head+'<p class="empty">'+(h?.Compared?'所选范围内未确认穿越。':'所选范围缺少连续收盘价或有效 Flip 快照。')+'</p></details>';
+    return head+'<div class="mm-scroll mm-history"><table><thead><tr><th>确认时间</th><th>方向</th><th>Flip 价 <span class="unit">USDT</span></th><th>收盘价 <span class="unit">USDT</span></th><th>穿越后效应</th></tr></thead><tbody>'+
+      events.slice().reverse().map(e=>{
+        const t=stamp(e.At);
+        return '<tr><td>'+t.slice(0,10)+' <time>'+t.slice(11)+'</time></td><td class="'+tone(e.Direction)+'">'+(e.Direction>0?'↑ 上穿':'↓ 下穿')+
+          '</td><td title="'+fmt(e.Flip,6)+'">'+fmt(e.Flip)+'</td><td title="'+fmt(e.Price,6)+'">'+fmt(e.Price)+'</td><td>'+effect(e.Effect)+'</td></tr>';
+      }).join('')+'</tbody></table></div></details>';
+  }
+
   function asset(a) {
     const id=a.Coin, net=a.Index.NetGEXUSD, day=a.Windows[5], p=a.Progress;
     const mode=a.Index.State==='ok'?(net>0?'高抛低吸':net<0?'追涨杀跌':'中性'):({stale:'数据已过期',partial:'覆盖不全'}[a.Index.State]||'暂无数据');
@@ -56,6 +73,7 @@
       '<select class="mode" aria-label="'+id+' GEX 口径">'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(modes[id]===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
       '<div class="mm-scroll flows">'+table(a)+'</div><p class="mm-foot"><span>最近 1 分钟权利金 '+detail(a.Latest?.Premium)+'</span><span>24h 成交量 <b>'+compact(day.Volume)+' '+id+'</b></span><span>成交 Put/Call <b>'+fmt(day.VolumePCR,3)+'</b></span></p></div>'+
       '<div><div class="mm-sub"><h3>敞口与权利金</h3><small>每 '+period(report.Step)+' · '+a.Bars.filter(b=>num(b.Premium)).length+'/'+a.Bars.length+' 根权利金柱完整</small></div>'+figure('trend',id+' 净 GEX、GEX 变化和权利金净额')+'</div></div>'+
+      crossingHistory(a)+
       '<details class="distribution"><summary>行权价与到期日分布 <small>'+(a.Levels?.length||0)+' 个行权价 · '+(a.Expiries?.length||0)+' 个到期日</small></summary><div class="mm-dist">'+figure('strikes',id+' 按行权价的净 GEX')+figure('expiryPlot',id+' 按到期日的净 GEX')+'</div></details>'+
       '<details class="archive"><summary>365 天历史回补 <small>'+load+' · '+(a.Archive?.length||0)+' 天可查样本</small></summary>'+
       '<p>按 UTC 日汇总可查询合约，可能缺少已到期合约。样本单列，只有成交笔数核对一致的完整分钟才补入上表。'+(p.Updated?' 最近检查 '+stamp(p.Updated):'')+'</p><div class="mm-scroll mm-history"></div></details></section>';
@@ -132,6 +150,7 @@
 
   const plots=new ResizeObserver(entries=>entries.forEach(e=>e.target.redraw?.()));
   function render(data){
+    const first=!report;
     const opened=new Set([...document.querySelectorAll('.mm-asset details[open]')].map(d=>d.parentNode.id+d.className));
     const active=document.activeElement, parent=active?.closest('.mm-asset');
     const selector=parent&&active.className?'.'+active.className:parent&&active.tagName==='SUMMARY'?'.'+active.parentNode.className+' summary':null;
@@ -145,7 +164,7 @@
       find('.mode').onchange=e=>{modes[a.Coin]=e.target.value;find('.flows').innerHTML=table(a);find('.trend').redraw()};
       if(find('.expiry'))find('.expiry').onchange=e=>{pain[a.Coin]=e.target.value;find('.pain').textContent=fmt(a.Pain[e.target.value])};
       find('.archive').ontoggle=()=>{if(find('.archive').open)archive(a)};
-      for(const d of root.querySelectorAll('details'))d.open=opened.has(a.Coin+d.className);
+      for(const d of root.querySelectorAll('details'))d.open=(first&&d.className==='crossings')||opened.has(a.Coin+d.className);
       find('.distribution').ontoggle=()=>{if(find('.distribution').open){find('.strikes').redraw();find('.expiryPlot').redraw()}};
       if(find('.archive').open)archive(a);
     }
@@ -180,5 +199,49 @@
   $('span').onchange=$('reload').onclick=load;
   $('at').onchange=load;
   $('live').onclick=()=>{$('at').value='';history.replaceState(null,'',location.pathname+location.hash);load()};
+  async function telegram(method,button){
+    const form=$('tg-form'),state=$('tg-state'),token=$('tg-token'),chat=$('tg-chat');
+    if(form.hasAttribute('aria-busy'))return;
+    const read=method==='GET',saving=method==='POST';
+    form.setAttribute('aria-busy','true');
+    button.setAttribute('aria-busy','true');
+    for(const field of form.elements)field.disabled=true;
+    state.className='';
+    state.textContent=read?'正在读取设置…':saving?'正在保存…':'正在关闭…';
+    const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),12000);
+    try{
+      const opts={method,signal:ctrl.signal,cache:'no-store'};
+      if(saving){
+        opts.headers={'Content-Type':'application/json'};
+        opts.body=JSON.stringify({token:token.value.trim(),chat_id:chat.value.trim()});
+      }
+      const res=await fetch(base+'api/v1/market-maker/telegram',opts);
+      if(!res.ok)throw res.status;
+      const v=await res.json(),enabled=!!v.enabled_at;
+      chat.value=v.chat_id||'';
+      token.value='';
+      token.required=!enabled;
+      token.placeholder=enabled?'已保存，留空沿用原 Token':'输入机器人 Token';
+      $('tg-clear').hidden=!enabled;
+      $('tg-retry').hidden=true;
+      $('tg-save').textContent=enabled?'保存修改':'保存并启用';
+      const delivery={sent:'最近推送成功',failed:'最近推送失败，请检查设置和群组权限',sending:'最近一次推送尚未确认'}[v.delivery];
+      state.className=v.delivery==='failed'?'error':enabled?'up':'';
+      state.textContent=enabled?(saving?'已保存并启用':'已启用')+(delivery?' · '+stamp(v.attempt_at)+' '+delivery:''):read?'未启用':'已关闭并清除';
+    }catch(code){
+      state.className='error';
+      state.textContent=code===400?'请检查 Token 和群组 ID':code===401?'请先登录':(read?'读取':saving?'保存':'关闭')+'失败，请重试';
+      if(read)$('tg-retry').hidden=false;
+    }finally{
+      clearTimeout(timeout);
+      button.removeAttribute('aria-busy');
+      form.removeAttribute('aria-busy');
+      for(const field of form.elements)field.disabled=!$('tg-retry').hidden && field!==$('tg-retry');
+    }
+  }
+  $('tg-form').onsubmit=e=>{e.preventDefault();telegram('POST',$('tg-save'))};
+  $('tg-clear').onclick=()=>{if(confirm('关闭穿越通知并清除已保存的 Token 和群组 ID？'))telegram('DELETE',$('tg-clear'))};
+  $('tg-retry').onclick=()=>telegram('GET',$('tg-retry'));
+  telegram('GET',$('tg-retry'));
   load();
 })();

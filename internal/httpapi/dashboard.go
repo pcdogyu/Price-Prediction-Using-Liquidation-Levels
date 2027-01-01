@@ -126,6 +126,7 @@ func (s *Server) registerDashboard(mux *http.ServeMux) {
 		_, _ = w.Write(s.renderPage(makerHTML, "market-maker", "做市商", r))
 	}))
 	mux.HandleFunc("/api/v1/market-maker", getOnly(s.maker))
+	mux.HandleFunc("/api/v1/market-maker/telegram", s.makerTelegram)
 	mux.HandleFunc("/api/v1/gamma-stats", getOnly(s.gammaStats))
 	mux.HandleFunc("/options", getOnly(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

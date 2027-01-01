@@ -24,9 +24,22 @@
 <details class="surface mm-method"><summary>指标口径与历史覆盖</summary>
 <p>净 GEX 以标的价格变动 1% 对应的美元敞口计，Call 计正，Put 计负。正值估算为高抛低吸，负值估算为追涨杀跌。无法据此确认做市商真实仓位。超过 15 分钟、跨交割或合约覆盖不足的快照不判方向。</p>
 <p>Gamma 翻转点显示距现价最近的净 GEX 变号价位。上方和下方仅指紧邻该价位的区间。按期权链重估，净 GEX 为正时可能出现磁吸效应，为负时可能放大波动。磁吸不代表价格一定会回到翻转点。</p>
+<p>穿越历史随趋势范围和回看时间更新。以每分钟开始时已知的 Flip 为准，比较币安永续合约连续两分钟的收盘价。仅触及后回到原侧、仅 Flip 移动或数据中断均不计入。记录的是收盘确认时间和价格，无法确定分钟内首次穿越的成交时刻。当前效应按统计截止时的收盘价和最新有效 Flip 估算。</p>
 <p>净变化包含行情重估、持仓变化和合约到期。持仓 GEX 只计算连续合约的数量变化。成交 GEX 按成交时 Gamma 加权，主动买为正。表中「*」表示用期初和期末的期权链快照计算，竖线标注北京时间 16 点交割。</p>
 <p>权利金净额 = 主动买入额 − 主动卖出额，正为净流入，负为净流出，单位 USDT。实时成交排除大宗交易。成交量、持仓量按标的币计。缺少完整成交记录时展示已覆盖分钟占比，缺失值不计作零。</p>
 <p>Gamma 墙取绝对 GEX 最大的行权价。看涨墙和看跌墙分别取 Call 和 Put 持仓量最大的行权价。最大痛点取指定到期日总内在价值最低的行权价。预计波幅按指数价 × 24 小时平值 IV ÷ √365 计算。</p>
 </details>
+<section class="surface mm-telegram" aria-labelledby="tg-heading">
+<div class="mm-sub"><h3 id="tg-heading">Telegram 穿越通知</h3><small id="tg-state" role="status">正在读取设置…</small></div>
+<p>保存后，BTC 和 ETH 每次确认上穿或下穿 Gamma Flip 时，机器人会向群组推送时间、价格和穿越后的预计效应。仅推送新记录，关闭页面后仍生效。</p>
+<form id="tg-form" autocomplete="off">
+<label>机器人 Token<input id="tg-token" type="password" autocomplete="new-password" maxlength="256" spellcheck="false" placeholder="输入机器人 Token" required></label>
+<label>群组 ID<input id="tg-chat" type="text" autocomplete="off" maxlength="20" pattern="-?[1-9][0-9]{0,18}" placeholder="填写数字 ID，保留负号" required></label>
+<button type="submit" id="tg-save" disabled>保存并启用</button>
+<button type="button" id="tg-clear" hidden>关闭并清除</button>
+<button type="button" id="tg-retry" hidden>重新读取</button>
+</form>
+<p>请先将机器人加入群组并允许发送消息。设置仅对当前账号生效，已保存的 Token 不会回显。</p>
+</section>
 </main>
 </body></html>
