@@ -14,6 +14,54 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/store"
 )
 
+func TestMakerPageCrossingsPerSymbol(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "maker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Service{store: st}
+	// All fixture minutes follow the actual snapshot write time.
+	end := time.Now().UTC().Truncate(24 * time.Hour).Add(10*24*time.Hour + 9*time.Hour)
+	seed := func(symbol string, days int, price float64) {
+		t.Helper()
+		at := end.AddDate(0, 0, -days).Add(-2 * time.Minute)
+		flip := 100.
+		if err := st.SaveGamma(ctx, domain.GammaView{Symbol: symbol, Time: at, State: "ok", FlipState: "ok", GammaFlip: &flip, FlipAboveSign: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertCandles(ctx, []domain.Candle{
+			{Exchange: "binance", Symbol: symbol, Time: at, Close: 99},
+			{Exchange: "binance", Symbol: symbol, Time: at.Add(time.Minute), Close: price},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("ETHUSDT", 8, 101)
+	seed("ETHUSDT", 0, 98)
+	h, err := s.makerPageCrossings(ctx, "ETHUSDT", end)
+	if err != nil || len(h.Events) != 0 || h.Minutes != 10080 {
+		t.Fatal("expected empty seven-day window", err, h)
+	}
+	seed("ETHUSDT", 5, 101)
+	seed("BTCUSDT", 5, 101)
+	seed("BTCUSDT", 2, 101)
+	for _, span := range []int64{60, 1440, 43200} {
+		report, err := s.Maker(ctx, end.Add(time.Minute), span)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, e := report.Assets[0].Crossings, report.Assets[1].Crossings
+		if b.Minutes != 4320 || len(b.Events) != 1 || b.Events[0].At != end.AddDate(0, 0, -2).UnixMilli() {
+			t.Fatal("BTC should stop at three days", b)
+		}
+		if e.Minutes != 10080 || len(e.Events) != 1 || e.Events[0].At != end.AddDate(0, 0, -5).UnixMilli() || e.Compared != 2 || e.Current == nil || e.Current.Price != 98 {
+			t.Fatal("ETH fallback lost the current price or window", e)
+		}
+	}
+}
+
 func TestMakerCrosses(t *testing.T) {
 	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	level := 100.

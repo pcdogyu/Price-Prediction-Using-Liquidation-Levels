@@ -21,6 +21,25 @@ type MakerCrossHistory struct {
 	Events   []MakerCross
 	Compared int
 	Current  *MakerCross
+	Minutes  int64
+}
+
+// Keep each symbol's history independent of the chart span and the notification poll.
+func (s *Service) makerPageCrossings(ctx context.Context, symbol string, end time.Time) (MakerCrossHistory, error) {
+	start := end.Add(-3 * 24 * time.Hour)
+	h, err := s.makerCrossHistory(ctx, symbol, start, end)
+	if err != nil || len(h.Events) > 0 {
+		return h, err
+	}
+	// Only the older four days need scanning. Keep the latest price and regime.
+	older, err := s.makerCrossHistory(ctx, symbol, end.Add(-7*24*time.Hour), start)
+	if err != nil {
+		return MakerCrossHistory{}, err
+	}
+	h.Events = older.Events
+	h.Compared += older.Compared
+	h.Minutes += older.Minutes
+	return h, nil
 }
 
 func (s *Service) makerCrossHistory(ctx context.Context, symbol string, from, end time.Time) (MakerCrossHistory, error) {
@@ -69,7 +88,7 @@ func makerCrossAt(p store.MakerFlipPoint, at time.Time, price float64) MakerCros
 // Use the same already published level for both closes. Repricing the chain
 // alone must never create a price crossing. A touch waits for a strict exit.
 func makerCrosses(candles []domain.Candle, points []store.MakerFlipPoint, from, end time.Time) MakerCrossHistory {
-	h := MakerCrossHistory{Events: []MakerCross{}}
+	h := MakerCrossHistory{Events: []MakerCross{}, Minutes: int64(end.Sub(from) / time.Minute)}
 	var p store.MakerFlipPoint
 	var touchLevel float64
 	var touchSide int

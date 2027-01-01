@@ -224,7 +224,7 @@ func (s *Service) makerAsset(ctx context.Context, sym string, cutoff time.Time, 
 		a.Windows = append(a.Windows, f)
 	}
 	from := end - span*minuteMS
-	a.Crossings, err = s.makerCrossHistory(ctx, sym, time.UnixMilli(from).UTC(), time.UnixMilli(end).UTC())
+	a.Crossings, err = s.makerPageCrossings(ctx, sym, time.UnixMilli(end).UTC())
 	if err != nil {
 		return a, err
 	}

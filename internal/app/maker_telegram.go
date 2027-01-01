@@ -102,9 +102,6 @@ func makerCrossMessage(symbol string, c MakerCross) string {
 	} else if c.Effect < 0 {
 		effect = "波动放大"
 	}
-	if c.Inferred {
-		effect += "（推算）"
-	}
 	at := time.UnixMilli(c.At).In(time.FixedZone("CST", 8*3600))
 	return fmt.Sprintf("%s %s Gamma Flip\n北京时间 %s\nFlip 价 %.2f USDT · 1 分钟确认收盘价 %.2f USDT\n穿越后预计%s", symbol, direction, at.Format("2006-01-02 15:04"), c.Flip, c.Price, effect)
 }
