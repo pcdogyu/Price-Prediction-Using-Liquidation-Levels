@@ -69,6 +69,7 @@ func buildGammaFlip(g *domain.GammaView, rows []OptionExposure, at time.Time) {
 	g.FlipState = "unavailable"
 	g.FlipMethod = gammaFlipMethod
 	g.GammaFlips = []float64{}
+	g.GammaFlip, g.FlipAboveSign = nil, 0
 	if !finite(g.SpotPrice) || g.SpotPrice <= 0 {
 		return
 	}
@@ -118,6 +119,7 @@ func buildGammaFlip(g *domain.GammaView, rows []OptionExposure, at time.Time) {
 	}
 	sort.Float64s(grid)
 	previous, previousSign := 0., 0
+	var closest float64
 	for _, value := range grid {
 		sign := flipSign(flipRatio(value, contracts))
 		if sign == 0 {
@@ -127,6 +129,10 @@ func buildGammaFlip(g *domain.GammaView, rows []OptionExposure, at time.Time) {
 			root := flipRoot(previous, value, contracts)
 			if len(g.GammaFlips) == 0 || math.Abs(root-g.GammaFlips[len(g.GammaFlips)-1]) > g.SpotPrice*1e-7 {
 				g.GammaFlips = append(g.GammaFlips, root)
+				// The grid runs from low to high, so sign belongs to the upper side.
+				if len(g.GammaFlips) == 1 || math.Abs(root-g.SpotPrice) < math.Abs(closest-g.SpotPrice) {
+					closest, g.FlipAboveSign = root, sign
+				}
 			}
 		}
 		previous, previousSign = value, sign
@@ -135,15 +141,10 @@ func buildGammaFlip(g *domain.GammaView, rows []OptionExposure, at time.Time) {
 		g.FlipState = "no_crossing"
 		return
 	}
-	closest := g.GammaFlips[0]
-	for _, value := range g.GammaFlips[1:] {
-		if math.Abs(value-g.SpotPrice) < math.Abs(closest-g.SpotPrice) {
-			closest = value
-		}
-	}
 	g.GammaFlip = &closest
 	g.FlipState = "ok"
 	if g.FlipContracts != g.FlipExpectedContracts {
 		g.FlipState = "partial"
+		g.FlipAboveSign = 0
 	}
 }

@@ -33,14 +33,19 @@ func TestGammaFlipMultipleRootsChooseNearestAndPartialCoverage(t *testing.T) {
 	expiry := 365 * 24 * time.Hour / 10
 	rows := []OptionExposure{flipFixture("CALL", "80", 1, 1, .12, 0, at, expiry), flipFixture("PUT", "100", 2, 1, .12, 0, at, expiry), flipFixture("CALL", "120", 1, 1, .12, 0, at, expiry)}
 	g := BuildGamma("BTCUSDT", 105, rows, at)
-	if len(g.GammaFlips) != 2 || g.GammaFlip == nil || *g.GammaFlip != g.GammaFlips[1] || g.FlipState != "ok" {
+	if len(g.GammaFlips) != 2 || g.GammaFlip == nil || *g.GammaFlip != g.GammaFlips[1] || g.FlipState != "ok" || g.FlipAboveSign != 1 {
 		t.Fatalf("gamma=%+v", g)
+	}
+	// The lower crossing goes from positive to negative as price increases.
+	g = BuildGamma("BTCUSDT", 95, rows, at)
+	if len(g.GammaFlips) != 2 || g.GammaFlip == nil || *g.GammaFlip != g.GammaFlips[0] || g.FlipAboveSign != -1 {
+		t.Fatalf("lower crossing=%+v", g)
 	}
 	extra := flipFixture("CALL", "130", .01, 1, .12, 0, at, expiry)
 	extra.IV = nil
 	rows = append(rows, extra)
 	g = BuildGamma("BTCUSDT", 105, rows, at)
-	if g.FlipState != "partial" || g.FlipContracts != 3 || g.FlipExpectedContracts != 4 || g.GammaFlip == nil {
+	if g.FlipState != "partial" || g.FlipContracts != 3 || g.FlipExpectedContracts != 4 || g.GammaFlip == nil || g.FlipAboveSign != 0 {
 		t.Fatal(g)
 	}
 }
@@ -66,7 +71,7 @@ func TestGammaFlipNeverInventsMissingOrBalancedPrices(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := BuildGamma("ETHUSDT", 100, tc.rows, at)
-			if g.GammaFlip != nil || len(g.GammaFlips) != 0 || g.FlipState != tc.state {
+			if g.GammaFlip != nil || len(g.GammaFlips) != 0 || g.FlipState != tc.state || g.FlipAboveSign != 0 {
 				t.Fatal(g)
 			}
 		})

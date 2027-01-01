@@ -27,6 +27,7 @@ type MakerFlow struct {
 type MakerAsset struct {
 	Coin                                                                                 string
 	Index                                                                                gammastats.MarketMakerIndex
+	FlipAboveSign                                                                        int
 	Spot, Positive, Negative, Flip, Wall, CallWall, PutWall, OI, OIChange, PCR, IV, Move *float64
 	Levels                                                                               []domain.GammaLevel
 	Expiries                                                                             []domain.GammaExpiry
@@ -53,8 +54,9 @@ func makerSummary(g domain.GammaFlipSnapshot, c domain.OptionChainSnapshot, p st
 		return a
 	}
 	a.Spot = &g.SpotPrice
-	if g.FlipState == "ok" {
+	if g.FlipState == "ok" && g.GammaFlip != nil {
 		a.Flip = g.GammaFlip
+		a.FlipAboveSign = g.FlipAboveSign
 	}
 	a.Wall = c.GammaWall
 	a.Expiries = c.Expiries

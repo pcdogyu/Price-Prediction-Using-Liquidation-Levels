@@ -192,6 +192,7 @@ type GammaView struct {
 	ATMIV24h              *float64           `json:"atm_iv_24h,omitempty"`
 	GammaFlip             *float64           `json:"gamma_flip"`
 	GammaFlips            []float64          `json:"gamma_flips"`
+	FlipAboveSign         int                `json:"flip_above_sign,omitempty"` // Repriced net GEX just above the nearest flip. Zero means unknown.
 	FlipState             string             `json:"flip_state"`
 	FlipContracts         int                `json:"flip_contracts"`
 	FlipExpectedContracts int                `json:"flip_expected_contracts"`
@@ -216,6 +217,7 @@ type GammaFlipSnapshot struct {
 	SpotPrice         float64   `json:"spot_price"`
 	GammaValue        float64   `json:"gamma_value"`
 	GammaFlip         *float64  `json:"gamma_flip,omitempty"`
+	FlipAboveSign     int       `json:"flip_above_sign,omitempty"`
 	FlipState         string    `json:"flip_state"`
 	Contracts         int       `json:"contracts"`
 	ExpectedContracts int       `json:"expected_contracts"`
@@ -234,6 +236,7 @@ func GammaFlipSnapshotFromView(view GammaView) GammaFlipSnapshot {
 		SpotPrice:         view.SpotPrice,
 		GammaValue:        view.NetGEXUSD,
 		GammaFlip:         flip,
+		FlipAboveSign:     view.FlipAboveSign,
 		FlipState:         strings.ToLower(strings.TrimSpace(view.FlipState)),
 		Contracts:         view.Contracts,
 		ExpectedContracts: view.ExpectedContracts,

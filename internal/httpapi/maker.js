@@ -30,6 +30,14 @@
         (num(r.Premium)?amount(r,'Premium'):'<td class="dim" title="完整分钟 '+r.Coverage+' / '+r.Minutes+'">'+(r.Coverage?'覆盖 '+Math.floor(r.Coverage/r.Minutes*100)+'%':'暂无数据')+'</td>')+'</tr>').join('')+'</tbody></table>';
   }
 
+  function flipMetric(a) {
+    const above=a.FlipAboveSign;
+    if(!num(a.Flip))return '—';
+    if(above!==1 && above!==-1)return fmt(a.Flip)+'<small class="mm-flip">两侧方向未知</small>';
+    const side=(label,sign)=>'<span>'+label+' <b class="'+tone(sign)+'">'+(sign>0?'磁吸效应':'波动放大')+'</b></span>';
+    return fmt(a.Flip)+'<small class="mm-flip">'+side('上方',above)+side('下方',-above)+'</small>';
+  }
+
   function asset(a) {
     const id=a.Coin, net=a.Index.NetGEXUSD, day=a.Windows[5], p=a.Progress;
     const mode=a.Index.State==='ok'?(net>0?'高抛低吸':net<0?'追涨杀跌':'中性'):({stale:'数据已过期',partial:'覆盖不全'}[a.Index.State]||'暂无数据');
@@ -41,7 +49,7 @@
     return '<section id="'+id+'" class="surface mm-asset" style="--coin:'+(id==='BTC'?'#e5ad53':'#8298fa')+'">'+
       '<header class="mm-head"><div class="mm-title"><h2>'+id+'</h2><span class="mm-price">'+fmt(a.Spot)+'</span><small>指数价 · USDT</small></div>'+
       '<div class="mm-index"><small>做市商指数 · 估算</small><strong class="'+tone(net)+'">'+mode+'</strong><small>净 GEX</small>'+detail(net)+'<small>'+stamp(a.Index.Time)+'</small></div></header>'+
-      '<dl class="mm-grid">'+metric('正 GEX · Call',detail(a.Positive))+metric('负 GEX · Put',detail(a.Negative))+metric('Gamma 翻转点',fmt(a.Flip))+metric('Gamma 墙',fmt(a.Wall))+metric('看涨墙',fmt(a.CallWall))+metric('看跌墙',fmt(a.PutWall))+
+      '<dl class="mm-grid">'+metric('正 GEX · Call',detail(a.Positive))+metric('负 GEX · Put',detail(a.Negative))+metric('Gamma 翻转点',flipMetric(a))+metric('Gamma 墙',fmt(a.Wall))+metric('看涨墙',fmt(a.CallWall))+metric('看跌墙',fmt(a.PutWall))+
       metric('持仓量 · '+id,compact(a.OI))+metric('持仓变化 · 24h',detail(a.OIChange))+metric('持仓 Put/Call',fmt(a.PCR,3))+metric('平值 IV · 24h',num(a.IV)?fmt(a.IV*100)+'%':'—')+metric('预计波幅 · 24h',num(a.Move)?'±'+fmt(a.Move):'—')+metric('最大痛点'+picker,'<span class="pain">'+fmt(a.Pain?.[pain[id]])+'</span>')+'</dl>'+
       '<div class="mm-main"><div><div class="mm-sub"><h3>多周期流向</h3><select class="mode" aria-label="'+id+' GEX 口径">'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(modes[id]===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
       '<div class="mm-scroll flows">'+table(a)+'</div><p class="mm-foot"><span>最近 1 分钟权利金 '+detail(a.Latest?.Premium)+'</span><span>24h 成交量 <b>'+compact(day.Volume)+' '+id+'</b></span><span>成交 Put/Call <b>'+fmt(day.VolumePCR,3)+'</b></span></p></div>'+

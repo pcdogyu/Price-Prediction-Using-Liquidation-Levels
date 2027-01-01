@@ -21,6 +21,8 @@
 .mm-grid dd{font-size:17px;font-weight:600;margin-top:2px}
 .mm-grid select{max-width:100%;padding:0 3px;font-size:12px;border-radius:4px}
 .mm-grid :is(dt,dd){overflow-wrap:anywhere}
+.mm-flip{display:flex;flex-wrap:wrap;column-gap:12px;margin-top:3px;font-weight:400}
+.mm-flip span{white-space:nowrap}
 .mm-main{display:grid;grid-template-columns:minmax(460px, .9fr) minmax(0,1.1fr);gap:24px;border-top:1px solid var(--line)}
 .mm-main>div{min-width:0}
 .mm h3,.mm summary{font-size:15px;font-weight:650}
