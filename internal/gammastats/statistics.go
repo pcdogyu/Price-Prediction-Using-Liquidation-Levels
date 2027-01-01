@@ -51,9 +51,9 @@ type VolatilityGrid struct {
 }
 
 type ProbabilityGrid struct {
-	Levels       []float64
-	CurrentBin   int
-	Heat, Matrix [][]Summary
+	Levels, Changes []float64
+	CurrentBin      int
+	Heat, Matrix    [][]Summary
 }
 
 const defaultPrecision = "0.05"
@@ -63,22 +63,24 @@ const defaultPrecision = "0.05"
 func probabilityGrids(current *float64) map[string]*ProbabilityGrid {
 	grids := make(map[string]*ProbabilityGrid, 4)
 	for label, step := range map[string]int{"0.025": 25, "0.05": 50, "0.10": 100, "0.20": 200} {
+		// The change axis has one open-ended column on either side.
+		var changes []float64
+		for i := -200; i <= 200; i += step {
+			changes = append(changes, float64(i)/1000)
+		}
 		levels := Levels[:]
 		if step < 200 {
-			levels = []float64{-.4, -.3}
-			for i := -200; i <= 200; i += step {
-				levels = append(levels, float64(i)/1000)
-			}
+			levels = append([]float64{-.4, -.3}, changes...)
 			levels = append(levels, .3, .4)
 		}
 		n := len(levels) + 1
-		grid := &ProbabilityGrid{Levels: levels, CurrentBin: -1, Heat: make([][]Summary, n), Matrix: make([][]Summary, n)}
+		grid := &ProbabilityGrid{Levels: levels, Changes: changes, CurrentBin: -1, Heat: make([][]Summary, n), Matrix: make([][]Summary, n)}
 		if current != nil {
 			grid.CurrentBin = bin(*current, levels)
 		}
 		for i := range n {
 			grid.Heat[i] = make([]Summary, len(Horizons))
-			grid.Matrix[i] = make([]Summary, len(Changes)+1)
+			grid.Matrix[i] = make([]Summary, len(changes)+1)
 		}
 		grids[label] = grid
 	}

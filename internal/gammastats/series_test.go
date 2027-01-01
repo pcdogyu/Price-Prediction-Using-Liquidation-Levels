@@ -113,12 +113,17 @@ func TestProbabilityGridResolutions(t *testing.T) {
 	if r.OtherGrids["0.025"].Heat[12][3].N != 1 || r.OtherGrids["0.20"].Heat[4][3].N != 3 {
 		t.Fatal("fine and coarse grids did not regroup raw samples")
 	}
-	for step, want := range map[string]int{"0.025": 22, "0.05": 14, "0.10": 10, "0.20": 8} {
+	for step, want := range map[string]struct{ rows, cols, plus50, plus25 int }{
+		"0.025": {22, 18, 11, 10},
+		"0.05":  {14, 10, 6, 5},
+		"0.10":  {10, 6, 3, 3},
+		"0.20":  {8, 4, 2, 2},
+	} {
 		grid := r.OtherGrids[step]
 		if step == "0.05" {
 			grid = &r.ProbabilityGrid
 		}
-		if len(grid.Heat) != want || len(grid.Matrix) != want || grid.CurrentBin != bin(.05, grid.Levels) {
+		if len(grid.Heat) != want.rows || len(grid.Matrix) != want.rows || grid.CurrentBin != bin(.05, grid.Levels) {
 			t.Fatalf("bad %s grid", step)
 		}
 		for j, h := range Horizons {
@@ -130,19 +135,49 @@ func TestProbabilityGridResolutions(t *testing.T) {
 				t.Fatalf("%s %dm: %d samples", step, h, n)
 			}
 		}
-		// Entry zero has no prior 15 minutes. All three later changes
-		// land in [0.02,0.1) and share the same two-up, one-down base.
-		n := 0
+		// Entry zero has no prior 15 minutes. The other changes are
+		// +0.05, +0.025, +0.025 and share the same two-up, one-down base.
+		cols := want.cols
+		if len(grid.Changes) != cols-1 || grid.Changes[0] != -.2 || grid.Changes[cols-2] != .2 {
+			t.Fatalf("%s change edges: %v", step, grid.Changes)
+		}
+		totals := make([]int, cols)
 		for _, row := range grid.Matrix {
+			if len(row) != cols {
+				t.Fatalf("%s: %d columns", step, len(row))
+			}
 			for j, cell := range row {
-				n += cell.N
-				if cell.N > 0 && (j != 3 || cell.Baseline == nil || math.Abs(*cell.Baseline-200.0/3) > 1e-9) {
+				totals[j] += cell.N
+				if cell.N > 0 && (cell.Baseline == nil || math.Abs(*cell.Baseline-200.0/3) > 1e-9) {
 					t.Fatalf("%s change column %d: %+v", step, j, cell)
 				}
 			}
 		}
-		if n != 3 {
-			t.Fatalf("%s matrix: %d samples", step, n)
+		expected := make([]int, cols)
+		expected[want.plus50]++
+		expected[want.plus25] += 2
+		if !slices.Equal(totals, expected) {
+			t.Fatalf("%s matrix counts: %v want %v", step, totals, expected)
+		}
+	}
+}
+
+func TestMatrixChangeEdges(t *testing.T) {
+	s := sample(6 * 60)
+	// A shared current Gamma puts all five eligible samples in one row.
+	for i, prior := range []float64{.4, .35, .2, .1, -.05} {
+		s.rows[(i+1)*60-15].gamma = prior
+		s.rows[(i+1)*60].gamma = .15
+	}
+	s.rows[344].gamma = .1
+	s.rows[359].gamma = .15
+	r := s.Analyze(60)
+	if r.Delta == nil || *r.Delta != .05 || !slices.Equal(r.Changes, []float64{-.2, -.15, -.1, -.05, 0, .05, .1, .15, .2}) {
+		t.Fatal(r.Delta, r.Changes)
+	}
+	for i, n := range []int{1, 1, 0, 0, 1, 0, 1, 0, 0, 1} {
+		if v := r.Matrix[r.CurrentBin][i]; v.N != n {
+			t.Fatalf("column %d: got %d want %d", i, v.N, n)
 		}
 	}
 }
@@ -374,7 +409,7 @@ func TestDualAndHorizons(t *testing.T) {
 		}
 	}
 	r := s.Analyze(60)
-	if r.Joint[1].N != 12 || r.Joint[3].N != 12 || r.Base.Up != 50 || r.Base.N != 24 || r.CurrentBin != 3 || *r.Delta != 0 || r.Matrix[3][2].N != 11 {
+	if r.Joint[1].N != 12 || r.Joint[3].N != 12 || r.Base.Up != 50 || r.Base.N != 24 || r.CurrentBin != 3 || *r.Delta != 0 || r.Matrix[3][5].N != 11 {
 		t.Fatal(r.Joint, r.Base, r.Matrix[3])
 	}
 	for j, h := range Horizons {

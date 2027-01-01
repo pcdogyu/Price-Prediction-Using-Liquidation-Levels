@@ -105,7 +105,8 @@ func TestGammaStatsMenuAndQuery(t *testing.T) {
 			t.Fatal(err, r.Base, r.First)
 		}
 		if len(r.Heat) != 14 || len(r.Matrix) != 14 || len(r.OtherGrids) != 3 ||
-			r.Heat[12][0].N != 4 || r.Matrix[12][2].N != 1 || r.OtherGrids["0.20"].Heat[5][0].N != 4 {
+			r.Heat[12][0].N != 4 || len(r.Changes) != 9 || r.Matrix[12][5].N != 1 || r.OtherGrids["0.20"].Heat[5][0].N != 4 ||
+			len(r.OtherGrids["0.025"].Changes) != 17 || r.OtherGrids["0.025"].Matrix[20][9].N != 1 {
 			t.Fatal("missing or inconsistent probability grids")
 		}
 	}

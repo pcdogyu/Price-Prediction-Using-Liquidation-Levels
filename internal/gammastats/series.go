@@ -11,7 +11,6 @@ import (
 
 var Horizons = [...]int{5, 15, 30, 60, 240, 720, 1440}
 var Levels = [...]float64{-0.6, -0.4, -0.2, 0, 0.2, 0.4, 0.6}
-var Changes = [...]float64{-0.1, -0.02, 0.02, 0.1}
 
 type minute struct {
 	open, high, low, close float64
@@ -135,7 +134,6 @@ type Report struct {
 	Backfilled, Recomputed                     int
 	Current, Delta                             *float64
 	MarketMaker                                MarketMakerIndex
-	Changes                                    []float64
 	Horizons                                   []int
 	Line                                       []Point
 	Base                                       Summary
@@ -206,7 +204,7 @@ func (s *Series) prepare(r *Report) {
 		m := s.rows[last]
 		r.Current = &m.gamma
 		if m.run > 15 {
-			d := m.gamma - s.rows[last-15].gamma
+			d := s.gammaDelta(last)
 			r.Delta = &d
 		}
 	}
@@ -265,6 +263,11 @@ func (s *Series) overlay(r *Report, first, last int) {
 	}
 }
 
+// Remove subtraction noise at decimal grid edges (e.g. 0.15 - 0.10).
+func (s *Series) gammaDelta(i int) float64 {
+	return math.Round((s.rows[i].gamma-s.rows[i-15].gamma)*1e15) / 1e15
+}
+
 func bin(x float64, levels []float64) int {
 	for i, b := range levels {
 		if x < b {
@@ -298,7 +301,7 @@ func (s *Series) outcome(i, h int) Outcome {
 // by all bins and its baseline. Entry is at the first open after observation.
 func (s *Series) Analyze(h int) Report {
 	r := Report{Source: s.Source, Target: s.Target, From: s.From.UnixMilli(), To: s.To.UnixMilli(), Horizon: h, Removed: s.Removed,
-		Changes: Changes[:], Horizons: Horizons[:]}
+		Horizons: Horizons[:]}
 	s.prepare(&r)
 	grids := probabilityGrids(r.Current)
 	r.Volatility = make(map[string]VolatilityGrid, len(grids))
@@ -326,13 +329,12 @@ func (s *Series) Analyze(h int) Report {
 	r.Base = summarize(selected, nil)
 	var joint [4][]Outcome
 	var paired, withDelta []Outcome
-	byChange := make([][]Outcome, len(Changes)+1)
+	var deltas []float64
 	for _, o := range selected {
 		i := int((o.Time - r.From) / 60000)
 		m := s.rows[i]
 		if m.run > 15 {
-			c := bin(m.gamma-s.rows[i-15].gamma, r.Changes)
-			byChange[c] = append(byChange[c], o)
+			deltas = append(deltas, s.gammaDelta(i))
 			withDelta = append(withDelta, o)
 		}
 		if m.paired && m.gamma != 0 && m.peer != 0 {
@@ -348,6 +350,11 @@ func (s *Series) Analyze(h int) Report {
 		}
 	}
 	for _, grid := range grids {
+		byChange := make([][]Outcome, len(grid.Changes)+1)
+		for i, o := range withDelta {
+			c := bin(deltas[i], grid.Changes)
+			byChange[c] = append(byChange[c], o)
+		}
 		for c, samples := range byChange {
 			grid.fillColumn(grid.Matrix, c, samples, withDelta)
 		}

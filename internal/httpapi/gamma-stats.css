@@ -46,6 +46,9 @@
 .gs .vol-count.caution small{color:var(--warning);font-weight:600}
 .gs .vol-count.large,.gs .vol-count.large small{color:var(--blue);font-weight:650}
 .gs .map table{table-layout:fixed;min-width:700px}
+#matrix .map{position:relative;scroll-padding-left:124px}
+#matrix .map table{min-width:calc(124px + var(--columns) * var(--column-width,100px))}
+#matrix .map.compact{--column-width:72px}
 .gs .map th,.gs .map td{padding:2px;text-align:center;border:0}
 .gs .map th:first-child{width:124px;background:var(--panel)}
 .gs .map th{padding-block:8px}

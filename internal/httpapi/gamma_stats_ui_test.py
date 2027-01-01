@@ -20,16 +20,17 @@ def volatility_grid(step):
     return dict(Levels=levels, Rows=rows)
 
 
-def probability_grid(vol):
+def probability_grid(vol, step):
     levels = vol["Levels"]
     current = sum(x <= .2313 for x in levels)
     empty = dict(N=0, Up=0)
     heat = [[empty] for _ in vol["Rows"]]
-    matrix = [[empty] * 5 for _ in vol["Rows"]]
+    changes = [i / 1000 for i in range(-200, 201, step)]
+    matrix = [[empty] * (len(changes) + 1) for _ in vol["Rows"]]
     heat[current][0] = dict(N=len(heat), Up=50, Days=4, Mean=1)
-    matrix[current][2] = dict(N=8, Up=75, Days=3, Mean=2)
-    matrix[current - 1][1] = dict(N=3, Up=0, Days=2, Mean=-1)
-    return dict(Levels=levels, CurrentBin=current, Heat=heat, Matrix=matrix)
+    matrix[current][sum(x <= .05 for x in changes)] = dict(N=8, Up=75, Days=3, Mean=2)
+    matrix[current - 1][changes.index(0)] = dict(N=3, Up=0, Days=2, Mean=-1)
+    return dict(Levels=levels, Changes=changes, CurrentBin=current, Heat=heat, Matrix=matrix)
 
 
 def fixture(route):
@@ -48,11 +49,11 @@ def fixture(route):
         empty = dict(N=0, Up=0, Above=[0, 0, 0])
         vol = {label: volatility_grid(step) for label, step in
                [("0.025", 25), ("0.05", 50), ("0.10", 100), ("0.20", 200)]}
-        grids = {label: probability_grid(grid) for label, grid in vol.items()}
+        grids = {label: probability_grid(grid, round(float(label) * 1000)) for label, grid in vol.items()}
         default = grids.pop("0.05")
         route.fulfill(json=dict(Source=q["source"][0], Target=q["target"][0], From=start, To=end, First=start, Last=end,
-                                Current=.2313, Delta=.0189, MarketMaker=maker,
-                                Horizon=60, Horizons=[60], Changes=[-.1, -.02, .02, .1],
+                                Current=.2313, Delta=.05, MarketMaker=maker,
+                                Horizon=60, Horizons=[60],
                                 Count=len(points), Line=points, Base=dict(N=277), Cross=[empty, empty],
                                 Volatility=vol, OtherGrids=grids, Lags=[], **default))
     elif url.path in ("/assets/gamma-stats.js", "/assets/gamma-stats.css", "/assets/pages.css", "/assets/theme.css"):
@@ -98,7 +99,7 @@ with sync_playwright() as pw:
         expect(rail.locator('[aria-pressed=true]')).to_have_text("0.05")
         expect(grid.locator("tbody tr")).to_have_count(14)
         expect(grid.locator("tbody tr").nth(6)).to_contain_text("0 ～ 0.05")
-        for step, count in [("0.10", 10), ("0.025", 22), ("0.20", 8)]:
+        for step, count in [("0.05", 14), ("0.10", 10), ("0.025", 22), ("0.20", 8)]:
             button = rail.get_by_role("button", name=step, exact=True)
             button.press("Space")
             expect(button).to_be_focused()
@@ -113,10 +114,16 @@ with sync_playwright() as pw:
                 expect(page.locator("#matrix tbody tr")).to_have_count(14)
             else:
                 expect(page.locator("#heat tbody tr")).to_have_count(8)
-                expect(grid.locator(".detail b")).to_contain_text("-0.02 ～ 0.02")
-                grid.locator('button[data-col="1"]:enabled').click()
+                cols = {"0.025": 18, "0.05": 10, "0.10": 6, "0.20": 4}[step]
+                expect(grid.locator("thead th")).to_have_count(cols + 1)
+                expect(grid.locator("thead th").nth(1)).to_have_text("< -0.2")
+                expect(grid.locator("thead th").last).to_have_text("≥ 0.2")
+                expected = {"0.025": "0.05 ～ 0.075", "0.05": "0.05 ～ 0.1",
+                            "0.10": "0 ～ 0.1", "0.20": "0 ～ 0.2"}[step]
+                expect(grid.locator(".detail b")).to_contain_text(expected)
+                grid.locator(f'button[data-col="{cols // 2 - 1}"]:enabled').click()
                 expect(grid.locator(".detail")).to_contain_text("3 / 2 天")
-                expect(grid.locator(".detail b")).to_contain_text("-0.1 ～ -0.02")
+                expect(grid.locator(".detail b")).to_contain_text(f"-{float(step)} ～ 0")
     assert len(queries) == 1
     metrics = page.locator("#summary .metric")
     expect(metrics).to_have_count(5)
@@ -131,6 +138,14 @@ with sync_playwright() as pw:
         assert left["x"] + left["width"] < right["x"] and left["y"] == right["y"]
         assert metrics.evaluate_all("items => items.every(m => m.scrollWidth <= m.clientWidth)")
         assert page.locator(".gs-head .rail").evaluate_all("rails => rails.every(r => r.scrollWidth <= r.clientWidth)")
+        for step in ("0.025", "0.05", "0.10", "0.20"):
+            page.locator("#matrixPrecision").get_by_role("button", name=step, exact=True).click()
+            assert page.locator("#matrix th").evaluate_all("ths => ths.every(t => t.scrollWidth <= t.clientWidth)")
+            selected = page.locator("#matrix button[aria-pressed=true]").bounding_box()
+            scroll = page.locator("#matrix .scroll").bounding_box()
+            sticky = page.locator("#matrix th").first.bounding_box()
+            assert sticky["x"] + sticky["width"] <= selected["x"]
+            assert selected["x"] + selected["width"] <= scroll["x"] + scroll["width"]
     page.set_viewport_size({"width": 1440, "height": 1100})
     expect(link).to_be_visible()
     expect(link.locator("line")).to_have_count(1)

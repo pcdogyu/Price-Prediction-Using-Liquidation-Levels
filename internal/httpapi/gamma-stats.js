@@ -118,7 +118,9 @@
         'aria-label="Gamma '+level(r,i)+'，'+columns[j]+'，上涨率 '+cell(s,'Up')+'，'+s.N+' 个样本" '+
         (s.N?'style="background:'+bg+'"':'disabled')+'>'+(s.N?fmt(s.Up,1)+'%<small>n='+s.N+'</small>':'—')+'</button>';
     })]).reverse();
-    el.innerHTML='<div class="scroll map">'+table(['Gamma',...columns],rows)+'</div><div class="detail" aria-live="polite"></div>';
+    const compact=id==='matrix'&&columns.length>10;
+    const headers=compact?columns.map(x=>x.replace(' ～ ',' ～<br>')):columns;
+    el.innerHTML='<div class="scroll map">'+table(['Gamma',...headers],rows)+'</div><div class="detail" aria-live="polite"></div>';
     const detail=el.querySelector('.detail');
     function select(b){
       el.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed',false);
@@ -134,6 +136,15 @@
     const first=el.querySelector('[data-row="'+r.CurrentBin+'"][data-col="'+initial+'"]:enabled')||
       el.querySelector('[data-col="'+initial+'"]:enabled')||el.querySelector('button:enabled');
     if(first)select(first);else detail.textContent='没有满足条件的完整样本。';
+    if(id==='matrix'){
+      const scroller=el.querySelector('.map');
+      scroller.classList.toggle('compact',compact);
+      scroller.style.setProperty('--columns',columns.length);
+      // Keep the active change interval in view beside the sticky Gamma labels.
+      const th=scroller.querySelectorAll('th');
+      const active=th[1+(first?Number(first.dataset.col):initial)];
+      scroller.scrollLeft=active.offsetLeft+(active.offsetWidth-scroller.clientWidth-th[0].offsetWidth)/2;
+    }
   }
 
   const metric=(label,num,hint,cls='',active=false)=>'<div class="surface metric '+(active?'highlight':'')+'"><span>'+label+'</span><strong class="'+cls+'">'+num+'</strong><small>'+hint+'</small></div>';
@@ -199,9 +210,10 @@
 
   function renderMatrix(){
     const r=data,grid=r.OtherGrids[state.matrixPrecision]??r;
-    const changeNames=r.Changes.map((v,i)=>i===0?'< '+v:r.Changes[i-1]+' ～ '+v);
-    changeNames.push('≥ '+r.Changes.at(-1));
-    const change=r.Delta==null?2:r.Changes.filter(x=>r.Delta>=x).length;
+    const bounds=grid.Changes;
+    const changeNames=bounds.map((v,i)=>i===0?'< '+v:bounds[i-1]+' ～ '+v);
+    changeNames.push('≥ '+bounds.at(-1));
+    const change=bounds.filter(x=>(r.Delta??0)>=x).length;
     heatmap('matrix',grid,changeNames,grid.Matrix,change);
   }
 
