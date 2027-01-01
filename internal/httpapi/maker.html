@@ -22,6 +22,7 @@
 <label>趋势范围 <select id="span"><option value="60">1 小时</option><option value="240">4 小时</option><option value="1440" selected>24 小时</option><option value="4320">3 天</option><option value="10080">7 天</option><option value="20160">14 天</option><option value="43200">30 天</option></select></label></div>
 <div id="assets"></div>
 <details class="surface mm-method"><summary>指标口径与历史覆盖</summary>
+<p>标的价格为币安期权指数价，单位 USDT。每个时段取结束前已采集完成的最新价格。快照超过 15 分钟时留空。移动指针或按左右键可查看价格和采样时间。</p>
 <p>净 GEX 以标的价格变动 1% 对应的美元敞口计，Call 计正，Put 计负。正值估算为高抛低吸，负值估算为追涨杀跌。无法据此确认做市商真实仓位。超过 15 分钟、跨交割或合约覆盖不足的快照不判方向。</p>
 <p>Gamma 翻转点显示距现价最近的净 GEX 变号价位。上方和下方仅指紧邻该价位的区间。翻转点下的效应按本次快照的指数价所在一侧判断。净 GEX 为正时可能出现磁吸效应，为负时做市商对冲可能追涨杀跌、放大波动。磁吸不代表价格一定会回到翻转点。</p>
 <p>穿越历史从统计截止时间向前查 3 天。BTC 和 ETH 分别统计，某个币种没有穿越记录时，仅该币种扩展至 7 天。趋势范围只影响图表。</p>

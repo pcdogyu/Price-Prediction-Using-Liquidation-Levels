@@ -19,6 +19,8 @@ const minuteMS = domain.GEXMinuteMS
 var makerPeriods = []int64{5, 15, 60, 240, 720, 1440, 4320, 10080, 20160, 43200}
 
 type MakerFlow struct {
+	Spot                                                                *float64 `json:"Spot,omitempty"`
+	SpotTime                                                            int64    `json:"SpotTime,omitempty"`
 	Start, Minutes                                                      int64
 	Net, Change, Position, Trade, Buy, Sell, Premium, Volume, VolumePCR *float64
 	Coverage, Expired                                                   int
@@ -232,13 +234,19 @@ func (s *Service) makerAsset(ctx context.Context, sym string, cutoff time.Time, 
 	if err != nil {
 		return a, err
 	}
+	price := curve[-1]
 	for t := from; t < end; t += step * minuteMS {
 		f := makerFlow(rows, t+step*minuteMS, step)
-		if f.Net == nil {
-			if v, ok := curve[(t-from)/(step*minuteMS)]; ok {
-				f.Net = &v
-				f.Snapshots = true
-			}
+		point := curve[(t-from)/(step*minuteMS)]
+		if point.Spot != nil {
+			price = point
+		}
+		if price.Spot != nil && t+step*minuteMS-price.SpotTime <= domain.GammaFlipSnapshotMaxAge.Milliseconds() {
+			f.Spot, f.SpotTime = price.Spot, price.SpotTime
+		}
+		if f.Net == nil && point.Net != nil {
+			f.Net = point.Net
+			f.Snapshots = true
 		}
 		if v := closes[t]; v != nil && f.Net != nil && !f.Snapshots {
 			d := *f.Net - *v

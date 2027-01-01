@@ -99,15 +99,20 @@ func (s *Store) MakerMinutes(ctx context.Context, sym string, from, to int64) ([
 	return out, rows.Err()
 }
 
-// Keep the last sample in each time bucket. Honour completion times to avoid
-// leaking a future observation into a historical view.
-func (s *Store) MakerCurve(ctx context.Context, sym string, from, to, step int64) (map[int64]float64, error) {
-	rows, err := s.options().QueryContext(ctx, `SELECT g.ts,coalesce(c.payload,g.payload) FROM gamma_flip_history g LEFT JOIN option_chain_history c USING(symbol,ts) WHERE g.symbol=? AND g.ts>=? AND g.ts<? ORDER BY g.ts`, sym, from-120000, to)
+type MakerCurvePoint struct {
+	Net, Spot *float64
+	SpotTime  int64
+}
+
+// Bucket by collection completion, retaining the last pre-window index price
+// in bucket -1. Only prices can carry forward between bars.
+func (s *Store) MakerCurve(ctx context.Context, sym string, from, to, step int64) (map[int64]MakerCurvePoint, error) {
+	rows, err := s.options().QueryContext(ctx, `SELECT g.ts,coalesce(c.payload,g.payload) FROM gamma_flip_history g LEFT JOIN option_chain_history c USING(symbol,ts) WHERE g.symbol=? AND g.ts>=? AND g.ts<? ORDER BY g.ts`, sym, from-domain.GammaFlipSnapshotMaxAge.Milliseconds(), to)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[int64]float64{}
+	out := map[int64]MakerCurvePoint{}
 	for rows.Next() {
 		var ts int64
 		var raw []byte
@@ -118,6 +123,7 @@ func (s *Store) MakerCurve(ctx context.Context, sym string, from, to, step int64
 			State    string
 			Observed time.Time `json:"observed_at"`
 			Net      *float64  `json:"gamma_value"`
+			Spot     *float64  `json:"spot_price"`
 		}
 		if err = json.Unmarshal(raw, &v); err != nil {
 			return nil, err
@@ -126,10 +132,21 @@ func (s *Store) MakerCurve(ctx context.Context, sym string, from, to, step int64
 		if v.Observed.IsZero() {
 			t = ts + 120000
 		}
-		if t < from || t >= to || v.State != "ok" || v.Net == nil {
+		if t < ts || t >= to {
 			continue
 		}
-		out[(t-from)/step] = *v.Net
+		bucket := int64(-1)
+		if t >= from {
+			bucket = (t - from) / step
+		}
+		p := out[bucket]
+		if bucket >= 0 && v.State == "ok" && v.Net != nil {
+			p.Net = v.Net
+		}
+		if v.Spot != nil && *v.Spot > 0 && (v.State == "ok" || v.State == "partial") {
+			p.Spot, p.SpotTime = v.Spot, ts
+		}
+		out[bucket] = p
 	}
 	return out, rows.Err()
 }

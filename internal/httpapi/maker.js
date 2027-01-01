@@ -78,7 +78,7 @@
       '<small class="flow-key"><span class="up">← 净流入</span><span class="down">净流出 →</span></small>'+
       '<select class="mode" aria-label="'+id+' GEX 口径">'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(modes[id]===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
       '<div class="mm-scroll flows">'+table(a)+'</div><p class="mm-foot"><span>最近 1 分钟权利金 '+detail(a.Latest?.Premium)+'</span><span>24h 成交量 <b>'+compact(day.Volume)+' '+id+'</b></span><span>成交 Put/Call <b>'+fmt(day.VolumePCR,3)+'</b></span></p></div>'+
-      '<div><div class="mm-sub"><h3>敞口与权利金</h3><small>每 '+period(report.Step)+' · '+a.Bars.filter(b=>num(b.Premium)).length+'/'+a.Bars.length+' 根权利金柱完整</small></div>'+figure('trend',id+' 净 GEX、GEX 变化和权利金净额')+'</div></div>'+
+      '<div><div class="mm-sub"><h3>敞口、权利金与标的价格</h3><small>每 '+period(report.Step)+' · '+a.Bars.filter(b=>num(b.Premium)).length+'/'+a.Bars.length+' 根权利金柱完整</small></div>'+figure('trend',id+' 净 GEX、GEX 变化、权利金净额和标的价格')+'</div></div>'+
       crossingHistory(a)+
       '<details class="distribution"><summary>行权价与到期日分布 <small>'+(a.Levels?.length||0)+' 个行权价 · '+(a.Expiries?.length||0)+' 个到期日</small></summary><div class="mm-dist">'+figure('strikes',id+' 按行权价的净 GEX')+figure('expiryPlot',id+' 按到期日的净 GEX')+'</div></details>'+
       '<details class="archive"><summary>365 天历史回补 <small>'+load+' · '+(a.Archive?.length||0)+' 天可查样本</small></summary>'+
@@ -101,7 +101,7 @@
     const style=getComputedStyle(canvas), css=k=>style.getPropertyValue('--'+k).trim();
     const trend=canvas.className==='trend',strike=canvas.className==='strikes',mode=modes[a.Coin];
     const data=(trend?a.Bars:strike?a.Levels:a.Expiries)||[], n=data.length;
-    const series=trend?[['Net','净 GEX · USD / 1%'],[mode,labels[mode]+' · USD / 1%'],['Premium','权利金净额 · USDT']]:[['net_gex_usd',strike?'行权价 · 净 GEX':'到期日 · 净 GEX']];
+    const series=trend?[['Net','净 GEX · USD / 1%'],[mode,labels[mode]+' · USD / 1%'],['Premium','权利金净额 · USDT'],['Spot','标的价格 · USDT']]:[['net_gex_usd',strike?'行权价 · 净 GEX':'到期日 · 净 GEX']];
     const left=width<460?76:85,step=(width-left-9)/Math.max(n,1),x=i=>left+(i+.5)*step;
     const line=(x1,y1,x2,y2,c)=>{ctx.strokeStyle=c;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke()};
     const text=(v,x,y,align='left',color=css('muted'))=>{ctx.textAlign=align;ctx.fillStyle=color;ctx.fillText(v,x,y)};
@@ -109,14 +109,19 @@
     ctx.font='12px system-ui';
     series.forEach(([key,title],j)=>{
       const band=(height-24)/series.length,top=band*j+26,h=band-34;
-      const values=data.map(d=>d[key]).filter(num),curve=key==='Net';
+      const values=data.map(d=>d[key]).filter(num),price=key==='Spot',curve=key==='Net'||price;
+      const stroke=css(price?'blue':'coin');
       text(title,1,top-10,'left',css('text'));
+      if(price&&n){
+        const point=data[index??n-1];
+        if(num(point.Spot))text(fmt(point.Spot),width-4,top-10,'right',stroke);
+      }
       if(!values.length){text('暂无完整数据',width/2,top+h/2,'center');return}
-      const max=Math.max(...values),min=Math.min(...values),pad=Math.max(.01,(max-min)*.09,Math.abs(max)*.002);
+      const max=Math.max(...values),min=Math.min(...values),pad=Math.max(.01,(max-min)*.09,price?0:Math.abs(max)*.002);
       const high=curve?max+pad:Math.max(Math.abs(min),Math.abs(max),.01), low=curve?min-pad:-high;
       const y=v=>top+h*(high-v)/(high-low);
       for(const v of [high,(low+high)/2,low]){
-        line(left,y(v),width,y(v),css('line'));text(compact(v),left-6,y(v)+4,'right');
+        line(left,y(v),width,y(v),css('line'));text(price?fmt(v):compact(v),left-6,y(v)+4,'right');
       }
       if(low<0&&high>0)line(left,y(0),width,y(0),css('muted'));
       ctx.lineWidth=1.5;
@@ -126,8 +131,8 @@
         }
         const v=d[key];if(!num(v))return;
         if(curve){
-          if(i&&num(data[i-1][key]))line(x(i-1),y(data[i-1][key]),x(i),y(v),css('coin'));
-          else {ctx.fillStyle=css('coin');ctx.fillRect(x(i)-1,y(v)-1,2,2)}
+          if(i&&num(data[i-1][key]))line(x(i-1),y(data[i-1][key]),x(i),y(v),stroke);
+          else {ctx.fillStyle=stroke;ctx.fillRect(x(i)-1,y(v)-1,2,2)}
         }else{
           const bar=Math.min(38,Math.max(1,step*.76));
           ctx.fillStyle=css(v>=0?'buy':'sell');ctx.fillRect(x(i)-bar/2,y(0),bar,y(v)-y(0));
@@ -146,7 +151,10 @@
     if(!n){tip.textContent='当前快照缺少分布数据';return}
     if(num(index)){
       const d=data[index];
-      tip.textContent=label(d,true)+'  '+series.map(([k,title])=>title.split(' ·')[0]+' '+signed(d[k])).join('  ')+(strike?'  Call OI '+fmt(d.call_oi)+'  Put OI '+fmt(d.put_oi):'')+(d.Snapshots?' · 链快照':'');
+      tip.textContent=label(d,true)+'  '+series.map(([k,title])=>{
+        if(k==='Spot')return num(d.Spot)?'标的价格 '+fmt(d.Spot)+' USDT（采样 '+stamp(d.SpotTime).slice(5)+'）':'标的价格 —';
+        return title.split(' ·')[0]+' '+signed(d[k]);
+      }).join('  ')+(strike?'  Call OI '+fmt(d.call_oi)+'  Put OI '+fmt(d.put_oi):'')+(d.Snapshots?' · 链快照':'');
     }
     const move=i=>draw(canvas,a,Math.min(n-1,Math.max(0,i)));
     canvas.onpointermove=e=>move(Math.floor((e.clientX-canvas.getBoundingClientRect().left-left)/step));
