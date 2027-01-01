@@ -32,7 +32,14 @@
 .mm :is(th,td){text-align:right;padding:8px 6px;border-bottom:1px solid var(--line);font-weight:500}
 .mm th{color:var(--muted);font-size:12px}
 .mm :is(th,td):first-child{text-align:left}
-.mm td.amount{background:linear-gradient(to left,color-mix(in srgb,currentColor 10%,transparent) var(--w),transparent var(--w))}
+.mm .flow-key{display:flex;justify-content:center;gap:14px}
+@media(max-width:420px){.mm .flow-key{order:1;flex-basis:100%}}
+.mm .flows .amount{text-align:center}
+.mm .flows td.amount:is(.up,.down){
+  background:linear-gradient(to var(--side),color-mix(in srgb,currentColor 14%,transparent) var(--w),transparent var(--w)) var(--side) center / 50% 100% no-repeat;
+}
+.mm .flows td.up{--side:left}
+.mm .flows td.down{--side:right}
 .mm tr:hover{background:var(--selected-bg)}
 .mm .mm-foot{margin-top:10px;display:flex;gap:6px 18px;flex-wrap:wrap}
 .mm .mm-foot b{font-weight:600;color:var(--text)}

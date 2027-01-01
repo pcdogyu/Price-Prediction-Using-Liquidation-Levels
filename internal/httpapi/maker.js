@@ -25,9 +25,9 @@
       const n=r[k],w=100*Math.sqrt(Math.abs(n||0)/scale(k));
       return '<td class="amount '+tone(n)+'" style="--w:'+w+'%" title="'+fmt(n,6)+'">'+signed(n)+(k==='Change'&&r.Snapshots?'*':'')+'</td>';
     };
-    return '<table><thead><tr><th>周期</th><th>'+labels[key]+'</th><th>主动买入</th><th>主动卖出</th><th>权利金净额</th></tr></thead><tbody>'+
+    return '<table><thead><tr><th>周期</th><th class="amount">'+labels[key]+'</th><th>主动买入</th><th>主动卖出</th><th class="amount">权利金净额</th></tr></thead><tbody>'+
       rows.map(r=>'<tr><td>'+period(r.Minutes)+'</td>'+amount(r,key)+'<td>'+compact(r.Buy)+'</td><td>'+compact(r.Sell)+'</td>'+
-        (num(r.Premium)?amount(r,'Premium'):'<td class="dim" title="完整分钟 '+r.Coverage+' / '+r.Minutes+'">'+(r.Coverage?'覆盖 '+Math.floor(r.Coverage/r.Minutes*100)+'%':'暂无数据')+'</td>')+'</tr>').join('')+'</tbody></table>';
+        (num(r.Premium)?amount(r,'Premium'):'<td class="amount dim" title="完整分钟 '+r.Coverage+' / '+r.Minutes+'">'+(r.Coverage?'覆盖 '+Math.floor(r.Coverage/r.Minutes*100)+'%':'暂无数据')+'</td>')+'</tr>').join('')+'</tbody></table>';
   }
 
   function flipMetric(a) {
@@ -51,7 +51,9 @@
       '<div class="mm-index"><small>做市商指数 · 估算</small><strong class="'+tone(net)+'">'+mode+'</strong><small>净 GEX</small>'+detail(net)+'<small>'+stamp(a.Index.Time)+'</small></div></header>'+
       '<dl class="mm-grid">'+metric('正 GEX · Call',detail(a.Positive))+metric('负 GEX · Put',detail(a.Negative))+metric('Gamma 翻转点',flipMetric(a))+metric('Gamma 墙',fmt(a.Wall))+metric('看涨墙',fmt(a.CallWall))+metric('看跌墙',fmt(a.PutWall))+
       metric('持仓量 · '+id,compact(a.OI))+metric('持仓变化 · 24h',detail(a.OIChange))+metric('持仓 Put/Call',fmt(a.PCR,3))+metric('平值 IV · 24h',num(a.IV)?fmt(a.IV*100)+'%':'—')+metric('预计波幅 · 24h',num(a.Move)?'±'+fmt(a.Move):'—')+metric('最大痛点'+picker,'<span class="pain">'+fmt(a.Pain?.[pain[id]])+'</span>')+'</dl>'+
-      '<div class="mm-main"><div><div class="mm-sub"><h3>多周期流向</h3><select class="mode" aria-label="'+id+' GEX 口径">'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(modes[id]===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
+      '<div class="mm-main"><div><div class="mm-sub"><h3>多周期流向</h3>'+
+      '<small class="flow-key"><span class="up">← 净流入</span><span class="down">净流出 →</span></small>'+
+      '<select class="mode" aria-label="'+id+' GEX 口径">'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(modes[id]===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
       '<div class="mm-scroll flows">'+table(a)+'</div><p class="mm-foot"><span>最近 1 分钟权利金 '+detail(a.Latest?.Premium)+'</span><span>24h 成交量 <b>'+compact(day.Volume)+' '+id+'</b></span><span>成交 Put/Call <b>'+fmt(day.VolumePCR,3)+'</b></span></p></div>'+
       '<div><div class="mm-sub"><h3>敞口与权利金</h3><small>每 '+period(report.Step)+' · '+a.Bars.filter(b=>num(b.Premium)).length+'/'+a.Bars.length+' 根权利金柱完整</small></div>'+figure('trend',id+' 净 GEX、GEX 变化和权利金净额')+'</div></div>'+
       '<details class="distribution"><summary>行权价与到期日分布 <small>'+(a.Levels?.length||0)+' 个行权价 · '+(a.Expiries?.length||0)+' 个到期日</small></summary><div class="mm-dist">'+figure('strikes',id+' 按行权价的净 GEX')+figure('expiryPlot',id+' 按到期日的净 GEX')+'</div></details>'+
