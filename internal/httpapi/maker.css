@@ -30,8 +30,6 @@
   .mm-regime{grid-area:3/1}
   .mm-pain{grid-area:3/2}
 }
-.mm-flip{display:flex;flex-wrap:wrap;column-gap:12px;margin-top:3px;font-weight:400}
-.mm-flip span{white-space:nowrap}
 .mm-main{display:grid;grid-template-columns:minmax(460px, .9fr) minmax(0,1.1fr);gap:24px;border-top:1px solid var(--line)}
 .mm-main>div{min-width:0}
 .mm h3,.mm summary{font-size:15px;font-weight:650}
