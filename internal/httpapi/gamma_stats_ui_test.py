@@ -20,6 +20,18 @@ def volatility_grid(step):
     return dict(Levels=levels, Rows=rows)
 
 
+def probability_grid(vol):
+    levels = vol["Levels"]
+    current = sum(x <= .2313 for x in levels)
+    empty = dict(N=0, Up=0)
+    heat = [[empty] for _ in vol["Rows"]]
+    matrix = [[empty] * 5 for _ in vol["Rows"]]
+    heat[current][0] = dict(N=len(heat), Up=50, Days=4, Mean=1)
+    matrix[current][2] = dict(N=8, Up=75, Days=3, Mean=2)
+    matrix[current - 1][1] = dict(N=3, Up=0, Days=2, Mean=-1)
+    return dict(Levels=levels, CurrentBin=current, Heat=heat, Matrix=matrix)
+
+
 def fixture(route):
     url = urlsplit(route.request.url)
     if url.path == "/gamma-stats":
@@ -34,13 +46,15 @@ def fixture(route):
         points = [dict(Time=start + (end - start) * i // 100, Price=1500 + i,
                        Gamma=-.2 if i < 50 else .2, Crossing=1 if i == 50 else 0) for i in range(101)]
         empty = dict(N=0, Up=0, Above=[0, 0, 0])
+        vol = {label: volatility_grid(step) for label, step in
+               [("0.025", 25), ("0.05", 50), ("0.10", 100), ("0.20", 200)]}
+        grids = {label: probability_grid(grid) for label, grid in vol.items()}
+        default = grids.pop("0.05")
         route.fulfill(json=dict(Source=q["source"][0], Target=q["target"][0], From=start, To=end, First=start, Last=end,
                                 Current=.2313, Delta=.0189, MarketMaker=maker,
-                                Horizon=60, Horizons=[60], Levels=[0], Changes=[0], CurrentBin=1,
+                                Horizon=60, Horizons=[60], Changes=[-.1, -.02, .02, .1],
                                 Count=len(points), Line=points, Base=dict(N=277), Cross=[empty, empty],
-                                Volatility={label: volatility_grid(step) for label, step in
-                                            [("0.025", 25), ("0.05", 50), ("0.10", 100), ("0.20", 200)]},
-                                Heat=[[empty], [empty]], Matrix=[[empty, empty]] * 2, Lags=[]))
+                                Volatility=vol, OtherGrids=grids, Lags=[], **default))
     elif url.path in ("/assets/gamma-stats.js", "/assets/gamma-stats.css", "/assets/pages.css", "/assets/theme.css"):
         route.fulfill(path=root / Path(url.path).name)
     else:
@@ -60,7 +74,7 @@ with sync_playwright() as pw:
     link = page.locator("#crossLinks")
     toggle = page.get_by_role("button", name="连线", exact=True)
     expect(price).to_be_visible()
-    precision = page.get_by_role("group", name="网格精度")
+    precision = page.get_by_role("group", name="网格精度", exact=True)
     rows = page.locator("#vol tbody tr")
     expect(precision.locator('[aria-pressed=true]')).to_have_text("0.05")
     expect(rows).to_have_count(14)
@@ -78,6 +92,31 @@ with sync_playwright() as pw:
         expect(button).to_have_attribute("aria-pressed", "true")
         expect(button).to_be_focused()
         expect(rows).to_have_count(count)
+    for table in ("heat", "matrix"):
+        rail = page.locator("#" + table + "Precision")
+        grid = page.locator("#" + table)
+        expect(rail.locator('[aria-pressed=true]')).to_have_text("0.05")
+        expect(grid.locator("tbody tr")).to_have_count(14)
+        expect(grid.locator("tbody tr").nth(6)).to_contain_text("0 ～ 0.05")
+        for step, count in [("0.10", 10), ("0.025", 22), ("0.20", 8)]:
+            button = rail.get_by_role("button", name=step, exact=True)
+            button.press("Space")
+            expect(button).to_be_focused()
+            expect(button).to_have_attribute("aria-pressed", "true")
+            expect(grid.locator("tbody tr")).to_have_count(count)
+            label = "0.2 ～ 0.4" if step == "0.20" else "0.2 ～ 0.3"
+            expect(grid.locator(".detail b")).to_contain_text(label)
+            expect(rows).to_have_count(10)
+            if table == "heat":
+                expect(page.locator("#pair")).to_contain_text(label)
+                expect(page.locator("#summary .metric").last).to_contain_text(f"{count} / 277")
+                expect(page.locator("#matrix tbody tr")).to_have_count(14)
+            else:
+                expect(page.locator("#heat tbody tr")).to_have_count(8)
+                expect(grid.locator(".detail b")).to_contain_text("-0.02 ～ 0.02")
+                grid.locator('button[data-col="1"]:enabled').click()
+                expect(grid.locator(".detail")).to_contain_text("3 / 2 天")
+                expect(grid.locator(".detail b")).to_contain_text("-0.1 ～ -0.02")
     assert len(queries) == 1
     metrics = page.locator("#summary .metric")
     expect(metrics).to_have_count(5)
@@ -91,7 +130,7 @@ with sync_playwright() as pw:
         left, right = metrics.first.bounding_box(), index.bounding_box()
         assert left["x"] + left["width"] < right["x"] and left["y"] == right["y"]
         assert metrics.evaluate_all("items => items.every(m => m.scrollWidth <= m.clientWidth)")
-        assert precision.evaluate("rail => rail.scrollWidth <= rail.clientWidth")
+        assert page.locator(".gs-head .rail").evaluate_all("rails => rails.every(r => r.scrollWidth <= r.clientWidth)")
     page.set_viewport_size({"width": 1440, "height": 1100})
     expect(link).to_be_visible()
     expect(link.locator("line")).to_have_count(1)
@@ -138,6 +177,8 @@ with sync_playwright() as pw:
     expect(gamma.locator("text").filter(has_text=full[0])).to_have_count(1)
     assert time_labels(gamma) == time_labels(price) == full
     assert len(queries) == 5
+    expect(page.locator("#heat tbody tr")).to_have_count(8)
+    expect(page.locator("#matrix tbody tr")).to_have_count(8)
     expect(precision.locator('[aria-pressed=true]')).to_have_text("0.10")
     expect(rows).to_have_count(10)
 

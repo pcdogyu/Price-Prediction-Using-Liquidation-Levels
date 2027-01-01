@@ -37,13 +37,18 @@
 </div>
 <p class="note" id="coverage"></p>
 </section>
-<section class="surface"><div class="gs-head"><h2>不同 Gamma 区间的上涨概率</h2><span>n 为样本数 · 不足 10 个时淡化显示 · 选择格子查看收益与置信区间</span></div>
+<section class="surface"><div class="gs-head"><h2>不同 Gamma 区间的上涨概率</h2>
+<div class="rail" id="heatPrecision" role="group" aria-label="上涨概率网格精度"></div></div>
+<p class="note">摘要随本表精度更新 · n 为样本数，不足 10 个时淡化显示 · 选择格子查看收益与置信区间</p>
 <div id="heat"></div></section>
 <div class="two">
 <section class="surface"><h2>穿轴前后平均收益</h2><p class="note">以穿轴可用时的开盘价为基准 · 横轴为相对分钟</p><div class="chart" id="curve"></div><div id="cross"></div></section>
 <section class="surface"><h2>领先与滞后</h2><p class="note">5 分钟 Gamma 变化与 5 分钟收益 · 正偏移表示 Gamma 领先</p><div class="chart" id="lags"></div><p id="lagNote" class="note"></p></section>
 </div>
-<section class="surface"><div class="gs-head"><h2>Gamma 与变化速度</h2><span>行代表当前值 · 列代表近 15 分钟变化量 · 格内为上涨概率</span></div><div id="matrix"></div></section>
+<section class="surface"><div class="gs-head"><h2>Gamma 与变化速度</h2>
+<div class="rail" id="matrixPrecision" role="group" aria-label="变化速度网格精度"></div></div>
+<p class="note">行对应 Gamma，列对应 15 分钟变化量，格内为上涨概率</p>
+<div id="matrix"></div></section>
 <section class="surface">
 <div class="gs-head"><h2>未来波动率与振幅</h2><div class="rail" id="precision" role="group" aria-label="网格精度"></div></div>
 <div class="gs-head note"><span id="gridNote"></span><span class="vol-scale">同列比较　低<i aria-hidden="true"></i>高</span></div>
@@ -55,6 +60,7 @@
 <div id="test" class="scroll"></div><div id="events" class="scroll"></div>
 <div class="pager"><span id="total"></span><button id="prev" type="button">上一页</button><button id="next" type="button">下一页</button></div></section>
 <details class="surface"><summary>数据口径与统计方法</summary>
+<p>三张表可分别调整 Gamma 行区间，默认精度为 0.05。精度为 0.025、0.05 或 0.10 时，按所选步长细分 −0.2 至 0.2 的区间，两端使用较宽区间。0.20 沿用原分组。精度切换不改变预测周期或 15 分钟变化量的分组。</p>
 <p>使用 Deribit 期权页归一化 Gamma，按持仓量取前 80 个反向合约，仅采用同口径且采集完整的记录。它反映 CALL 与 PUT 的相对强度，不能代表做市商实际仓位。双币关联只描述交叉关系，未剔除币种间共同波动。</p>
 <p>做市商指数使用 Gamma 来源币的币安期权净 GEX，按持仓量加权，CALL 计正、PUT 计负，金额为标的价格变动 1% 对应的美元敞口。正值估算为高抛低吸（涨卖跌买），负值估算为追涨杀跌（涨买跌卖），零值为中性。公开持仓量不能确定做市商的真实持仓和交易方向。</p>
 <p>指数取统计截止前已采集完成的最新快照，时间为北京时间。旧记录缺少完成时间时预留 2 分钟。超过 15 分钟、跨过每日 16:00 交割或合约覆盖不全时不判断。指数仅供参考，不参与下方收益统计。</p>

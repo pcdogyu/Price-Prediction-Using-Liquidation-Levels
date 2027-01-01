@@ -17,7 +17,8 @@
   const table = (cols,rows) => '<table><thead><tr>'+cols.map(c=>'<th scope="col">'+c+'</th>').join('')+'</tr></thead><tbody>'+
     rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
   const level = (r,i) => (r.Levels[i-1]??-1)+' ～ '+(r.Levels[i]??1);
-  const state = {modes:'BTC',directions:'BTC',ranges:'30d',precision:'0.05',
+  const precisions=['0.025','0.05','0.10','0.20'];
+  const state = {modes:'BTC',directions:'BTC',ranges:'30d',precision:'0.05',heatPrecision:'0.05',matrixPrecision:'0.05',
     layout:$('layout').querySelector('[aria-pressed=true]').value,links:{split:true,combined:false}};
   let data, page=0, controller;
   let view=null,drag=null,frame=0;
@@ -29,9 +30,9 @@
   }
   $('from').value=date(now-6*dayMs).slice(0,10);
   $('to').value=today;
-  function controls(id,items,label=x=>x,onChange=load){
+  function controls(id,items,label=x=>x,onChange=load,title){
     const rail=$(id);
-    rail.innerHTML='<span>'+rail.getAttribute('aria-label')+'</span>';
+    rail.innerHTML='<span>'+(title||rail.getAttribute('aria-label'))+'</span>';
     for (const x of items){
       const b=document.createElement('button');
       b.type='button';
@@ -46,7 +47,9 @@
     }
   }
   controls('modes',['BTC','ETH','双币关联']);
-  controls('precision',['0.025','0.05','0.10','0.20'],undefined,renderVolatility);
+  controls('heatPrecision',precisions,undefined,renderHeat,'网格精度');
+  controls('matrixPrecision',precisions,undefined,renderMatrix,'网格精度');
+  controls('precision',precisions,undefined,renderVolatility);
   $('modes').lastElementChild.before($('layout'));
   const layouts=$('layout').querySelectorAll('button');
   for(const b of layouts){
@@ -180,19 +183,32 @@
     });
   }
 
-  function render(r){
-    const col=r.Horizons.indexOf(r.Horizon),s=r.Heat[r.CurrentBin]?.[col];
+  function renderHeat(){
+    const r=data,grid=r.OtherGrids[state.heatPrecision]??r;
+    const col=r.Horizons.indexOf(r.Horizon),s=grid.Heat[grid.CurrentBin]?.[col];
     const history=state.ranges==='自定义'&&$('to').value<today;
     const last=history?'期末':'当前';
-    $('status').textContent=date(r.From)+' 至 '+date(r.To)+' · '+r.Source+' Gamma → '+r.Target+' '+period(r.Horizon)+' 收益 · '+
-      (r.Count?'有效记录 '+r.Count.toLocaleString()+' 条，最新起点 '+stamp(r.Last)+(r.Current==null?'（已过期）':''):'暂无符合口径的 Gamma 记录')+
-      (!r.Base.N?' · 暂无完整收益窗口':'');
     $('summary').innerHTML=metric(last+' '+r.Source+' Gamma',signed(r.Current,4),'近 15 分钟变化 '+signed(r.Delta,4),tone(r.Current))+
       '<a class="maker-link" href="'+base+'market-maker?at='+r.To+'#'+r.Source+'" title="查看 '+r.Source+' 做市商详情">'+marketMaker(r)+'</a>'+
       metric(period(r.Horizon)+' 历史上涨概率',cell(s,'Up'),'95% 区间 '+(s?.N?ci(s.CI):'—'),tone(s?.Lift),true)+
       metric('历史平均收益',cell(s,'Mean'),'基准上涨率 '+cell(r.Base,'Up'),tone(s?.Mean))+
       metric('区间样本 / 总样本',(s?.N??'—')+' / '+r.Base.N,'较基准提升 '+pp(s?.Lift));
-    $('pair').textContent=r.CurrentBin<0?'无新鲜 Gamma，暂停区间估计':'摘要对应 Gamma 区间 '+level(r,r.CurrentBin);
+    $('pair').textContent=grid.CurrentBin<0?'无新鲜 Gamma，暂停区间估计':'摘要对应 Gamma 区间 '+level(grid,grid.CurrentBin);
+    heatmap('heat',grid,r.Horizons.map(period),grid.Heat,col);
+  }
+
+  function renderMatrix(){
+    const r=data,grid=r.OtherGrids[state.matrixPrecision]??r;
+    const changeNames=r.Changes.map((v,i)=>i===0?'< '+v:r.Changes[i-1]+' ～ '+v);
+    changeNames.push('≥ '+r.Changes.at(-1));
+    const change=r.Delta==null?2:r.Changes.filter(x=>r.Delta>=x).length;
+    heatmap('matrix',grid,changeNames,grid.Matrix,change);
+  }
+
+  function render(r){
+    $('status').textContent=date(r.From)+' 至 '+date(r.To)+' · '+r.Source+' Gamma → '+r.Target+' '+period(r.Horizon)+' 收益 · '+
+      (r.Count?'有效记录 '+r.Count.toLocaleString()+' 条，最新起点 '+stamp(r.Last)+(r.Current==null?'（已过期）':''):'暂无符合口径的 Gamma 记录')+
+      (!r.Base.N?' · 暂无完整收益窗口':'');
     $('coverage').textContent=[
       r.Count?'统计覆盖 '+date(r.First)+' 至 '+date(r.Last):'',
       r.Backfilled?'MM 回补 '+r.Backfilled+' 分钟'+(r.Recomputed?'（含期权链重算 '+r.Recomputed+' 分钟）':''):'',
@@ -203,11 +219,8 @@
     $('joint').hidden=!r.Joint;
     if(r.Joint)$('joint').querySelector('.scroll').innerHTML=table([r.Source+' Gamma',r.Target+' Gamma','有效样本',r.Target+' 上涨率','平均收益','基准提升','95% 上涨率区间'],
       r.Joint.map((v,i)=>[i<2?'正':'负',i%2?'负':'正',v.N,cell(v,'Up'),cell(v,'Mean'),pp(v.Lift),ci(v.CI)]));
-    heatmap('heat',r,r.Horizons.map(period),r.Heat,col);
-    const changeNames=r.Changes.map((v,i)=>i===0?'< '+v:r.Changes[i-1]+' ～ '+v);
-    changeNames.push('≥ '+r.Changes.at(-1));
-    const change=r.Delta==null?2:r.Changes.filter(x=>r.Delta>=x).length;
-    heatmap('matrix',r,changeNames,r.Matrix,change);
+    renderHeat();
+    renderMatrix();
     renderVolatility();
     $('cross').innerHTML='<div class="detail">'+r.Cross.map((v,i)=>'<div><span>'+(i?'下穿':'上穿')+' '+v.N+' 次</span>顺向率 '+cell(v,i?'Down':'Up')+'</div>').join('')+'</div>';
     $('test').innerHTML=table(['事件','样本','上涨率','平均收益','相对基准提升','95% 提升区间（百分点）','探索性判断'],r.Cross.map((v,i)=>{

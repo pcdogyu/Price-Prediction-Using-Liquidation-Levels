@@ -104,5 +104,9 @@ func TestGammaStatsMenuAndQuery(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &r); err != nil || r.Base.N != 4 || r.Joint[0].Up != 100 || r.First != start.Add(time.Minute).UnixMilli() {
 			t.Fatal(err, r.Base, r.First)
 		}
+		if len(r.Heat) != 14 || len(r.Matrix) != 14 || len(r.OtherGrids) != 3 ||
+			r.Heat[12][0].N != 4 || r.Matrix[12][2].N != 1 || r.OtherGrids["0.20"].Heat[5][0].N != 4 {
+			t.Fatal("missing or inconsistent probability grids")
+		}
 	}
 }

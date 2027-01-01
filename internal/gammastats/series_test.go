@@ -37,15 +37,19 @@ func TestAlignmentAndMissingSamples(t *testing.T) {
 	if r.Base.N != 2 || len(r.Events) != 1 || !r.Events[0].Up || r.Events[0].Time != s.at(7) || r.Delta != nil {
 		t.Fatalf("base=%+v events=%+v", r.Base, r.Events)
 	}
-	if math.Abs(r.Base.Mean-2) > 1e-9 || math.Abs(r.Base.Range-8) > 1e-9 || r.Base.RV <= 0 || r.Heat[5][0].N != 1 {
+	if math.Abs(r.Base.Mean-2) > 1e-9 || math.Abs(r.Base.Range-8) > 1e-9 || r.Base.RV <= 0 || r.Heat[11][0].N != 1 {
 		t.Fatal(r.Base)
 	}
 	for step, grid := range r.Volatility {
+		prob := r.OtherGrids[step]
+		if step == "0.05" {
+			prob = &r.ProbabilityGrid
+		}
 		total := 0
 		for i, v := range grid.Rows {
 			total += v.N
-			if step == "0.20" && v != r.Heat[i][0].Volatility {
-				t.Fatalf("original grid differs from heatmap at %d", i)
+			if v != prob.Heat[i][0].Volatility {
+				t.Fatalf("%s grid differs from heatmap at %d", step, i)
 			}
 		}
 		if total != r.Base.N {
@@ -61,12 +65,17 @@ func TestAlignmentAndMissingSamples(t *testing.T) {
 }
 
 func TestVolatilityGrids(t *testing.T) {
-	grids := volatilityGrids([]Outcome{
+	samples := []Outcome{
 		{Gamma: -1}, {Gamma: -.4}, {Gamma: -.2}, {Gamma: -.05},
 		{Gamma: 0, High: .5, RV: 1}, {Gamma: .025, High: .5, Low: -.5, RV: 2},
 		{Gamma: .049, High: 1, Low: -1, RV: 3},
 		{Gamma: .05, High: 3}, {Gamma: .15}, {Gamma: .2}, {Gamma: 1},
-	})
+	}
+	grids := make(map[string]VolatilityGrid)
+	for step, grid := range probabilityGrids(nil) {
+		grid.fillColumn(grid.Heat, 0, samples, samples)
+		grids[step] = grid.volatility(0)
+	}
 	for step, count := range map[string]int{"0.025": 22, "0.05": 14, "0.10": 10, "0.20": 8} {
 		g := grids[step]
 		if len(g.Rows) != count || len(g.Levels) != count-1 || !slices.IsSorted(g.Levels) {
@@ -86,6 +95,55 @@ func TestVolatilityGrids(t *testing.T) {
 	if math.Abs(v.Range-3.5/3) > 1e-10 || v.RV != 2 || v.Above != [3]float64{200.0 / 3, 100.0 / 3, 0} ||
 		g.Rows[8].Above[2] != 100 || grids["0.025"].Rows[12].N != 2 {
 		t.Fatal(g.Rows)
+	}
+}
+
+func TestProbabilityGridResolutions(t *testing.T) {
+	s := sample(240)
+	for i := range s.rows {
+		s.rows[i].gamma = []float64{-.05, 0, .025, .05}[i/60]
+		if i >= 180 {
+			s.rows[i].close = 99
+		}
+	}
+	r := s.Analyze(60)
+	if len(r.OtherGrids) != 3 || len(r.Heat) != 14 || r.CurrentBin != 8 || r.Heat[7][3].N != 2 || r.Heat[8][3].Up != 0 {
+		t.Fatal("incorrect default grid", r.CurrentBin, r.Levels)
+	}
+	if r.OtherGrids["0.025"].Heat[12][3].N != 1 || r.OtherGrids["0.20"].Heat[4][3].N != 3 {
+		t.Fatal("fine and coarse grids did not regroup raw samples")
+	}
+	for step, want := range map[string]int{"0.025": 22, "0.05": 14, "0.10": 10, "0.20": 8} {
+		grid := r.OtherGrids[step]
+		if step == "0.05" {
+			grid = &r.ProbabilityGrid
+		}
+		if len(grid.Heat) != want || len(grid.Matrix) != want || grid.CurrentBin != bin(.05, grid.Levels) {
+			t.Fatalf("bad %s grid", step)
+		}
+		for j, h := range Horizons {
+			n := 0
+			for _, row := range grid.Heat {
+				n += row[j].N
+			}
+			if n != 240/h {
+				t.Fatalf("%s %dm: %d samples", step, h, n)
+			}
+		}
+		// Entry zero has no prior 15 minutes. All three later changes
+		// land in [0.02,0.1) and share the same two-up, one-down base.
+		n := 0
+		for _, row := range grid.Matrix {
+			for j, cell := range row {
+				n += cell.N
+				if cell.N > 0 && (j != 3 || cell.Baseline == nil || math.Abs(*cell.Baseline-200.0/3) > 1e-9) {
+					t.Fatalf("%s change column %d: %+v", step, j, cell)
+				}
+			}
+		}
+		if n != 3 {
+			t.Fatalf("%s matrix: %d samples", step, n)
+		}
 	}
 }
 

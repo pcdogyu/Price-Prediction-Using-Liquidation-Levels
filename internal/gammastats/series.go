@@ -135,19 +135,19 @@ type Report struct {
 	Backfilled, Recomputed                     int
 	Current, Delta                             *float64
 	MarketMaker                                MarketMakerIndex
-	Levels, Changes                            []float64
+	Changes                                    []float64
 	Horizons                                   []int
 	Line                                       []Point
 	Base                                       Summary
-	CurrentBin                                 int
-	Heat, Matrix                               [][]Summary
-	Volatility                                 map[string]VolatilityGrid
-	Joint                                      []Summary
-	Events                                     []Event
-	Cross                                      [2]Summary
-	Curve                                      []Curve
-	Lags                                       []Lag
-	Rolling                                    []Rolling
+	ProbabilityGrid
+	OtherGrids map[string]*ProbabilityGrid
+	Volatility map[string]VolatilityGrid
+	Joint      []Summary
+	Events     []Event
+	Cross      [2]Summary
+	Curve      []Curve
+	Lags       []Lag
+	Rolling    []Rolling
 }
 
 func (s *Series) prepare(r *Report) {
@@ -205,7 +205,6 @@ func (s *Series) prepare(r *Report) {
 	if r.To-r.Last <= domain.OptionGammaStaleAfter.Milliseconds() {
 		m := s.rows[last]
 		r.Current = &m.gamma
-		r.CurrentBin = bin(m.gamma, Levels[:])
 		if m.run > 15 {
 			d := m.gamma - s.rows[last-15].gamma
 			r.Delta = &d
@@ -298,52 +297,42 @@ func (s *Series) outcome(i, h int) Outcome {
 // Each horizon uses a single chronological, non-overlapping sample shared
 // by all bins and its baseline. Entry is at the first open after observation.
 func (s *Series) Analyze(h int) Report {
-	r := Report{Source: s.Source, Target: s.Target, From: s.From.UnixMilli(), To: s.To.UnixMilli(), Horizon: h, Removed: s.Removed, CurrentBin: -1,
-		Levels: Levels[:], Changes: Changes[:], Horizons: Horizons[:]}
+	r := Report{Source: s.Source, Target: s.Target, From: s.From.UnixMilli(), To: s.To.UnixMilli(), Horizon: h, Removed: s.Removed,
+		Changes: Changes[:], Horizons: Horizons[:]}
 	s.prepare(&r)
-	n := len(Levels) + 1
-	r.Heat = make([][]Summary, n)
-	r.Matrix = make([][]Summary, n)
-	for b := range n {
-		r.Heat[b] = make([]Summary, len(Horizons))
-		r.Matrix[b] = make([]Summary, len(Changes)+1)
-	}
+	grids := probabilityGrids(r.Current)
+	r.Volatility = make(map[string]VolatilityGrid, len(grids))
 	var selected []Outcome
 	for col, period := range Horizons {
 		var base []Outcome
-		bins := make([][]Outcome, n)
 		for i := 0; i+period <= len(s.rows); {
 			if !s.rows[i].has || !s.valid(i, period) {
 				i++
 				continue
 			}
-			o := s.outcome(i, period)
-			b := bin(o.Gamma, r.Levels)
-			bins[b] = append(bins[b], o)
-			base = append(base, o)
+			base = append(base, s.outcome(i, period))
 			i += period
 		}
-		for b, g := range bins {
-			r.Heat[b][col] = summarize(g, base)
+		for step, grid := range grids {
+			grid.fillColumn(grid.Heat, col, base, base)
+			if period == h {
+				r.Volatility[step] = grid.volatility(col)
+			}
 		}
 		if period == h {
 			selected = base
 		}
 	}
 	r.Base = summarize(selected, nil)
-	r.Volatility = volatilityGrids(selected)
 	var joint [4][]Outcome
 	var paired, withDelta []Outcome
-	cells := make([][][]Outcome, n)
-	for i := range cells {
-		cells[i] = make([][]Outcome, len(Changes)+1)
-	}
+	byChange := make([][]Outcome, len(Changes)+1)
 	for _, o := range selected {
 		i := int((o.Time - r.From) / 60000)
 		m := s.rows[i]
 		if m.run > 15 {
-			b, c := bin(m.gamma, r.Levels), bin(m.gamma-s.rows[i-15].gamma, r.Changes)
-			cells[b][c] = append(cells[b][c], o)
+			c := bin(m.gamma-s.rows[i-15].gamma, r.Changes)
+			byChange[c] = append(byChange[c], o)
 			withDelta = append(withDelta, o)
 		}
 		if m.paired && m.gamma != 0 && m.peer != 0 {
@@ -358,11 +347,15 @@ func (s *Series) Analyze(h int) Report {
 			paired = append(paired, o)
 		}
 	}
-	for b, row := range cells {
-		for c, g := range row {
-			r.Matrix[b][c] = summarize(g, withDelta)
+	for _, grid := range grids {
+		for c, samples := range byChange {
+			grid.fillColumn(grid.Matrix, c, samples, withDelta)
 		}
 	}
+	// Keep the default at the top level without sending its cells twice.
+	r.ProbabilityGrid = *grids[defaultPrecision]
+	delete(grids, defaultPrecision)
+	r.OtherGrids = grids
 	if s.Source != s.Target {
 		for _, g := range joint {
 			r.Joint = append(r.Joint, summarize(g, paired))

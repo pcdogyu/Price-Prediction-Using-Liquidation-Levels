@@ -50,11 +50,18 @@ type VolatilityGrid struct {
 	Rows   []Volatility
 }
 
+type ProbabilityGrid struct {
+	Levels       []float64
+	CurrentBin   int
+	Heat, Matrix [][]Summary
+}
+
+const defaultPrecision = "0.05"
+
 // Subdivide the dense centre in integer thousandths so exact boundary
-// observations stay in the same bin at every resolution. Keep the original
-// 0.20 grid available for direct comparisons with the return heatmap.
-func volatilityGrids(samples []Outcome) map[string]VolatilityGrid {
-	grids := make(map[string]VolatilityGrid, 4)
+// observations start a new bin at every shared boundary.
+func probabilityGrids(current *float64) map[string]*ProbabilityGrid {
+	grids := make(map[string]*ProbabilityGrid, 4)
 	for label, step := range map[string]int{"0.025": 25, "0.05": 50, "0.10": 100, "0.20": 200} {
 		levels := Levels[:]
 		if step < 200 {
@@ -64,16 +71,39 @@ func volatilityGrids(samples []Outcome) map[string]VolatilityGrid {
 			}
 			levels = append(levels, .3, .4)
 		}
-		rows := make([]Volatility, len(levels)+1)
-		for _, o := range samples {
-			rows[bin(o.Gamma, levels)].add(o)
+		n := len(levels) + 1
+		grid := &ProbabilityGrid{Levels: levels, CurrentBin: -1, Heat: make([][]Summary, n), Matrix: make([][]Summary, n)}
+		if current != nil {
+			grid.CurrentBin = bin(*current, levels)
 		}
-		for i := range rows {
-			rows[i].normalize()
+		for i := range n {
+			grid.Heat[i] = make([]Summary, len(Horizons))
+			grid.Matrix[i] = make([]Summary, len(Changes)+1)
 		}
-		grids[label] = VolatilityGrid{Levels: levels, Rows: rows}
+		grids[label] = grid
 	}
 	return grids
+}
+
+// Group the original observations, preserving the reference population for
+// lift and paired day-block intervals even when a column only covers a subset.
+func (g *ProbabilityGrid) fillColumn(table [][]Summary, col int, samples, baseline []Outcome) {
+	bins := make([][]Outcome, len(g.Levels)+1)
+	for _, o := range samples {
+		i := bin(o.Gamma, g.Levels)
+		bins[i] = append(bins[i], o)
+	}
+	for i, group := range bins {
+		table[i][col] = summarize(group, baseline)
+	}
+}
+
+func (g *ProbabilityGrid) volatility(col int) VolatilityGrid {
+	rows := make([]Volatility, len(g.Heat))
+	for i, row := range g.Heat {
+		rows[i] = row[col].Volatility
+	}
+	return VolatilityGrid{Levels: g.Levels, Rows: rows}
 }
 
 type counts struct{ n, up int }
