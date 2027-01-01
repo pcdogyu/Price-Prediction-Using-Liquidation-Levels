@@ -8,6 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parent
 queries = []
+saved = []
 maker = dict(State="ok", Time=1798703700000, NetGEXUSD=-1109021.16)
 
 
@@ -38,12 +39,19 @@ def fixture(route):
     if url.path == "/gamma-stats":
         html = (root / "gamma-stats.html").read_text(encoding="utf-8")
         route.fulfill(content_type="text/html; charset=utf-8", body=html.replace("{{BASE}}", "/").replace("{{NAV}}", ""))
+    elif url.path == "/api/v1/user/gamma-preferences":
+        if route.request.method == "PUT":
+            saved.append(route.request.post_data_json)
+        route.fulfill(json=saved[-1] if saved else dict(mode="ETH", direction="BTC", period="24h"))
     elif url.path == "/api/v1/gamma-stats":
         queries.append(parse_qs(url.query))
         end = 1798704000000
         q = queries[-1]
-        days = int(q["days"][0]) if "days" in q else (date.fromisoformat(q["to"][0]) - date.fromisoformat(q["from"][0])).days + 1
-        start = end - days * 86400000
+        if "hours" in q:
+            start = end - int(q["hours"][0]) * 3600000
+        else:
+            days = int(q["days"][0]) if "days" in q else (date.fromisoformat(q["to"][0]) - date.fromisoformat(q["from"][0])).days + 1
+            start = end - days * 86400000
         points = [dict(Time=start + (end - start) * i // 100, Price=1500 + i,
                        Gamma=-.2 if i < 50 else .2, Crossing=1 if i == 50 else 0) for i in range(101)]
         empty = dict(N=0, Up=0, Above=[0, 0, 0])
@@ -160,7 +168,9 @@ with sync_playwright() as pw:
     page.get_by_role("button", name="分拆").click()
     expect(toggle).to_have_attribute("aria-pressed", "false")
     toggle.click()
-    assert queries[0]["days"] == ["30"]
+    assert not saved and queries[0] == dict(source=["ETH"], target=["ETH"], hours=["24"])
+    expect(page.locator("#modes > button[aria-pressed=true]")).to_have_text("ETH")
+    expect(page.locator("#ranges [aria-pressed=true]")).to_have_text("24小时")
     for label, days in [("2周", "14"), ("3周", "21"), ("180天", "180"), ("1年", "365")]:
         button = page.get_by_role("button", name=label, exact=True)
         button.click()
@@ -208,6 +218,7 @@ with sync_playwright() as pw:
     submit.click()
     expect(page.locator("#status")).to_contain_text("最多 365 天")
     assert len(queries) == 6
+    assert len(saved) == 5
     yesterday = (today - timedelta(days=1)).isoformat()
     end.fill(yesterday)
     submit.click()
@@ -224,7 +235,35 @@ with sync_playwright() as pw:
     ]:
         maker.update(State=status, NetGEXUSD=net)
         page.get_by_role("button", name="刷新数据").click()
-        expect(metrics.first).to_contain_text("期末 BTC Gamma")
+        expect(metrics.first).to_contain_text("期末 ETH Gamma")
         expect(index.locator("strong")).to_have_text(mode)
         expect(index.locator("small")).to_contain_text(hint)
+    assert len(saved) == 6
+    page.reload()
+    expect(price).to_be_visible()
+    expect(start).to_have_value(earliest)
+    expect(end).to_have_value(yesterday)
+    assert queries[-1]["from"] == [earliest] and queries[-1]["to"] == [yesterday]
+    page.get_by_role("button", name="BTC", exact=True).click()
+    page.get_by_role("button", name="4小时", exact=True).click()
+    expect(price).to_be_visible()
+    page.reload()
+    expect(price).to_be_visible()
+    expect(page.locator("#modes > button[aria-pressed=true]")).to_have_text("BTC")
+    expect(page.locator("#ranges [aria-pressed=true]")).to_have_text("4小时")
+    assert queries[-1] == dict(source=["BTC"], target=["BTC"], hours=["4"])
+    page.get_by_role("button", name="双币关联", exact=True).click()
+    page.locator("#directions button").last.click()
+    expect(price).to_be_visible()
+    page.reload()
+    expect(price).to_be_visible()
+    assert queries[-1] == dict(source=["ETH"], target=["BTC"], hours=["4"])
+    page.route("**/user/gamma-preferences", lambda route: route.fulfill(status=503), times=1)
+    retry = page.get_by_role("button", name="12小时", exact=True)
+    retry.click()
+    expect(page.locator("#preferenceError")).to_be_visible()
+    expect(retry).not_to_have_attribute("aria-busy", "true")
+    retry.click()
+    expect(page.locator("#preferenceError")).to_be_hidden()
+    assert saved[-1]["period"] == "12h"
     browser.close()

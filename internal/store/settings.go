@@ -1,11 +1,46 @@
 package store
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+const gammaPreferencesSchema = `CREATE TABLE IF NOT EXISTS user_gamma_preferences(
+username TEXT PRIMARY KEY,mode TEXT NOT NULL,direction TEXT NOT NULL,period TEXT NOT NULL,
+date_from TEXT NOT NULL,date_to TEXT NOT NULL,updated_ts INTEGER NOT NULL);`
+
+type UserGammaPreferences struct {
+	Mode      string `json:"mode"`
+	Direction string `json:"direction"`
+	Period    string `json:"period"`
+	From      string `json:"from,omitempty"`
+	To        string `json:"to,omitempty"`
+}
+
+func (s *Store) LoadUserGammaPreferences(ctx context.Context, username string) (UserGammaPreferences, error) {
+	var p UserGammaPreferences
+	err := s.settings().QueryRowContext(ctx, `SELECT mode,direction,period,date_from,date_to FROM user_gamma_preferences WHERE username=?`, username).
+		Scan(&p.Mode, &p.Direction, &p.Period, &p.From, &p.To)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserGammaPreferences{}, nil
+	}
+	return p, err
+}
+
+func (s *Store) SaveUserGammaPreferences(ctx context.Context, username string, p UserGammaPreferences) error {
+	_, err := s.settings().ExecContext(ctx, `INSERT INTO user_gamma_preferences(username,mode,direction,period,date_from,date_to,updated_ts)
+VALUES(?,?,?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET mode=excluded.mode,direction=excluded.direction,
+period=excluded.period,date_from=excluded.date_from,date_to=excluded.date_to,updated_ts=excluded.updated_ts`,
+		username, p.Mode, p.Direction, p.Period, p.From, p.To, time.Now().UnixMilli())
+	return err
+}
 
 // migrateSettingsState initializes only UI and background-state tables in a
 // standalone settings database. The unified database keeps rollback copies.
 func (s *Store) migrateSettingsState(ctx context.Context) error {
-	_, err := s.settings().ExecContext(ctx, `
+	_, err := s.settings().ExecContext(ctx, gammaPreferencesSchema+`
 CREATE TABLE IF NOT EXISTS admin_menu(id INTEGER PRIMARY KEY CHECK(id=1),payload BLOB NOT NULL,updated_ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS user_menu(username TEXT PRIMARY KEY,payload BLOB NOT NULL,updated_ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS user_theme(username TEXT PRIMARY KEY,theme TEXT NOT NULL,updated_ts INTEGER NOT NULL);

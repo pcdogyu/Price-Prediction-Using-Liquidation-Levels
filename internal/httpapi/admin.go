@@ -32,6 +32,8 @@ type adminUserStore interface {
 	SaveUserMenu(context.Context, string, []byte) error
 	LoadUserTheme(context.Context, string) (string, bool, error)
 	SaveUserTheme(context.Context, string, string) error
+	LoadUserGammaPreferences(context.Context, string) (store.UserGammaPreferences, error)
+	SaveUserGammaPreferences(context.Context, string, store.UserGammaPreferences) error
 	LoadUserChartSignalPreferences(context.Context, string) (store.UserChartSignalPreferences, error)
 	PatchUserChartSignalPreference(context.Context, string, string, bool) (store.UserChartSignalPreferences, error)
 }

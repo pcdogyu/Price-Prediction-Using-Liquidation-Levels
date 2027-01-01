@@ -66,7 +66,7 @@ go run ./cmd/server
 - 登录后可调用 `GET /api/v1/options/history?symbol=BTCUSDT` 或 `?symbol=ETHUSDT`，默认最近一小时。按 RFC3339 的 `from`、`to` 查询分钟索引，含起点、不含终点，单次最长 24 小时。结果 `data` 按时间升序，`chain` 只关联同币种、同采样时间的快照。没有对应历史时为 null。
 - `action` 的 `long`、`short`、`wait` 对应看多、看空、观望。具体原因见 `insights.plan.state`，价格条件见 `insights.plan.price`。回测只在 `evaluated_at` 之后使用信号，不能按分钟起点 `minute` 成交。只读接口不会触发采集或下单。记录器健康状态见 `option_history_BTCUSDT` 和 `option_history_ETHUSDT`。
 
-“Gamma 统计”页（`/gamma-stats`）独立展示 BTC、ETH 以及双币交叉关系，不接入报警或下单。接口 `GET /api/v1/gamma-stats?source=BTC&target=ETH&hours=4` 使用来源币的 Deribit 归一化 Gamma 与目标币的 Binance 永续价格。两币相同时分析自身。历史范围可选最近 1、4、12、24、48 小时（`hours`）、最近 1–365 天（`days`，默认 30 天），或北京时间日期 `from` 和 `to`（YYYY-MM-DD，含首尾，最多 365 天），三者互斥。页面摘要和穿轴统计沿用 1 小时收益，热力图展示多周期结果。接口仍支持 `horizon` 参数，单位为分钟，可选 5、15、30、60、240、720、1440。
+“Gamma 统计”页（`/gamma-stats`）独立展示 BTC、ETH 以及双币交叉关系，不接入报警或下单。页面按登录账号保存观察品种、双币关联方向和历史范围（含自定义日期），下次进入时自动恢复。未配置时显示 ETH 最近 24 小时。自定义日期超出保留期后，品种不变，范围恢复为最近 24 小时。接口 `GET /api/v1/gamma-stats?source=BTC&target=ETH&hours=4` 使用来源币的 Deribit 归一化 Gamma 与目标币的 Binance 永续价格。两币相同时分析自身。历史范围可选最近 1、4、12、24、48 小时（`hours`）、最近 1–365 天（`days`，直接调用统计接口时省略范围则默认 30 天），或北京时间日期 `from` 和 `to`（YYYY-MM-DD，含首尾，最多 365 天），三者互斥。页面摘要和穿轴统计沿用 1 小时收益，热力图展示多周期结果。接口仍支持 `horizon` 参数，单位为分钟，可选 5、15、30、60、240、720、1440。
 
 摘要中的“做市商指数”以 Gamma 来源币的币安期权净 GEX 估算对冲行为。正值显示高抛低吸，负值显示追涨杀跌，零值显示中性。接口 `MarketMaker` 返回状态、采样时间和净 GEX（美元）。取统计期末前已采集完成的最新快照，缺少完成时间的旧快照预留 2 分钟。超过 15 分钟、跨北京时间 16:00 交割、覆盖不全或缺失时不判方向，`NetGEXUSD` 为 null。公开数据无法确认做市商真实净仓，该指数不参与 Deribit 统计、报警或下单。
 
@@ -268,7 +268,7 @@ systemctl start liquidation-predictor.service
 
 普通启动和发布不会自动复制预测与回测结果；目标库没有当前主库的已提交迁移标记时，服务继续使用 `APP_DATABASE`。迁移只复制上述两张表，不删除主库旧表，确认预测接口、回测页面和历史保留任务正常后再安排旧表清理；需要回退时恢复不带 `APP_MODELS_DATABASE` 的旧环境并重启即可。
 
-UI 与后台候选符号状态可以在维护窗口从统一数据库拆分到 `APP_SETTINGS_DATABASE` 指定的独立 SQLite 文件。当前边界包含 `admin_menu`、`user_menu`、`user_theme` 和 `background_symbol_snapshot`；认证会话、用户、审计，以及交易和采集数据仍保留在各自原库。确认服务已停止后，只传递非敏感路径执行一次：
+UI 与后台候选符号状态可以在维护窗口从统一数据库拆分到 `APP_SETTINGS_DATABASE` 指定的独立 SQLite 文件。当前边界包含 `admin_menu`、`user_menu`、`user_theme`、`user_chart_signal_preferences`、`user_gamma_preferences` 和 `background_symbol_snapshot`；认证会话、用户、审计，以及交易和采集数据仍保留在各自原库。确认服务已停止后，只传递非敏感路径执行一次：
 
 ```bash
 systemctl stop liquidation-predictor.service

@@ -670,6 +670,7 @@ CREATE INDEX IF NOT EXISTS auth_audit_created ON auth_audit(created_ts DESC);
 CREATE TABLE IF NOT EXISTS admin_menu(id INTEGER PRIMARY KEY CHECK(id=1),payload BLOB NOT NULL,updated_ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS user_menu(username TEXT PRIMARY KEY,payload BLOB NOT NULL,updated_ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS user_theme(username TEXT PRIMARY KEY,theme TEXT NOT NULL,updated_ts INTEGER NOT NULL);
+` + gammaPreferencesSchema + `
 CREATE TABLE IF NOT EXISTS user_chart_signal_preferences(username TEXT PRIMARY KEY,tvbot_signals INTEGER NOT NULL DEFAULT 1,coinglass_signals INTEGER NOT NULL DEFAULT 1,warning_signals INTEGER NOT NULL DEFAULT 1,aggressive_signals INTEGER NOT NULL DEFAULT 1,steady_signals INTEGER NOT NULL DEFAULT 1,value_area_signals INTEGER NOT NULL DEFAULT 1,actual_trades INTEGER NOT NULL DEFAULT 1,up_candles INTEGER NOT NULL DEFAULT 1,down_candles INTEGER NOT NULL DEFAULT 1,long_liquidations INTEGER NOT NULL DEFAULT 1,short_liquidations INTEGER NOT NULL DEFAULT 1,volume_profile INTEGER NOT NULL DEFAULT 1,top_volume_bins INTEGER NOT NULL DEFAULT 1,leverage_10x INTEGER NOT NULL DEFAULT 1,leverage_25x INTEGER NOT NULL DEFAULT 1,leverage_50x INTEGER NOT NULL DEFAULT 1,leverage_100x INTEGER NOT NULL DEFAULT 1,val_line INTEGER NOT NULL DEFAULT 1,vah_line INTEGER NOT NULL DEFAULT 1,model_signals INTEGER NOT NULL DEFAULT 1,updated_ts INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS background_symbol_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),payload BLOB NOT NULL,updated_ts INTEGER NOT NULL);`
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
@@ -862,19 +863,16 @@ func (s *Store) SetAuthUserState(ctx context.Context, username, role string, dis
 
 func (s *Store) DeleteAuthUser(ctx context.Context, username string) error {
 	username = strings.TrimSpace(username)
-	if s.settingsDB != nil && s.settingsDB != s.db {
-		if _, err := s.settings().ExecContext(ctx, `DELETE FROM user_theme WHERE username=?`, username); err != nil {
-			return err
+	deletePreferences := func(exec func(context.Context, string, ...any) (sql.Result, error)) error {
+		for _, table := range []string{"user_theme", "user_chart_signal_preferences", "user_gamma_preferences"} {
+			if _, err := exec(ctx, "DELETE FROM "+table+" WHERE username=?", username); err != nil {
+				return err
+			}
 		}
-		if _, err := s.settings().ExecContext(ctx, `DELETE FROM user_chart_signal_preferences WHERE username=?`, username); err != nil {
-			return err
-		}
+		return nil
 	}
-	if s.authDB != nil && s.authDB != s.db && (s.settingsDB == nil || s.settingsDB == s.db) {
-		if _, err := s.settings().ExecContext(ctx, `DELETE FROM user_theme WHERE username=?`, username); err != nil {
-			return err
-		}
-		if _, err := s.settings().ExecContext(ctx, `DELETE FROM user_chart_signal_preferences WHERE username=?`, username); err != nil {
+	if s.settings() != s.auth() {
+		if err := deletePreferences(s.settings().ExecContext); err != nil {
 			return err
 		}
 	}
@@ -889,11 +887,8 @@ func (s *Store) DeleteAuthUser(ctx context.Context, username string) error {
 	if _, err = tx.ExecContext(ctx, `DELETE FROM maker_telegram WHERE username=?`, username); err != nil {
 		return err
 	}
-	if (s.authDB == nil || s.authDB == s.db) && (s.settingsDB == nil || s.settingsDB == s.db) {
-		if _, err = tx.ExecContext(ctx, `DELETE FROM user_theme WHERE username=?`, username); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM user_chart_signal_preferences WHERE username=?`, username); err != nil {
+	if s.settings() == s.auth() {
+		if err = deletePreferences(tx.ExecContext); err != nil {
 			return err
 		}
 	}

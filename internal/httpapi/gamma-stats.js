@@ -1,5 +1,5 @@
 'use strict';
-(() => {
+(async () => {
   const $ = id => document.getElementById(id);
   const base = document.querySelector('meta[name="app-base"]').content;
   const date = ms => new Date(ms+28800000).toISOString().slice(0,16).replace('T',' ');
@@ -18,7 +18,7 @@
     rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
   const level = (r,i) => (r.Levels[i-1]??-1)+' ～ '+(r.Levels[i]??1);
   const precisions=['0.025','0.05','0.10','0.20'];
-  const state = {modes:'BTC',directions:'BTC',ranges:'30d',precision:'0.05',heatPrecision:'0.05',matrixPrecision:'0.05',
+  const state = {modes:'ETH',directions:'BTC',ranges:'24h',precision:'0.05',heatPrecision:'0.05',matrixPrecision:'0.05',
     layout:$('layout').querySelector('[aria-pressed=true]').value,links:{split:true,combined:false}};
   let data, page=0, controller;
   let view=null,drag=null,frame=0;
@@ -30,7 +30,49 @@
   }
   $('from').value=date(now-6*dayMs).slice(0,10);
   $('to').value=today;
-  function controls(id,items,label=x=>x,onChange=load,title){
+  const preferencesURL=base+'api/v1/user/gamma-preferences';
+  const preferenceError=$('preferenceError');
+  $('refresh').disabled=true;
+  try{
+    const res=await fetch(preferencesURL,{cache:'no-store',signal:AbortSignal.timeout(5000)});
+    if(!res.ok)throw Error(res.status);
+    const p=await res.json();
+    state.modes=p.mode==='dual'?'双币关联':p.mode;
+    state.directions=p.direction;
+    state.ranges=p.period==='custom'?'自定义':p.period;
+    if(p.period==='custom'){
+      $('from').value=p.from;
+      $('to').value=p.to;
+    }
+  }catch{
+    preferenceError.textContent='无法读取个人设置，暂时显示 ETH 最近 24 小时。';
+    preferenceError.hidden=false;
+  }finally{
+    $('refresh').disabled=false;
+  }
+  // Serialize writes independently of cancellable report requests.
+  let saving=false,pending;
+  async function savePreferences(selection){
+    pending=selection;
+    if(saving)return;
+    saving=true;
+    while(pending){
+      const body=JSON.stringify(pending);
+      pending=null;
+      try{
+        const res=await fetch(preferencesURL,{method:'PUT',headers:{'Content-Type':'application/json'},
+          body,keepalive:true,signal:AbortSignal.timeout(8000)});
+        if(!res.ok)throw Error(res.status);
+        preferenceError.hidden=true;
+      }catch{
+        preferenceError.textContent='本次选择未能保存，请重新选择品种或周期重试。';
+        preferenceError.hidden=false;
+      }
+    }
+    saving=false;
+  }
+  const selectFilter=button=>load(button,true);
+  function controls(id,items,label=x=>x,onChange=selectFilter,title){
     const rail=$(id);
     rail.innerHTML='<span>'+(title||rail.getAttribute('aria-label'))+'</span>';
     for (const x of items){
@@ -63,9 +105,9 @@
   const rangeLabels={'14d':'2周','21d':'3周','365d':'1年'};
   controls('ranges',['1h','4h','12h','24h','48h','7d','14d','21d','30d','60d','90d','180d',maxDays+'d','自定义'],
     x=>rangeLabels[x]??x.replace('h','小时').replace('d','天'));
-  $('dates').onsubmit=e=>{e.preventDefault();load(e.submitter)};
+  $('dates').onsubmit=e=>{e.preventDefault();selectFilter(e.submitter)};
   $('refresh').onclick=()=>load($('refresh'));
-  async function load(button){
+  async function load(button,save=false){
     $('directions').hidden=state.modes!=='双币关联';
     $('dates').hidden=state.ranges!=='自定义';
     controller?.abort();
@@ -86,6 +128,11 @@
       }
       q.set('from',a);q.set('to',b);
     }else q.set(state.ranges.endsWith('h')?'hours':'days',state.ranges.slice(0,-1));
+    if(save){
+      const selection={mode:dual?'dual':state.modes,direction:state.directions,period:state.ranges};
+      if(q.has('from'))Object.assign(selection,{period:'custom',from:q.get('from'),to:q.get('to')});
+      savePreferences(selection);
+    }
     $('status').textContent='正在统计 '+source+' Gamma 与 '+target+' 收益…';
     button.setAttribute('aria-busy','true');
     const timer=setTimeout(()=>ctl.abort(),60000);

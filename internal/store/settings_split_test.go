@@ -31,6 +31,12 @@ func TestOpenWithSettingsDatabaseRoutesUIAndBackgroundState(t *testing.T) {
 	if err := st.SaveUserTheme(ctx, "alice", "dark"); err != nil {
 		t.Fatal(err)
 	}
+	pref := UserGammaPreferences{Mode: "BTC", Direction: "ETH", Period: "12h"}
+	for _, username := range []string{"alice", "bob"} {
+		if err := st.SaveUserGammaPreferences(ctx, username, pref); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := st.PatchUserChartSignalPreference(ctx, "alice", "warning_signals", false); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +64,12 @@ func TestOpenWithSettingsDatabaseRoutesUIAndBackgroundState(t *testing.T) {
 	if err := st.DeleteAuthUser(ctx, "alice"); err != nil {
 		t.Fatal(err)
 	}
+	if got, err := st.LoadUserGammaPreferences(ctx, "alice"); err != nil || got != (UserGammaPreferences{}) {
+		t.Fatalf("deleted user gamma preferences=%+v err=%v", got, err)
+	}
+	if got, err := st.LoadUserGammaPreferences(ctx, "bob"); err != nil || got != pref {
+		t.Fatalf("remaining gamma preferences=%+v err=%v", got, err)
+	}
 
 	mainDB, err := sql.Open("sqlite", mainPath+"?mode=ro")
 	if err != nil {
@@ -69,7 +81,7 @@ func TestOpenWithSettingsDatabaseRoutesUIAndBackgroundState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer settingsDB.Close()
-	for _, table := range []string{"admin_menu", "user_menu", "user_chart_signal_preferences", "background_symbol_snapshot"} {
+	for _, table := range []string{"admin_menu", "user_menu", "user_chart_signal_preferences", "user_gamma_preferences", "background_symbol_snapshot"} {
 		var mainCount, settingsCount int
 		if err := mainDB.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&mainCount); err != nil {
 			t.Fatal(err)

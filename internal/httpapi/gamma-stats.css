@@ -19,7 +19,7 @@
 .gs #priceLine{border-top:1px solid var(--line);margin-top:8px}
 .gs .rail button[aria-pressed=true],.gs .legend button[aria-pressed=true]{background:var(--selected-bg);color:var(--buy);border-color:color-mix(in srgb,var(--buy) 40%,transparent);font-weight:650}
 .gs #status,.gs .note,.gs-head>span,.gs .pager,.gs details p,.gs .legend{color:var(--muted);font-size:13px}
-.gs #status{margin:12px 2px}.gs #status.bad{color:var(--sell)}
+.gs #status{margin:12px 2px}.gs #status.bad,.gs #preferenceError{color:var(--sell)}
 .gs-head{justify-content:space-between;gap:5px 20px}
 .gs .two,.gs #summary{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .gs #summary{grid-template-columns:repeat(5,minmax(0,1fr))}

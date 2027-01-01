@@ -2,19 +2,100 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/authn"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/gammastats"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/store"
 )
+
+func TestGammaPreferencesPerUser(t *testing.T) {
+	password := rand.Text()
+	hash, err := authn.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, st := testService(t, config.Config{AuthUsername: "alice", AuthPasswordHash: hash}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.CreateAuthUser(ctx, "bob", hash, "user"); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.auth.ReloadUsers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	login := func(user string) string {
+		t.Helper()
+		token, _, err := srv.auth.Login("127.0.0.1", user, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	request := func(token, method, body string, status int) store.UserGammaPreferences {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/v1/user/gamma-preferences", strings.NewReader(body))
+		if token != "" {
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: token})
+		}
+		w := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s status=%d want=%d", method, w.Code, status)
+		}
+		var p store.UserGammaPreferences
+		if status == 200 && (w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &p) != nil) {
+			t.Fatal("missing cache protection or invalid preferences")
+		}
+		return p
+	}
+	request("", "GET", "", 401)
+	alice, bob := login("alice"), login("bob")
+	defaults := store.UserGammaPreferences{Mode: "ETH", Direction: "BTC", Period: "24h"}
+	if p := request(alice, "GET", "", 200); p != defaults {
+		t.Fatal(p)
+	}
+	saved := request(alice, "PUT", `{"mode":"BTC","direction":"ETH","period":"4h"}`, 200)
+	if saved.Mode != "BTC" || saved.Period != "4h" || request(bob, "GET", "", 200) != defaults {
+		t.Fatal("preferences not isolated")
+	}
+	for _, body := range []string{
+		`{"mode":"BTC","direction":"BTC","period":"4h","username":"bob"}`,
+		`{"mode":"DOGE","direction":"BTC","period":"24h"}`,
+		`{"mode":"ETH","direction":"BTC","period":"2h"}`,
+		`{"mode":"ETH","direction":"BTC","period":"custom","from":"2000-01-01","to":"2000-01-02"}`,
+	} {
+		request(alice, "PUT", body, 400)
+	}
+	if request(login("alice"), "GET", "", 200) != saved {
+		t.Fatal("saved selection changed across sessions")
+	}
+	yesterday := time.Now().UTC().Add(-24 * time.Hour).Format(time.DateOnly)
+	custom := store.UserGammaPreferences{Mode: "dual", Direction: "ETH", Period: "custom", From: yesterday, To: yesterday}
+	body, _ := json.Marshal(custom)
+	request(bob, "PUT", string(body), 200)
+	if request(bob, "GET", "", 200) != custom {
+		t.Fatal("custom range not restored")
+	}
+	custom.From, custom.To = "2000-01-01", "2000-01-02"
+	if err := st.SaveUserGammaPreferences(ctx, "bob", custom); err != nil {
+		t.Fatal(err)
+	}
+	if p := request(bob, "GET", "", 200); p != (store.UserGammaPreferences{Mode: "dual", Direction: "ETH", Period: "24h"}) {
+		t.Fatalf("expired dates did not fall back independently: %+v", p)
+	}
+}
 
 func TestGammaStatsMenuAndQuery(t *testing.T) {
 	old := []adminMenuItem{{Key: "custom"}, {Key: "options"}, {Key: "system-info"}}
