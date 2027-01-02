@@ -48,8 +48,8 @@ func stackMakerCharts(charts ...image.Image) ([]byte, error) {
 	return chartPNG(img)
 }
 
-// Read only one day plus the opening GEX baseline. Crosses are confirmed on
-// one-minute closes even when several of them fall in the same five-minute bar.
+// Read only one day plus the opening GEX baseline. Keep the confirmed events
+// separate from the displayed index line's intersections.
 func (s *Service) makerTrend(ctx context.Context, symbol string, end time.Time, events []MakerCross) (*image.RGBA, error) {
 	from, to := end.Add(-24*time.Hour).UnixMilli(), end.UnixMilli()
 	rows, err := s.store.MakerMinutes(ctx, symbol, from-minuteMS, to)
@@ -62,6 +62,47 @@ func (s *Service) makerTrend(ctx context.Context, symbol string, end time.Time, 
 	}
 	addTrendCrosses(bars, events)
 	return renderMakerTrend(symbol, bars)
+}
+
+// Index markers describe the plotted lines only. They never trigger delivery.
+type makerIndexMarker struct {
+	at        int64
+	price     float64
+	direction int
+}
+
+// Mirror maker.js priceMarkers(bars, false), including a touch followed by
+// a strict exit. The chart draws each sample at its bar's end time.
+func makerIndexMarkers(bars []MakerFlow) []makerIndexMarker {
+	var markers []makerIndexMarker
+	var side int
+	var prevAt int64
+	var prevDelta, prevFlip float64
+	for _, b := range bars {
+		if b.Spot == nil || b.Flip == nil {
+			side = 0
+			continue
+		}
+		at := b.Start + b.Minutes*minuteMS
+		if prevAt != b.Start || prevAt < optionSettlement(time.UnixMilli(at)).UnixMilli() {
+			side = 0
+		}
+		delta := *b.Spot - *b.Flip
+		dir := makerSide(*b.Spot, *b.Flip)
+		if dir != 0 {
+			if side == -dir {
+				f := math.Abs(prevDelta) / (math.Abs(prevDelta) + math.Abs(delta))
+				markers = append(markers, makerIndexMarker{
+					at:        prevAt + int64(math.Round(f*float64(at-prevAt))),
+					price:     prevFlip + f*(*b.Flip-prevFlip),
+					direction: dir,
+				})
+			}
+			side = dir
+		}
+		prevAt, prevDelta, prevFlip = at, delta, *b.Flip
+	}
+	return markers
 }
 
 var (
@@ -88,6 +129,30 @@ func trendNumber(v float64) string {
 	}
 }
 
+func drawIndexTriangle(img *image.RGBA, x, y, direction int) {
+	if direction > 0 {
+		drawTriangle(img, x, y+10, 9, color.White, true, true)
+		drawTriangle(img, x, y+9, 7, trendUp, true, true)
+	} else {
+		drawTriangle(img, x, y-1, 9, color.White, true, false)
+		drawTriangle(img, x, y-2, 7, trendDown, true, false)
+	}
+}
+
+func drawConfirmedDiamond(img *image.RGBA, x, y, direction int) {
+	c := trendUp
+	if direction < 0 {
+		c = trendDown
+	}
+	for r := 0; r <= 7; r++ {
+		ink := color.RGBA{255, 255, 255, 255}
+		if r >= 4 && r <= 6 {
+			ink = c
+		}
+		drawWarningDiamond(img, x, y, r, ink)
+	}
+}
+
 func renderMakerTrend(symbol string, bars []MakerFlow) (*image.RGBA, error) {
 	if len(bars) != 288 {
 		return nil, errors.New("expected 24 hours of 5-minute bars")
@@ -111,6 +176,13 @@ func renderMakerTrend(symbol string, bars []MakerFlow) (*image.RGBA, error) {
 	}
 	if !hasData {
 		return nil, errors.New("no trend data")
+	}
+	markers := makerIndexMarkers(bars)
+	indexUp := 0
+	for _, m := range markers {
+		if m.direction > 0 {
+			indexUp++
+		}
 	}
 	f, err := opentype.Parse(makerFont)
 	if err != nil {
@@ -149,7 +221,7 @@ func renderMakerTrend(symbol string, bars []MakerFlow) (*image.RGBA, error) {
 		return left + int(math.Round(float64(at-begin)*(right-left)/float64(1440*minuteMS)))
 	}
 	settle := optionSettlement(end).UnixMilli()
-	for row, name := range []string{"净 GEX  ·  USD / 1%", "净 GEX 变化  ·  USD / 1%", "权利金净额  ·  USDT", "标的价格  ·  USDT"} {
+	for row, name := range []string{"净 GEX  ·  USD / 1%", "净 GEX 变化  ·  USD / 1%", "权利金净额  ·  USDT", "指数价格  ·  USDT"} {
 		top := 102 + row*136
 		bottom := top + 92
 		price := row == 3
@@ -247,19 +319,18 @@ func renderMakerTrend(symbol string, bars []MakerFlow) (*image.RGBA, error) {
 			}
 		}
 		if price {
+			for _, m := range markers {
+				drawIndexTriangle(img, x(m.at), y(m.price), m.direction)
+			}
+			// Leave room for both marks even when the two signals coincide.
 			for _, b := range bars {
 				for _, e := range b.Crosses {
-					px, py := x(e.At), y(e.Flip)
-					if e.Direction > 0 {
-						drawTriangle(img, px, py+10, 9, trendUp, true, true)
-					} else {
-						drawTriangle(img, px, py-1, 9, trendDown, true, false)
-					}
+					drawConfirmedDiamond(img, x(e.At), y(e.Flip)+18*e.Direction, e.Direction)
 				}
 			}
 			last := bars[len(bars)-1]
 			if last.Spot != nil {
-				label(-1010, top-16, fmt.Sprintf("标的价格  %.2f", *last.Spot), trendBlue)
+				label(-1010, top-16, fmt.Sprintf("指数价格  %.2f", *last.Spot), trendBlue)
 			}
 			if last.Flip != nil {
 				label(-right, top-16, fmt.Sprintf("Gamma Flip  %.2f", *last.Flip), trendPurple)
@@ -273,15 +344,20 @@ func renderMakerTrend(symbol string, bars []MakerFlow) (*image.RGBA, error) {
 	drawHorizontal(img, 24, right, 715, trendGrid)
 	drawHorizontal(img, 26, 54, 742, trendBlue)
 	drawHorizontal(img, 26, 54, 743, trendBlue)
-	label(64, 748, "标的价格", trendBlue)
+	label(64, 748, "指数价格", trendBlue)
 	drawDashedHorizontal(img, 166, 198, 742, trendPurple)
 	label(204, 748, "Gamma Flip", trendPurple)
-	drawTriangle(img, 368, 747, 10, trendUp, true, true)
-	label(386, 748, fmt.Sprintf("上穿 %d", up), trendUp)
-	drawTriangle(img, 500, 747, 10, trendDown, true, false)
-	label(518, 748, fmt.Sprintf("下穿 %d", down), trendDown)
-	drawDashedHorizontal(img, 640, 674, 742, trendGold)
-	label(682, 748, "交割时间", trendGold)
-	label(-right, 748, "穿越按永续合约 1 分钟收盘价确认", trendMuted)
+	drawDashedHorizontal(img, 340, 370, 742, trendGold)
+	label(380, 748, "交割时间", trendGold)
+	label(500, 748, "指数价交点", trendInk)
+	drawIndexTriangle(img, 610, 736, 1)
+	label(625, 748, fmt.Sprintf("上穿 %d", indexUp), trendUp)
+	drawIndexTriangle(img, 710, 747, -1)
+	label(725, 748, fmt.Sprintf("下穿 %d", len(markers)-indexUp), trendDown)
+	label(860, 748, "永续合约 1 分钟确认", trendInk)
+	drawConfirmedDiamond(img, 1036, 741, 1)
+	label(1051, 748, fmt.Sprintf("上穿 %d", up), trendUp)
+	drawConfirmedDiamond(img, 1150, 741, -1)
+	label(1165, 748, fmt.Sprintf("下穿 %d", down), trendDown)
 	return img, nil
 }

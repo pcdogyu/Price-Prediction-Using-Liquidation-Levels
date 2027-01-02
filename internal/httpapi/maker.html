@@ -34,7 +34,8 @@
 </details>
 <section class="surface mm-telegram" aria-labelledby="tg-heading">
 <div class="mm-sub"><h3 id="tg-heading">Telegram 穿越通知</h3><small id="tg-state" role="status">正在读取设置…</small></div>
-<p>保存两项设置后自动启用。BTC 或 ETH 确认穿越 Gamma Flip 时，只推送触发币种的 24 小时趋势图。图下列出方向、确认时间、Flip 价、1 分钟收盘价、预计效应和 24 小时内的上穿与下穿次数。两币同时触发时分别发送。仅推送新记录，关闭页面后仍生效。</p>
+<p>保存两项设置后自动启用。BTC 或 ETH 确认穿越 Gamma Flip 时，只推送触发币种的 24 小时趋势图。两币同时触发时分别发送。仅推送新记录，关闭页面后仍生效。</p>
+<p>图中三角形标出指数价与 Flip 的交点，菱形标出永续合约 1 分钟收盘确认的穿越。绿色表示上穿，红色表示下穿。只有收盘确认的穿越会触发预警并计入图下文案的统计。</p>
 <p>BTC 预览（不会推送）　<a href="{{BASE}}api/v1/market-maker/telegram?preview=trend&amp;symbol=BTCUSDT" target="_blank" rel="noopener">24 小时趋势图</a> · <a href="{{BASE}}api/v1/market-maker/telegram?preview=text&amp;symbol=BTCUSDT" target="_blank" rel="noopener">测试文案</a>　最近一次穿越　<a href="{{BASE}}api/v1/alerts/telegram-chart?kind=maker&amp;symbol=BTCUSDT" target="_blank" rel="noopener">预警图</a> · <a href="{{BASE}}api/v1/market-maker/telegram?preview=alert&amp;symbol=BTCUSDT" target="_blank" rel="noopener">预警文案</a></p>
 <p>ETH 预览（不会推送）　<a href="{{BASE}}api/v1/market-maker/telegram?preview=trend&amp;symbol=ETHUSDT" target="_blank" rel="noopener">24 小时趋势图</a> · <a href="{{BASE}}api/v1/market-maker/telegram?preview=text&amp;symbol=ETHUSDT" target="_blank" rel="noopener">测试文案</a>　最近一次穿越　<a href="{{BASE}}api/v1/alerts/telegram-chart?kind=maker&amp;symbol=ETHUSDT" target="_blank" rel="noopener">预警图</a> · <a href="{{BASE}}api/v1/market-maker/telegram?preview=alert&amp;symbol=ETHUSDT" target="_blank" rel="noopener">预警文案</a></p>
 <form id="tg-token-form" autocomplete="off">

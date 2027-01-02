@@ -90,6 +90,58 @@ func TestAddTrendCrosses(t *testing.T) {
 	}
 }
 
+func TestMakerIndexMarkers(t *testing.T) {
+	start := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC).UnixMilli()
+	bar := func(i int64, spot, flip float64) MakerFlow {
+		return MakerFlow{Start: start + i*5*minuteMS, Minutes: 5, Spot: &spot, Flip: &flip}
+	}
+	// The drawn level itself can move across the index. This is a chart
+	// intersection, not a confirmed close or a reason to send an alert.
+	bars := []MakerFlow{bar(0, 100, 101), bar(1, 100, 97), bar(2, 99, 99), bar(3, 98, 99)}
+	m := makerIndexMarkers(bars)
+	if len(m) != 2 || m[0].direction != 1 || m[0].price != 100 || m[0].at != start+5*minuteMS+75000 ||
+		m[1].direction != -1 || m[1].price != 99 || m[1].at != start+15*minuteMS {
+		t.Fatalf("interpolation or exit from a touch: %+v", m)
+	}
+	for _, b := range bars {
+		if len(b.Crosses) != 0 {
+			t.Fatal("index marker added to confirmed history")
+		}
+	}
+	for _, sequence := range [][]MakerFlow{
+		{bar(0, 99, 100), bar(1, 100, 100), bar(2, 99, 100)},
+		{bar(0, 99, 100), bar(2, 101, 100)},
+		{bar(0, 99, 100), {Start: start + 5*minuteMS, Minutes: 5}, bar(2, 101, 100)},
+		{bar(-14, 99, 100), bar(-13, 101, 100)}, // 07:55 to 08:00 UTC settlement
+	} {
+		if got := makerIndexMarkers(sequence); len(got) != 0 {
+			t.Fatalf("spurious chart crossing: %+v", got)
+		}
+	}
+}
+
+func TestMakerTrendShowsBothSignals(t *testing.T) {
+	start := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC).UnixMilli()
+	bars := make([]MakerFlow, 288)
+	for i := range bars {
+		bars[i] = MakerFlow{Start: start + int64(i)*5*minuteMS, Minutes: 5}
+	}
+	low, high, flip := 99., 101., 100.
+	bars[143].Spot, bars[144].Spot = &low, &high
+	bars[143].Flip, bars[144].Flip = &flip, &flip
+	at := bars[144].Start + 2*minuteMS
+	addTrendCrosses(bars, []MakerCross{{At: at, Flip: flip, Direction: 1}})
+	img, err := renderMakerTrend("ETHUSDT", bars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A green triangle at the line and a distinct hollow diamond below it
+	// must both remain visible when the crossing times nearly coincide.
+	if img.RGBAAt(688, 596) != trendUp || img.RGBAAt(688, 613) != trendUp || img.RGBAAt(688, 608) == trendUp {
+		t.Fatal("missing or obscured index/confirmed markers")
+	}
+}
+
 func TestMakerTelegramPreview(t *testing.T) {
 	ctx := t.Context()
 	st, err := store.Open(filepath.Join(t.TempDir(), "preview.db"))

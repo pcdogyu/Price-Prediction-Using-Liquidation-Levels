@@ -214,7 +214,7 @@ func makerCrossCaption(symbol string, event MakerCross, end time.Time, events []
 			down++
 		}
 	}
-	return makerCrossMessage(symbol, event) + fmt.Sprintf("\n近 24 小时　上穿 %d 次 · 下穿 %d 次", up, down)
+	return makerCrossMessage(symbol, event) + fmt.Sprintf("\n近 24 小时（永续合约 1 分钟确认）　上穿 %d 次 · 下穿 %d 次", up, down)
 }
 
 // MakerTelegramPreview uses the same payload as the group test, without claiming
