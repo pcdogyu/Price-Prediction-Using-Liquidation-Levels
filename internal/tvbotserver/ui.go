@@ -2847,7 +2847,7 @@ const tvbotHTML = `<!doctype html>
         <div class="analysis-card"><div class="label">当前显示</div><div class="value" id="symbol-visible-count">-</div></div>
       </div>
       <div class="muted" id="symbol-errors" style="margin:0 0 10px"></div>
-      <p class="muted" id="symbol-catalog-note" role="status" hidden>Gate 模拟盘近 24 小时成交额为 0，暂无排名。下表仅展示合约目录，不能用于按排名下单。</p>
+      <p class="muted" id="symbol-catalog-note" role="status" hidden></p>
       <div class="symbol-table-wrap">
         <table class="symbol-table symbol-catalog-table">
           <colgroup id="symbol-cols"></colgroup>
@@ -6389,7 +6389,11 @@ const tvbotHTML = `<!doctype html>
       collectSymbolSetErrors(errors, "Gate 实盘", gateLive);
       collectSymbolSetErrors(errors, "Gate 模拟", gateDemo);
       $("symbol-errors").textContent = errors.join(" / ");
-      $("symbol-catalog-note").hidden = !showGateDemoCatalog();
+      const note = $("symbol-catalog-note");
+      note.hidden = !gateDemoZeroTurnover();
+      note.textContent = note.hidden ? "" : showGateDemoCatalog()
+        ? "Gate 模拟盘近 24 小时成交额为 0，暂无可用的实盘排名。仅展示合约目录，暂停按排名开仓。"
+        : "Gate 模拟盘近 24 小时成交额为 0，已按 Gate 实盘 24 小时成交额对模拟合约排名。下单仍使用模拟盘。";
       const columns = currentTableColumnDefs("symbols");
       $("symbol-rows").innerHTML = rows.map((row) => "<tr>" + columns.map((col) => col.cell(row)).join("") + "</tr>").join("") || '<tr><td colspan="' + tableColumnCount("symbols") + '" class="muted">' + escapeHTML(symbolEmptyMessage(keyword)) + '</td></tr>';
     }
@@ -6410,9 +6414,13 @@ const tvbotHTML = `<!doctype html>
       return labels[scope] || labels.top100;
     }
 
-    function showGateDemoCatalog() {
+    function gateDemoZeroTurnover() {
       return $("symbol-exchange")?.value === "gate" && $("symbol-env")?.value === "demo" &&
         state.symbols?.gate?.demo?.no_turnover === true;
+    }
+
+    function showGateDemoCatalog() {
+      return gateDemoZeroTurnover() && !state.symbols.gate.demo.live_turnover_count;
     }
 
     function renderMarketTurnoverScope() {

@@ -84,8 +84,7 @@ func markGateRankingUnavailable(set *gateInstrumentSet, limit int) {
 		return
 	}
 	candidateCount, coverageComplete := gateRankingCoverage(set.Instruments)
-	// A complete, inactive testnet is a fresh catalog, but has no ranking.
-	// Keep rankingSizeComplete strict for order eligibility.
+	// A complete, inactive testnet is a valid catalog for live turnover matching.
 	if set.Demo && coverageComplete && candidateCount == 0 {
 		set.NoTurnover = true
 		return
@@ -94,6 +93,36 @@ func markGateRankingUnavailable(set *gateInstrumentSet, limit int) {
 		return
 	}
 	set.TickerError = fmt.Sprintf("%s ranking unavailable: got %d ranked symbols", marketScopeLabel(limit), len(set.TopInstruments))
+}
+
+func applyGateDemoLiveTurnover(catalog *gateSymbolsCatalog, limit int) {
+	demo, live := &catalog.Demo, &catalog.Live
+	demo.LiveTurnoverCount = 0
+	if !demo.NoTurnover || demo.SyncedAt == "" || live.SyncedAt == "" ||
+		demo.Error != "" || demo.TickerError != "" || live.Error != "" || live.TickerError != "" {
+		return
+	}
+	// Match the complete market before applying the tenant's Top N. Keep all
+	// sizing, precision and trading status fields from the demo contract.
+	amounts := make(map[string]string, len(live.Instruments))
+	for _, row := range live.Instruments {
+		if _, ok := positiveTurnover(row.TurnoverUSDT24h); ok && gateInstrumentTrading(row) && !excludedRankingBase(row.BaseAsset, row.Symbol) {
+			amounts[strings.ToUpper(strings.TrimSpace(row.Symbol))] = row.TurnoverUSDT24h
+		}
+	}
+	matched := make([]gateSymbolInstrument, 0, len(demo.Instruments))
+	for _, row := range demo.Instruments {
+		if amount, ok := amounts[strings.ToUpper(strings.TrimSpace(row.Symbol))]; ok {
+			row.TurnoverUSDT24h = amount
+			matched = append(matched, row)
+		}
+	}
+	ranked := topGateInstruments(matched, 0)
+	demo.LiveTurnoverCount = len(ranked)
+	if limit > 0 && len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	demo.TopInstruments = ranked
 }
 
 func rankingSizeComplete(catalogCount, rankedCount, limit int) bool {
@@ -322,6 +351,9 @@ func (s *Server) marketScopeDecision(signal trading.Signal) (marketScopeDecision
 			set = resp.Gate.Live
 		}
 		candidateCount, coverageComplete := gateRankingCoverage(set.Instruments)
+		if set.Demo && set.NoTurnover {
+			candidateCount = set.LiveTurnoverCount
+		}
 		decision.Available = set.SyncedAt != "" && coverageComplete && rankingSizeComplete(candidateCount, len(set.TopInstruments), decision.Limit)
 		for _, instrument := range set.TopInstruments {
 			base := marketSymbolBase(instrument.BaseAsset, instrument.Symbol)

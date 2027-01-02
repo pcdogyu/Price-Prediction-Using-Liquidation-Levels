@@ -1698,16 +1698,17 @@ type binanceSymbolInstrument struct {
 }
 
 type gateInstrumentSet struct {
-	NoTurnover     bool                   `json:"no_turnover,omitempty"`
-	Env            string                 `json:"env"`
-	Demo           bool                   `json:"demo"`
-	Count          int                    `json:"count"`
-	Instruments    []gateSymbolInstrument `json:"instruments"`
-	TopInstruments []gateSymbolInstrument `json:"top_instruments"`
-	Error          string                 `json:"error,omitempty"`
-	TickerError    string                 `json:"ticker_error,omitempty"`
-	SyncedAt       string                 `json:"synced_at,omitempty"`
-	AttemptedAt    string                 `json:"attempted_at,omitempty"`
+	NoTurnover        bool                   `json:"no_turnover,omitempty"`
+	LiveTurnoverCount int                    `json:"live_turnover_count,omitempty"`
+	Env               string                 `json:"env"`
+	Demo              bool                   `json:"demo"`
+	Count             int                    `json:"count"`
+	Instruments       []gateSymbolInstrument `json:"instruments"`
+	TopInstruments    []gateSymbolInstrument `json:"top_instruments"`
+	Error             string                 `json:"error,omitempty"`
+	TickerError       string                 `json:"ticker_error,omitempty"`
+	SyncedAt          string                 `json:"synced_at,omitempty"`
+	AttemptedAt       string                 `json:"attempted_at,omitempty"`
 }
 
 type gateSymbolInstrument struct {
@@ -1823,6 +1824,9 @@ func (s *Server) cachedSymbolsResponse(cfg config.Config) (symbolsResponse, erro
 	}
 	applyMarketScopeRankings(&resp, cfg.Trading.MarketTurnoverScope)
 	markUnavailableMarketScopeRankings(&resp, cfg.Trading.MarketTurnoverScope)
+	// Derive the demo ranking only after validating both independent caches.
+	// Never persist live turnover as a testnet observation.
+	applyGateDemoLiveTurnover(&resp.Gate, config.MarketTurnoverScopeLimit(cfg.Trading.MarketTurnoverScope))
 	return resp, nil
 }
 
