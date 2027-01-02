@@ -139,6 +139,20 @@ func TestMakerTelegramPreview(t *testing.T) {
 	}
 	for i, sym := range s.gammaSymbols() {
 		caption, panel := s.MakerTelegramPreview(ctx, now, sym, true)
+		if sym == "BTCUSDT" {
+			h, err := s.makerPageCrossings(ctx, sym, start.Add(3*time.Minute))
+			if err != nil || len(h.Events) != 2 {
+				t.Fatalf("expected two BTC crossings: %v", err)
+			}
+			first, _, _ := s.makerCrossNotification(ctx, sym, h.Events[0])
+			if !strings.Contains(first, "上穿 1 次 · 下穿 0 次") || !strings.Contains(first, "101.00 USDT") {
+				t.Fatalf("late delivery included a subsequent crossing: %s", first)
+			}
+			live, image, err := s.makerCrossNotification(ctx, sym, h.Events[1])
+			if err != nil || !bytes.Equal(image, panel) || "【测试】"+live != caption {
+				t.Fatalf("live and test messages at the same cutoff diverged: %v", err)
+			}
+		}
 		if !strings.HasPrefix(caption, "【测试】"+sym) || caption != strings.Split(text, "\n\n")[i] {
 			t.Fatalf("wrong %s caption: %s", sym, caption)
 		}
@@ -238,7 +252,8 @@ type makerTestSender struct {
 }
 
 func (m *makerTestSender) Send(_ context.Context, token, chat, text string) error {
-	if token != m.token || chat != m.chat || !strings.Contains(text, "上穿") || !strings.Contains(text, "磁吸效应") || !strings.Contains(text, "100.00") || !strings.Contains(text, "101.00") {
+	if token != m.token || chat != m.chat || !strings.Contains(text, "上穿 1 次 · 下穿 0 次") || !strings.Contains(text, "磁吸效应") || !strings.Contains(text, "100.00") || !strings.Contains(text, "101.00") ||
+		strings.Contains(text, "测试") || strings.Contains(text, "BTCUSDT") == strings.Contains(text, "ETHUSDT") {
 		m.t.Fatal("incorrect delivery")
 	}
 	m.calls++
@@ -250,7 +265,7 @@ func (m *makerTestSender) SendPhoto(ctx context.Context, token, chat string, pho
 		return errors.New("upload failed")
 	}
 	cfg, err := png.DecodeConfig(bytes.NewReader(photo))
-	if err != nil || cfg.Width != 1280 || cfg.Height != 720+makerHeight || !strings.HasPrefix(caption, strings.TrimSuffix(name, "-1m.png")+" ") {
+	if err != nil || cfg.Width != makerWidth || cfg.Height != makerHeight || !strings.HasPrefix(caption, strings.TrimSuffix(name, "-24h.png")+" ") {
 		m.t.Fatal("invalid maker chart or caption")
 	}
 	if m.photos == nil {
@@ -261,6 +276,14 @@ func (m *makerTestSender) SendPhoto(ctx context.Context, token, chat string, pho
 }
 
 func TestMakerTelegramDelivery(t *testing.T) {
+	for _, symbols := range [][]string{{"BTCUSDT"}, {"ETHUSDT"}, {"BTCUSDT", "ETHUSDT"}} {
+		t.Run(strings.Join(symbols, "_"), func(t *testing.T) {
+			testMakerTelegramDelivery(t, symbols)
+		})
+	}
+}
+
+func testMakerTelegramDelivery(t *testing.T, symbols []string) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "maker.db")
 	st, err := store.Open(path)
@@ -272,7 +295,7 @@ func TestMakerTelegramDelivery(t *testing.T) {
 	// Use a future minute so actual wall-clock writes precede the candle.
 	start := time.Now().UTC().Truncate(24 * time.Hour).Add(33 * time.Hour)
 	level := 100.
-	for _, sym := range s.gammaSymbols() {
+	for _, sym := range symbols {
 		if err := st.SaveGEX(ctx, domain.GEXMinute{Symbol: sym, Start: start.Add(time.Minute).UnixMilli(), Close: &level}, domain.GEXBaseline{}); err != nil {
 			t.Fatal(err)
 		}
@@ -328,8 +351,13 @@ func TestMakerTelegramDelivery(t *testing.T) {
 	s = &Service{store: st, cfg: s.cfg}
 	poll()
 	v, err = s.MakerTelegram(ctx, "owner")
-	if err != nil || sender.calls != 2 || sender.photos["BTCUSDT-1m.png"] != 1 || sender.photos["ETHUSDT-1m.png"] != 1 || v.Delivery != "sent" {
+	if err != nil || sender.calls != len(symbols) || v.Delivery != "sent" {
 		t.Fatal("expected one delivery per symbol, including after restart")
+	}
+	for _, sym := range symbols {
+		if sender.photos[sym+"-24h.png"] != 1 {
+			t.Fatalf("wrong delivery for %s: %v", sym, sender.photos)
+		}
 	}
 	sender.failPhoto = true
 	if err := st.SaveMakerSubscription(ctx, v); err != nil {
@@ -338,7 +366,7 @@ func TestMakerTelegramDelivery(t *testing.T) {
 	poll()
 	poll()
 	v, err = s.MakerTelegram(ctx, "owner")
-	if err != nil || sender.calls != 4 || v.Delivery != "text_only" {
+	if err != nil || sender.calls != 2*len(symbols) || v.Delivery != "text_only" {
 		t.Fatal("failed uploads should fall back to text once per symbol")
 	}
 	if err := s.DeleteMakerTelegram(ctx, "owner"); err != nil {

@@ -176,10 +176,7 @@ func (s *Service) TestMakerTelegram(ctx context.Context, user, field, token, cha
 	now := time.Now()
 	for i, sym := range s.gammaSymbols() {
 		message, photo := s.MakerTelegramPreview(ctx, now, sym, true)
-		if len(photo) > 0 && bot.SendPhoto(ctx, token, chat, photo, sym+"-24h.png", message) == nil {
-			continue
-		}
-		if bot.Send(ctx, token, chat, message+"\n\n24 小时趋势图暂不可用。") != nil {
+		if sendMakerNotification(ctx, bot, token, chat, sym, message, photo) == "failed" {
 			if i > 0 {
 				return ErrMakerPartialTest
 			}
@@ -204,6 +201,22 @@ func makerCrossMessage(symbol string, c MakerCross) string {
 	return fmt.Sprintf("%s %s Gamma Flip\n确认时间　%s（北京时间）\nFlip 价　%.2f USDT\n1 分钟收盘价　%.2f USDT\n预计效应　%s", symbol, direction, at.Format("2006-01-02 15:04"), c.Flip, c.Price, effect)
 }
 
+func makerCrossCaption(symbol string, event MakerCross, end time.Time, events []MakerCross) string {
+	from, to := end.Add(-24*time.Hour).UnixMilli(), end.UnixMilli()
+	up, down := 0, 0
+	for _, e := range events {
+		if e.At <= from || e.At > to {
+			continue
+		}
+		if e.Direction > 0 {
+			up++
+		} else {
+			down++
+		}
+	}
+	return makerCrossMessage(symbol, event) + fmt.Sprintf("\n近 24 小时　上穿 %d 次 · 下穿 %d 次", up, down)
+}
+
 // MakerTelegramPreview uses the same payload as the group test, without claiming
 // events or reading any subscription. An empty symbol keeps legacy preview
 // links working. Delivery always requests a single symbol.
@@ -223,18 +236,7 @@ func (s *Service) MakerTelegramPreview(ctx context.Context, now time.Time, symbo
 		case len(h.Events) == 0:
 			caption = sym + " · 近 7 天未确认穿越"
 		default:
-			up, down := 0, 0
-			for _, e := range h.Events {
-				if e.At > end.Add(-24*time.Hour).UnixMilli() {
-					if e.Direction > 0 {
-						up++
-					} else {
-						down++
-					}
-				}
-			}
-			caption = makerCrossMessage(sym, h.Events[len(h.Events)-1]) +
-				fmt.Sprintf("\n近 24 小时　上穿 %d 次 · 下穿 %d 次", up, down)
+			caption = makerCrossCaption(sym, h.Events[len(h.Events)-1], end, h.Events)
 		}
 		parts = append(parts, "【测试】"+caption)
 		if withCharts && err == nil {
@@ -272,30 +274,44 @@ type makerSender interface {
 	notify.PhotoSender
 }
 
-// A crossing is confirmed at the end of a minute. Use that closed candle,
-// not the next minute or a later quote. No tenant's signal history is shared.
-func (s *Service) makerCrossChart(ctx context.Context, symbol string, event MakerCross) ([]byte, error) {
+func sendMakerNotification(ctx context.Context, sender makerSender, token, chat, symbol, caption string, photo []byte) string {
+	if len(photo) > 0 && sender.SendPhoto(ctx, token, chat, photo, symbol+"-24h.png", caption) == nil {
+		return "sent"
+	}
+	if sender.Send(ctx, token, chat, caption+"\n\n24 小时趋势图暂不可用。") == nil {
+		return "text_only"
+	}
+	return "failed"
+}
+
+// MakerCrossPreview reproduces the latest live notification without sending it.
+func (s *Service) MakerCrossPreview(ctx context.Context, symbol string) (string, []byte, error) {
+	h, err := s.makerPageCrossings(ctx, symbol, time.Now().UTC().Truncate(time.Minute))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(h.Events) == 0 {
+		return "", nil, errors.New("no recent Gamma Flip crossing")
+	}
+	return s.makerCrossNotification(ctx, symbol, h.Events[len(h.Events)-1])
+}
+
+// A late poll can find several crossings. Anchor each chart and its counts
+// to the claimed event so a subsequent crossing never appears in this alert.
+func (s *Service) makerCrossNotification(ctx context.Context, symbol string, event MakerCross) (string, []byte, error) {
 	end := time.UnixMilli(event.At).UTC()
-	view, err := s.localAlertKlines(ctx, symbol, "1m", alertChartCandleLimit, end)
+	h, err := s.makerCrossHistory(ctx, symbol, end.Add(-24*time.Hour), end.Add(-time.Minute))
 	if err != nil {
-		return nil, err
+		return makerCrossMessage(symbol, event), nil, err
 	}
-	at := end.Add(-time.Minute)
-	if !view.Candles[len(view.Candles)-1].Time.Equal(at) {
-		return nil, errors.New("missing confirmation candle")
-	}
-	kline, err := renderKlineImage(view.Candles, at, event.Price, "", symbol, nil, nil, event.Flip)
+	events := append(h.Events, event)
+	caption := makerCrossCaption(symbol, event, end, events)
+	trend, err := s.makerTrend(ctx, symbol, end, events)
 	if err != nil {
-		return nil, err
+		return caption, nil, err
 	}
-	// A missing trend must not suppress the confirmation chart.
-	h, err := s.makerCrossHistory(ctx, symbol, end.Add(-24*time.Hour), end)
-	if err == nil {
-		if trend, err := s.makerTrend(ctx, symbol, end, h.Events); err == nil {
-			return stackMakerCharts(kline, trend)
-		}
-	}
-	return chartPNG(kline)
+	photo, err := chartPNG(trend)
+	return caption, photo, err
 }
 
 func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender makerSender) error {
@@ -312,7 +328,7 @@ func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender ma
 		}
 		for _, event := range h.Events {
 			var photo []byte
-			var chartErr error
+			var message string
 			for _, user := range users {
 				v, err := s.store.MakerSubscription(ctx, user)
 				if err != nil {
@@ -330,15 +346,10 @@ func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender ma
 				}
 				status := "failed"
 				if token, err := s.makerToken(v); err == nil {
-					if photo == nil && chartErr == nil {
-						photo, chartErr = s.makerCrossChart(ctx, sym, event)
+					if message == "" {
+						message, photo, _ = s.makerCrossNotification(ctx, sym, event)
 					}
-					message := makerCrossMessage(sym, event)
-					if chartErr == nil && sender.SendPhoto(ctx, token, v.ChatID, photo, sym+"-1m.png", message) == nil {
-						status = "sent"
-					} else if sender.Send(ctx, token, v.ChatID, message+"\n图表暂不可用。") == nil {
-						status = "text_only"
-					}
+					status = sendMakerNotification(ctx, sender, token, v.ChatID, sym, message, photo)
 				}
 				if err := s.store.MakerDelivery(ctx, v, status); err != nil {
 					return err

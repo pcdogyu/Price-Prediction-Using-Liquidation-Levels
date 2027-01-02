@@ -156,6 +156,15 @@ func TestMakerTelegramSettings(t *testing.T) {
 	if photos.Load() != 0 || sends.Load() != 3 {
 		t.Fatal("preview sent a message")
 	}
+	for symbol, status := range map[string]int{"": 400, "OTHER": 400, "BTCUSDT": 503, "ETHUSDT": 503} {
+		r := httptest.NewRequest("GET", "/api/v1/market-maker/telegram?preview=alert&symbol="+symbol, nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		w := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(w, r)
+		if w.Code != status || strings.Contains(w.Body.String(), secret) {
+			t.Fatalf("live preview %q without a crossing: status %d", symbol, w.Code)
+		}
+	}
 	request("POST", `{"test":"chat","chat_id":"-44"}`, 200)
 	request("POST", `{"test":"chat","chat_id":"-45"}`, 502)
 	if got := request("POST", `{"test":"chat","chat_id":"-46"}`, 502); !strings.Contains(got, "BTC 测试消息已发送") {

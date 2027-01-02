@@ -64,10 +64,20 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.Method {
 	case http.MethodGet:
-		if preview := r.URL.Query().Get("preview"); preview == "text" || preview == "trend" {
+		if preview := r.URL.Query().Get("preview"); preview == "text" || preview == "trend" || preview == "alert" {
 			symbol := r.URL.Query().Get("symbol")
-			if symbol != "" && symbol != "BTCUSDT" && symbol != "ETHUSDT" {
+			if (symbol != "" || preview == "alert") && symbol != "BTCUSDT" && symbol != "ETHUSDT" {
 				problem(w, 400, errors.New("无效的币对"))
+				return
+			}
+			if preview == "alert" {
+				message, _, err := s.svc.MakerCrossPreview(ctx, symbol)
+				if err != nil && message == "" {
+					problem(w, 503, errors.New("暂无可用的穿越记录"))
+					return
+				}
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				_, _ = io.WriteString(w, message)
 				return
 			}
 			message, photo := s.svc.MakerTelegramPreview(ctx, time.Now(), symbol, preview == "trend")

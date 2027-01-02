@@ -81,14 +81,8 @@ func (rtm *alertRuntime) alertChartTaskWindow(symbol, side string, markerAt time
 // or advancing a delivery cursor. Never mark a synthetic alert on a live chart.
 func (s *Service) TelegramChartPreview(ctx context.Context, symbol string, maker bool) ([]byte, error) {
 	if maker {
-		h, err := s.makerPageCrossings(ctx, symbol, time.Now().UTC().Truncate(time.Minute))
-		if err != nil {
-			return nil, err
-		}
-		if len(h.Events) == 0 {
-			return nil, errors.New("no recent Gamma Flip crossing")
-		}
-		return s.makerCrossChart(ctx, symbol, h.Events[len(h.Events)-1])
+		_, photo, err := s.MakerCrossPreview(ctx, symbol)
+		return photo, err
 	}
 	r, err := s.alertRuntimeForContext(ctx)
 	if err != nil {
