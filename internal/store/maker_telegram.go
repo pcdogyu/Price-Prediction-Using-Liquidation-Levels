@@ -41,7 +41,7 @@ func (s *Store) DeleteMakerSubscription(ctx context.Context, user string) error 
 
 func (s *Store) MakerSubscribers(ctx context.Context, primary string) ([]string, error) {
 	rows, err := s.auth().QueryContext(ctx, `SELECT m.username FROM maker_telegram m LEFT JOIN auth_users a USING(username)
- WHERE a.disabled=0 OR (a.username IS NULL AND m.username=?)`, primary)
+ WHERE m.enabled_ts>0 AND (a.disabled=0 OR (a.username IS NULL AND m.username=?))`, primary)
 	if err != nil {
 		return nil, err
 	}

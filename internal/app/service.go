@@ -43,6 +43,7 @@ type TVBotRetentionPruner func(ctx context.Context, tradeMonitorBefore, analysis
 
 type Service struct {
 	makerCache             makerCache
+	makerSettingsMu        sync.Mutex
 	statsCache             gammaStatsCache
 	gammaPaper             gammaPaperCache
 	dashboard              *dashboardState

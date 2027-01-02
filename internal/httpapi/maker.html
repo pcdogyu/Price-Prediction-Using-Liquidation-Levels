@@ -34,15 +34,26 @@
 </details>
 <section class="surface mm-telegram" aria-labelledby="tg-heading">
 <div class="mm-sub"><h3 id="tg-heading">Telegram 穿越通知</h3><small id="tg-state" role="status">正在读取设置…</small></div>
-<p>保存后，BTC 和 ETH 每次确认上穿或下穿 Gamma Flip 时，机器人会向群组推送时间、价格和穿越后的预计效应。仅推送新记录，关闭页面后仍生效。</p>
-<form id="tg-form" autocomplete="off">
-<label>机器人 Token<input id="tg-token" type="password" autocomplete="new-password" maxlength="256" spellcheck="false" placeholder="输入机器人 Token" required></label>
-<label>群组 ID<input id="tg-chat" type="text" autocomplete="off" maxlength="20" pattern="-?[1-9][0-9]{0,18}" placeholder="填写数字 ID，保留负号" required></label>
-<button type="submit" id="tg-save" disabled>保存并启用</button>
-<button type="button" id="tg-clear" hidden>关闭并清除</button>
-<button type="button" id="tg-retry" hidden>重新读取</button>
+<p>两项都保存后自动启用。BTC 或 ETH 确认上穿或下穿 Gamma Flip 时，机器人会推送时间、价格和穿越后的预计效应。仅推送新记录，关闭页面后仍生效。</p>
+<form id="tg-token-form" autocomplete="off">
+<label for="tg-token">机器人 Token</label>
+<input id="tg-token" type="password" autocomplete="new-password" maxlength="256" spellcheck="false" placeholder="输入机器人 Token" required disabled>
+<button type="submit" aria-label="保存机器人 Token" disabled>保存</button>
+<button type="button" aria-label="测试机器人 Token" aria-describedby="tg-token-hint" id="tg-token-test" disabled>测试</button>
+<small id="tg-token-hint">测试只验证机器人身份，不发送消息。已保存的 Token 不会回显。</small>
+<small id="tg-token-result" role="status"></small>
 </form>
-<p>请先将机器人加入群组并允许发送消息。设置仅对当前账号生效，已保存的 Token 不会回显。</p>
+<form id="tg-chat-form" autocomplete="off">
+<label for="tg-chat">群组 ID</label>
+<input id="tg-chat" type="text" autocomplete="off" maxlength="20" pattern="-?[1-9][0-9]{0,18}" placeholder="填写数字 ID，保留负号" required disabled>
+<button type="submit" aria-label="保存群组 ID" disabled>保存</button>
+<button type="button" aria-label="测试群组 ID" aria-describedby="tg-chat-hint" id="tg-chat-test" disabled>测试</button>
+<small id="tg-chat-hint">测试会使用已保存的 Token 向此群组发送一条消息。请先将机器人加入群组并允许发言。</small>
+<small id="tg-chat-result" role="status"></small>
+</form>
+<div class="tg-footer"><p>设置仅对当前账号生效。测试不会保存改动。</p>
+<button type="button" id="tg-clear" hidden>关闭并清除</button>
+<button type="button" id="tg-retry" hidden>重新读取</button></div>
 </section>
 </main>
 </body></html>

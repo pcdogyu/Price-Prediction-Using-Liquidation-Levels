@@ -80,11 +80,18 @@
 }
 .mm .crossings time{font-variant-numeric:tabular-nums}
 .mm .crossings .empty{padding-top:10px}
-.mm-telegram form{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin:16px 0 10px}
-.mm-telegram label{display:grid;gap:6px;flex:1 1 240px;min-width:0}
+.mm-telegram form{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px 10px;margin:18px 0}
+.mm-telegram form :is(label,small){grid-column:1/-1}
+.mm-telegram small:empty{display:none}
 .mm-telegram input{width:100%;min-width:0}
 .mm-telegram button,.mm-telegram input{min-height:38px}
-.mm-telegram #tg-save{background:var(--buy);border-color:var(--buy);color:var(--bg);font-weight:650}
+.mm-telegram form button{min-width:76px}
+.mm-telegram button[type=submit]{background:var(--buy);border-color:var(--buy);color:var(--bg);font-weight:650}
+.tg-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:12px}
+@media(max-width:540px){
+  .mm-telegram form{grid-template-columns:1fr 1fr}
+  .mm-telegram input{grid-column:1/-1}
+}
 @media(max-width:720px){
   .mm .crossings summary small{display:flex;margin:5px 0 0}
   .mm .crossings :is(td,th){font-size:12px;padding:8px 3px}

@@ -282,49 +282,79 @@
   $('span').onchange=$('reload').onclick=load;
   $('at').onchange=load;
   $('live').onclick=()=>{$('at').value='';history.replaceState(null,'',location.pathname+location.hash);load()};
-  async function telegram(method,button){
-    const form=$('tg-form'),state=$('tg-state'),token=$('tg-token'),chat=$('tg-chat');
-    if(form.hasAttribute('aria-busy'))return;
-    const read=method==='GET',saving=method==='POST';
-    form.setAttribute('aria-busy','true');
+  const panel=document.querySelector('.mm-telegram'),token=$('tg-token'),chat=$('tg-chat');
+  const retry=$('tg-retry'),clear=$('tg-clear'),state=$('tg-state');
+  function showSettings(v,field){
+    const enabled=!!v.enabled_at,hasToken=v.has_token||enabled;
+    if(!field||field==='chat')chat.value=v.chat_id||'';
+    if(!field||field==='token')token.value='';
+    token.placeholder=hasToken?'已保存，输入新 Token 可替换':'输入机器人 Token';
+    clear.hidden=!hasToken&&!v.chat_id;
+    retry.hidden=true;
+    const delivery={sent:'最近推送成功',failed:'最近推送失败，请检查设置和群组权限',sending:'最近一次推送尚未确认'}[v.delivery];
+    state.className=v.delivery==='failed'?'error':enabled?'up':'';
+    state.textContent=enabled?'已启用'+(delivery?' · '+stamp(v.attempt_at)+' '+delivery:''):
+      hasToken?'未启用 · 待保存群组 ID':v.chat_id?'未启用 · 待保存机器人 Token':'未启用';
+  }
+  async function telegram(action,button,field){
+    if(panel.hasAttribute('aria-busy'))return;
+    const test=action==='test',read=action==='read',isToken=field==='token';
+    const result=field?$('tg-'+field+'-result'):state,focus=document.activeElement;
+    const opts={method:read?'GET':field?'POST':'DELETE',cache:'no-store'};
+    if(field){
+      const body=isToken?{token:token.value.trim()}:{chat_id:chat.value.trim()};
+      if(test)body.test=field;
+      opts.headers={'Content-Type':'application/json'};
+      opts.body=JSON.stringify(body);
+    }
+    panel.setAttribute('aria-busy','true');
     button.setAttribute('aria-busy','true');
-    for(const field of form.elements)field.disabled=true;
-    state.className='';
-    state.textContent=read?'正在读取设置…':saving?'正在保存…':'正在关闭…';
-    const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),12000);
+    const controls=panel.querySelectorAll('input,button');
+    for(const c of controls)c.disabled=true;
+    result.className='';
+    result.textContent=test?'正在测试…':read?'正在读取设置…':field?'正在保存…':'正在关闭…';
+    const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),18000);
     try{
-      const opts={method,signal:ctrl.signal,cache:'no-store'};
-      if(saving){
-        opts.headers={'Content-Type':'application/json'};
-        opts.body=JSON.stringify({token:token.value.trim(),chat_id:chat.value.trim()});
+      const res=await fetch(base+'api/v1/market-maker/telegram',{...opts,signal:ctrl.signal});
+      const v=await res.json().catch(()=>null);
+      if(!res.ok||!v||(test&&!v.ok)){
+        result.className='error';
+        result.textContent=res.status===401?'请先登录':v?.detail||'操作失败，请重试';
+        if(read)retry.hidden=false;
+        return;
       }
-      const res=await fetch(base+'api/v1/market-maker/telegram',opts);
-      if(!res.ok)throw res.status;
-      const v=await res.json(),enabled=!!v.enabled_at;
-      chat.value=v.chat_id||'';
-      token.value='';
-      token.required=!enabled;
-      token.placeholder=enabled?'已保存，留空沿用原 Token':'输入机器人 Token';
-      $('tg-clear').hidden=!enabled;
-      $('tg-retry').hidden=true;
-      $('tg-save').textContent=enabled?'保存修改':'保存并启用';
-      const delivery={sent:'最近推送成功',failed:'最近推送失败，请检查设置和群组权限',sending:'最近一次推送尚未确认'}[v.delivery];
-      state.className=v.delivery==='failed'?'error':enabled?'up':'';
-      state.textContent=enabled?(saving?'已保存并启用':'已启用')+(delivery?' · '+stamp(v.attempt_at)+' '+delivery:''):read?'未启用':'已关闭并清除';
-    }catch(code){
-      state.className='error';
-      state.textContent=code===400?'请检查 Token 和群组 ID':code===401?'请先登录':(read?'读取':saving?'保存':'关闭')+'失败，请重试';
-      if(read)$('tg-retry').hidden=false;
+      if(test){
+        result.className='up';
+        result.textContent=isToken?'验证成功，机器人 Token 有效。':'测试消息已发送，请在群组中查看。';
+        return;
+      }
+      showSettings(v,field);
+      if(!field||isToken)$('tg-chat-result').textContent='';
+      if(!field)$('tg-token-result').textContent='';
+      if(field){
+        result.className='up';
+        result.textContent=isToken?'机器人 Token 已保存。':'群组 ID 已保存。';
+      }else if(!read)state.textContent='已关闭并清除';
+    }catch(e){
+      result.className='error';
+      result.textContent=e.name==='AbortError'?'请求超时，请确认结果后重试':'网络异常，请重试';
+      if(read)retry.hidden=false;
     }finally{
       clearTimeout(timeout);
       button.removeAttribute('aria-busy');
-      form.removeAttribute('aria-busy');
-      for(const field of form.elements)field.disabled=!$('tg-retry').hidden && field!==$('tg-retry');
+      panel.removeAttribute('aria-busy');
+      for(const c of controls)c.disabled=!retry.hidden&&c!==retry;
+      if(panel.contains(focus)&&document.activeElement===document.body)(focus.hidden?token:focus).focus({preventScroll:true});
     }
   }
-  $('tg-form').onsubmit=e=>{e.preventDefault();telegram('POST',$('tg-save'))};
-  $('tg-clear').onclick=()=>{if(confirm('关闭穿越通知并清除已保存的 Token 和群组 ID？'))telegram('DELETE',$('tg-clear'))};
-  $('tg-retry').onclick=()=>telegram('GET',$('tg-retry'));
-  telegram('GET',$('tg-retry'));
+  for(const field of ['token','chat']){
+    const form=$('tg-'+field+'-form'),input=$('tg-'+field),test=$('tg-'+field+'-test');
+    form.onsubmit=e=>{e.preventDefault();telegram('save',form.querySelector('[type=submit]'),field)};
+    test.onclick=()=>{if(field==='token'||input.reportValidity())telegram('test',test,field)};
+    input.oninput=()=>{$('tg-'+field+'-result').textContent=''};
+  }
+  clear.onclick=()=>{if(confirm('关闭穿越通知并清除已保存的 Token 和群组 ID？'))telegram('clear',clear)};
+  retry.onclick=()=>telegram('read',retry);
+  telegram('read',retry);
   load();
 })();

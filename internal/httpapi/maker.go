@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/app"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/store"
 )
 
 //go:embed maker.html
@@ -67,6 +68,7 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Token  string `json:"token"`
 			ChatID string `json:"chat_id"`
+			Test   string `json:"test"`
 		}
 		kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
@@ -75,7 +77,15 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, app.ErrMakerSettings)
 			return
 		}
-		err = s.svc.SaveMakerTelegram(ctx, user, in.Token, in.ChatID)
+		if in.Test == "" {
+			err = s.svc.SaveMakerTelegram(ctx, user, in.Token, in.ChatID)
+		} else {
+			err = s.svc.TestMakerTelegram(ctx, user, in.Test, in.Token, in.ChatID)
+			if err == nil {
+				writeJSON(w, 200, map[string]bool{"ok": true})
+				return
+			}
+		}
 	case http.MethodDelete:
 		err = s.svc.DeleteMakerTelegram(ctx, user)
 	default:
@@ -83,14 +93,20 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 		return
 	}
-	if errors.Is(err, app.ErrMakerSettings) {
-		problem(w, 400, app.ErrMakerSettings)
+	switch err {
+	case app.ErrMakerSettings, app.ErrMakerTokenMissing:
+		problem(w, 400, err)
 		return
-	}
-	if err == nil {
+	case app.ErrMakerBotTest, app.ErrMakerChatTest:
+		problem(w, http.StatusBadGateway, err)
+		return
+	case nil:
 		v, readErr := s.svc.MakerTelegram(ctx, user)
 		if readErr == nil {
-			writeJSON(w, 200, v)
+			writeJSON(w, 200, struct {
+				store.MakerSubscription
+				HasToken bool `json:"has_token"`
+			}{v, len(v.Sealed) > 0})
 			return
 		}
 	}

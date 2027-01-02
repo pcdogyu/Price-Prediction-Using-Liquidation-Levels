@@ -572,6 +572,16 @@ func (t *Telegram) Send(ctx context.Context, token, chatID, text string) error {
 	if token == "" || chatID == "" {
 		return errors.New("telegram token and chat id are required")
 	}
+	form := url.Values{"chat_id": {chatID}, "text": {text}, "disable_web_page_preview": {"true"}}
+	return t.postForm(ctx, token, "sendMessage", form)
+}
+
+// CheckToken asks Telegram to identify the bot without sending a message.
+func (t *Telegram) CheckToken(ctx context.Context, token string) error {
+	return t.postForm(ctx, strings.TrimSpace(token), "getMe", nil)
+}
+
+func (t *Telegram) postForm(ctx context.Context, token, method string, form url.Values) error {
 	if !ValidToken(token) {
 		return errors.New("telegram token has an invalid format")
 	}
@@ -583,8 +593,7 @@ func (t *Telegram) Send(ctx context.Context, token, chatID, text string) error {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	form := url.Values{"chat_id": {chatID}, "text": {text}, "disable_web_page_preview": {"true"}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/bot"+token+"/sendMessage", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/bot"+token+"/"+method, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}

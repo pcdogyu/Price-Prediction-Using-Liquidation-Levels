@@ -200,8 +200,15 @@ func TestMakerTelegramDelivery(t *testing.T) {
 	if err := s.SaveMakerTelegram(ctx, "owner", "", sender.chat); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveMakerTelegram(ctx, "other", "", sender.chat); err != ErrMakerSettings {
+	if err := s.SaveMakerTelegram(ctx, "other", "", sender.chat); err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.MakerTelegram(ctx, "other")
+	if err != nil || other.ChatID != sender.chat || len(other.Sealed) != 0 || other.EnabledAt != 0 {
 		t.Fatal("tenant isolation")
+	}
+	if err := s.TestMakerTelegram(ctx, "other", "token", "", ""); err != ErrMakerTokenMissing {
+		t.Fatal("missing token was not rejected")
 	}
 	v, err := s.MakerTelegram(ctx, "owner")
 	if err != nil || len(v.Sealed) == 0 || strings.Contains(string(v.Sealed), sender.token) {

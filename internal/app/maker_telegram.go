@@ -18,9 +18,12 @@ import (
 )
 
 var (
-	makerBotToken    = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
-	makerChat        = regexp.MustCompile(`^-?[1-9][0-9]{0,18}$`)
-	ErrMakerSettings = errors.New("请填写有效的机器人 Token 和数字群组 ID")
+	makerBotToken        = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
+	makerChat            = regexp.MustCompile(`^-?[1-9][0-9]{0,18}$`)
+	ErrMakerSettings     = errors.New("请检查机器人 Token 或数字群组 ID")
+	ErrMakerTokenMissing = errors.New("请先保存机器人 Token")
+	ErrMakerBotTest      = errors.New("无法验证机器人，请检查 Token 和网络连接")
+	ErrMakerChatTest     = errors.New("测试消息发送失败，请检查已保存的 Token、群组 ID 和机器人发言权限")
 )
 
 // Keep the local encryption key separate from the database and bind the
@@ -64,31 +67,93 @@ func (s *Service) MakerTelegram(ctx context.Context, user string) (store.MakerSu
 
 func (s *Service) SaveMakerTelegram(ctx context.Context, user, token, chat string) error {
 	token, chat = strings.TrimSpace(token), strings.TrimSpace(chat)
-	if user == "" || !makerChat.MatchString(chat) || len(token) > 256 || (token != "" && !makerBotToken.MatchString(token)) {
+	if user == "" || (token == "" && chat == "") || (chat != "" && !makerChat.MatchString(chat)) ||
+		len(token) > 256 || (token != "" && !makerBotToken.MatchString(token)) {
 		return ErrMakerSettings
 	}
+	// Serialize partial updates so saving one field never overwrites the other.
+	s.makerSettingsMu.Lock()
+	defer s.makerSettingsMu.Unlock()
 	v, err := s.store.MakerSubscription(ctx, user)
 	if err != nil {
 		return err
 	}
-	if token == "" && len(v.Sealed) == 0 {
-		return ErrMakerSettings
-	}
-	box, err := s.makerCipher(token != "")
-	if err != nil {
-		return err
-	}
 	if token != "" {
+		box, err := s.makerCipher(true)
+		if err != nil {
+			return err
+		}
 		v.Sealed = box.Seal(nil, nil, []byte(token), []byte(user))
-	} else if _, err = box.Open(nil, nil, v.Sealed, []byte(user)); err != nil {
-		return err
+	} else if len(v.Sealed) > 0 {
+		if _, err := s.makerToken(v); err != nil {
+			return err
+		}
+	} else {
+		v.Sealed = []byte{} // The existing sealed_token column is NOT NULL.
 	}
-	v.ChatID, v.EnabledAt = chat, time.Now().UnixMilli()
+	if chat != "" {
+		v.ChatID = chat
+	}
+	v.EnabledAt = 0
+	if len(v.Sealed) > 0 && v.ChatID != "" {
+		v.EnabledAt = time.Now().UnixMilli()
+	}
 	return s.store.SaveMakerSubscription(ctx, v)
 }
 
 func (s *Service) DeleteMakerTelegram(ctx context.Context, user string) error {
+	s.makerSettingsMu.Lock()
+	defer s.makerSettingsMu.Unlock()
 	return s.store.DeleteMakerSubscription(ctx, user)
+}
+
+func (s *Service) makerToken(v store.MakerSubscription) (string, error) {
+	if len(v.Sealed) == 0 {
+		return "", ErrMakerTokenMissing
+	}
+	box, err := s.makerCipher(false)
+	if err != nil {
+		return "", err
+	}
+	plain, err := box.Open(nil, nil, v.Sealed, []byte(v.User))
+	return string(plain), err
+}
+
+// Test one field without changing the subscription or its delivery cursor.
+func (s *Service) TestMakerTelegram(ctx context.Context, user, field, token, chat string) error {
+	token, chat = strings.TrimSpace(token), strings.TrimSpace(chat)
+	switch field {
+	case "token":
+		if chat != "" || len(token) > 256 || (token != "" && !makerBotToken.MatchString(token)) {
+			return ErrMakerSettings
+		}
+	case "chat":
+		if token != "" || !makerChat.MatchString(chat) {
+			return ErrMakerSettings
+		}
+	default:
+		return ErrMakerSettings
+	}
+	if token == "" {
+		v, err := s.store.MakerSubscription(ctx, user)
+		if err != nil {
+			return err
+		}
+		token, err = s.makerToken(v)
+		if err != nil {
+			return err
+		}
+	}
+	bot := notify.NewTelegram(s.cfg.TelegramAPIBase)
+	// Telegram errors can contain the bot URL. Only expose fixed error messages.
+	if field == "token" {
+		if bot.CheckToken(ctx, token) != nil {
+			return ErrMakerBotTest
+		}
+	} else if bot.Send(ctx, token, chat, "做市商 · Gamma Flip 穿越通知测试\n机器人可以向此群组发送消息。") != nil {
+		return ErrMakerChatTest
+	}
+	return nil
 }
 
 func makerCrossMessage(symbol string, c MakerCross) string {
@@ -152,12 +217,8 @@ func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender no
 					continue
 				}
 				status := "failed"
-				if box, err := s.makerCipher(false); err == nil {
-					if token, err := box.Open(nil, nil, v.Sealed, []byte(user)); err == nil {
-						if sender.Send(ctx, string(token), v.ChatID, makerCrossMessage(sym, event)) == nil {
-							status = "sent"
-						}
-					}
+				if token, err := s.makerToken(v); err == nil && sender.Send(ctx, token, v.ChatID, makerCrossMessage(sym, event)) == nil {
+					status = "sent"
 				}
 				if err := s.store.MakerDelivery(ctx, v, status); err != nil {
 					return err
