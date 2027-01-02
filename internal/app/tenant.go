@@ -54,6 +54,44 @@ func (s *Service) alertTenantStorePath(tenantID string) string {
 	return filepath.Join(root, hex.EncodeToString(hash[:8])+".db")
 }
 
+// restoreTelegramAlertTenants reuses the request-time runtime and its replay
+// suppression. Only explicit subscriptions on active accounts start at boot.
+func (s *Service) restoreTelegramAlertTenants(ctx context.Context) {
+	users, err := s.store.ListAuthUsers(ctx)
+	if err != nil {
+		s.log.Error("load accounts for Telegram alert startup failed", "error", err)
+		return
+	}
+	started, failed := 0, 0
+	for _, user := range users {
+		if ctx.Err() != nil {
+			return
+		}
+		if user.Disabled || strings.TrimSpace(user.Username) == "" {
+			continue
+		}
+		settings, found, err := s.store.AlertSettingsForTenant(ctx, user.Username)
+		if err != nil {
+			failed++
+			s.log.Error("load Telegram alert subscription failed", "error", err)
+			continue
+		}
+		if !found || !(settings.NotifyAlerts || settings.NotifyAggressive || settings.NotifySteady || settings.NotifyValueArea) {
+			continue
+		}
+		if _, _, enabled := s.alerts.credentialsForSettings(settings); !enabled {
+			continue
+		}
+		if _, err := s.ensureTenantAlertRuntime(ctx, user.Username); err != nil {
+			failed++
+			s.log.Error("restore Telegram alert runtime failed", "error", err)
+			continue
+		}
+		started++
+	}
+	s.log.Info("Telegram alert startup complete", "started", started, "failed", failed)
+}
+
 func (s *Service) ensureTenantAlertRuntime(ctx context.Context, tenantID string) (*alertRuntime, error) {
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" {
@@ -142,6 +180,7 @@ func (s *Service) ensureTenantAlertRuntime(ctx context.Context, tenantID string)
 	watch := append([]domain.WatchSymbol(nil), s.alerts.watch...)
 	watchAt, watchErr := s.alerts.watchAt, s.alerts.watchErr
 	s.alerts.mu.RUnlock()
+	watch, watchAt = s.sharedAlertWatch(watch, watchAt)
 	watch, watchPolicy := s.tenantAlertWatchSelection(tenantID, watch)
 	rtm.applyTenantWatch(rowsToEntries(watch), watch, watchAt, watchErr, watchPolicy)
 	// The root store is the shared market source. Only the derived alert and
@@ -166,7 +205,7 @@ func (s *Service) isLegacyAlertTenant(tenantID string) bool {
 	return owner != "" && strings.EqualFold(owner, strings.TrimSpace(tenantID))
 }
 
-func (s *Service) syncTenantAlertWatches(rows []domain.WatchSymbol, at time.Time, failure string) {
+func (s *Service) sharedAlertWatch(rows []domain.WatchSymbol, at time.Time) ([]domain.WatchSymbol, time.Time) {
 	// The root runtime can be scoped like any other tenant. Always reapply the
 	// unfiltered shared candidate snapshot so the root user's narrower settings
 	// never truncate another tenant's independent watch list.
@@ -177,6 +216,11 @@ func (s *Service) syncTenantAlertWatches(rows []domain.WatchSymbol, at time.Time
 			at = snapshot.RefreshedAt
 		}
 	}
+	return rows, at
+}
+
+func (s *Service) syncTenantAlertWatches(rows []domain.WatchSymbol, at time.Time, failure string) {
+	rows, at = s.sharedAlertWatch(rows, at)
 	s.alertTenantsMu.Lock()
 	runtimes := make([]*alertRuntime, 0, len(s.alertTenants))
 	for _, rtm := range s.alertTenants {

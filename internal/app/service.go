@@ -273,6 +273,10 @@ func (s *Service) Start(ctx context.Context) {
 	s.alertTenantsMu.Lock()
 	s.alertContext = ctx
 	s.alertTenantsMu.Unlock()
+	// Restore subscribers before the collector can deliver live events.
+	if s.tenantIsolationEnabled() {
+		s.restoreTelegramAlertTenants(ctx)
+	}
 	s.startDashboard(ctx)
 	go s.priceBroadcastLoop(ctx)
 	s.startVolumeProfiles(ctx)
@@ -286,14 +290,7 @@ func (s *Service) Start(ctx context.Context) {
 	go s.retentionLoop(ctx)
 	go s.backgroundCandidateRefreshLoop(ctx)
 	go s.volumeArchiveLoop(ctx)
-	if s.tenantIsolationEnabled() {
-		// Authenticated alert requests create a tenant-owned runtime on demand.
-		// Do not also start the process-wide runtime: it has default settings and
-		// could emit signals/orders outside the logged-in tenant's switches.
-		if s.log != nil {
-			s.log.Info("tenant alert runtimes enabled; process-wide alert runtime deferred")
-		}
-	} else {
+	if !s.tenantIsolationEnabled() {
 		go s.startAlerts(ctx)
 	}
 	go s.alertCandleRepairLoop(ctx)

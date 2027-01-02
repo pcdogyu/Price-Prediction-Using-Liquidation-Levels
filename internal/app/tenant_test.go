@@ -2,13 +2,94 @@ package app
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/alert"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/notify"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/store"
 )
+
+func TestRestoreTelegramAlertTenantsBeforeFirstRequest(t *testing.T) {
+	delivered := make(chan string, 2)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		delivered <- r.FormValue("text")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer api.Close()
+	svc, _, st := alertTestService(t, "telegram-startup.db")
+	defer svc.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	svc.cfg.AuthUsername = "owner"
+	svc.cfg.TelegramAPIBase = api.URL
+	svc.alertContext = ctx
+	svc.SetAlertWatchPolicyResolver(func(user string) (AlertWatchPolicy, error) {
+		if user == "owner" {
+			return AlertWatchPolicy{MarketTurnoverLimit: 1}, nil
+		}
+		return AlertWatchPolicy{}, nil
+	})
+	svc.applyBackgroundCandidateSnapshot(domain.BackgroundSymbolSnapshot{
+		Symbols: []domain.WatchSymbol{{Symbol: "BTCUSDT", Rank: 1}, {Symbol: "ETHUSDT", Rank: 2}},
+	}, false)
+	for _, user := range []string{"owner", "subscriber", "disabled", "deleted", "off", "muted", "incomplete", "orders"} {
+		if user != "deleted" {
+			if err := st.CreateAuthUser(ctx, user, "unused", "user"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		settings := domain.NotificationSettings{
+			TelegramEnabled: user != "off" && user != "orders", TelegramToken: "1:fixture", TelegramChatID: "-1",
+			NotifyAlerts: user != "muted", OrderSteadyClose: user == "orders",
+		}
+		if user == "incomplete" {
+			settings.TelegramChatID = ""
+		}
+		if err := st.SaveAlertSettingsForTenant(ctx, user, settings); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetAuthUserState(ctx, "disabled", "user", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertLiquidation(ctx, alertTestEvent("replay", "BTCUSDT", "short", time.Now().UTC().Add(-time.Second), 150000)); err != nil {
+		t.Fatal(err)
+	}
+	svc.restoreTelegramAlertTenants(ctx)
+	owner, subscriber := svc.alertTenants["owner"], svc.alertTenants["subscriber"]
+	if len(svc.alertTenants) != 2 || owner == nil || subscriber == nil {
+		t.Fatal("only active Telegram subscribers should start before login")
+	}
+	if len(owner.watch) != 1 || len(subscriber.watch) != 2 {
+		t.Fatal("startup lost the independent tenant watch lists")
+	}
+	page, err := owner.store.LiquidationAlerts(ctx, "", "", 10, "")
+	if err != nil || len(page.Rows) != 1 || page.Rows[0].NotifyStatus != "restored" {
+		t.Fatalf("startup must restore history silently: %v", err)
+	}
+	if !owner.notifier.Submit(notify.Task{Text: "live"}) {
+		t.Fatal("restored notifier rejected a live task")
+	}
+	select {
+	case msg := <-delivered:
+		if msg != "live" {
+			t.Fatal("unexpected message from replay")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("notification worker did not start")
+	}
+	if got, err := svc.alertRuntimeForContext(WithTenantID(ctx, "owner")); err != nil || got != owner {
+		t.Fatal("first request must reuse the existing runtime")
+	}
+	settings, found, err := st.AlertSettingsForTenant(ctx, "orders")
+	if err != nil || !found || !settings.OrderSteadyClose || settings.TelegramEnabled {
+		t.Fatal("startup changed an order-only account")
+	}
+}
 
 func TestTenantAlertSettingsAreIsolated(t *testing.T) {
 	svc, _, _ := alertTestService(t, "tenant-settings.db")
