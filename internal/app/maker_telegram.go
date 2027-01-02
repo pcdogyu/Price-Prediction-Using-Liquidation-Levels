@@ -26,6 +26,7 @@ var (
 	ErrMakerTokenMissing = errors.New("请先保存机器人 Token")
 	ErrMakerBotTest      = errors.New("无法验证机器人，请检查 Token 和网络连接")
 	ErrMakerChatTest     = errors.New("测试消息发送失败，请检查已保存的 Token、群组 ID 和机器人发言权限")
+	ErrMakerPartialTest  = errors.New("BTC 测试消息已发送，ETH 发送未确认，请先查看群组，避免重复发送")
 )
 
 // Keep the local encryption key separate from the database and bind the
@@ -168,12 +169,20 @@ func (s *Service) TestMakerTelegram(ctx context.Context, user, field, token, cha
 		if bot.CheckToken(ctx, token) != nil {
 			return ErrMakerBotTest
 		}
-	} else {
-		message, photo := s.MakerTelegramPreview(ctx, time.Now(), true)
-		if len(photo) > 0 && bot.SendPhoto(ctx, token, chat, photo, "gamma-flip-24h.png", message) == nil {
-			return nil
+		return nil
+	}
+	// Use one cutoff for both messages. Each sendPhoto owns its caption,
+	// including when the other symbol must fall back to plain text.
+	now := time.Now()
+	for i, sym := range s.gammaSymbols() {
+		message, photo := s.MakerTelegramPreview(ctx, now, sym, true)
+		if len(photo) > 0 && bot.SendPhoto(ctx, token, chat, photo, sym+"-24h.png", message) == nil {
+			continue
 		}
 		if bot.Send(ctx, token, chat, message+"\n\n24 小时趋势图暂不可用。") != nil {
+			if i > 0 {
+				return ErrMakerPartialTest
+			}
 			return ErrMakerChatTest
 		}
 	}
@@ -196,18 +205,23 @@ func makerCrossMessage(symbol string, c MakerCross) string {
 }
 
 // MakerTelegramPreview uses the same payload as the group test, without claiming
-// events or reading any subscription. Each symbol has its own latest crossing.
-func (s *Service) MakerTelegramPreview(ctx context.Context, now time.Time, withCharts bool) (string, []byte) {
+// events or reading any subscription. An empty symbol keeps legacy preview
+// links working. Delivery always requests a single symbol.
+func (s *Service) MakerTelegramPreview(ctx context.Context, now time.Time, symbol string, withCharts bool) (string, []byte) {
 	end := now.UTC().Add(-5 * time.Second).Truncate(time.Minute)
-	parts := []string{"【测试】Gamma Flip 穿越汇总\n以下为近 7 天内各币种最近一次穿越。"}
+	var parts []string
 	var charts []image.Image
 	for _, sym := range s.gammaSymbols() {
+		if symbol != "" && symbol != sym {
+			continue
+		}
 		h, err := s.makerPageCrossings(ctx, sym, end)
+		var caption string
 		switch {
 		case err != nil || h.Compared == 0:
-			parts = append(parts, sym+" · 暂无有效的穿越数据")
+			caption = sym + " · 暂无有效的穿越数据"
 		case len(h.Events) == 0:
-			parts = append(parts, sym+" · 近 7 天未确认穿越")
+			caption = sym + " · 近 7 天未确认穿越"
 		default:
 			up, down := 0, 0
 			for _, e := range h.Events {
@@ -219,9 +233,10 @@ func (s *Service) MakerTelegramPreview(ctx context.Context, now time.Time, withC
 					}
 				}
 			}
-			parts = append(parts, makerCrossMessage(sym, h.Events[len(h.Events)-1])+
-				fmt.Sprintf("\n近 24 小时　上穿 %d 次 · 下穿 %d 次", up, down))
+			caption = makerCrossMessage(sym, h.Events[len(h.Events)-1]) +
+				fmt.Sprintf("\n近 24 小时　上穿 %d 次 · 下穿 %d 次", up, down)
 		}
+		parts = append(parts, "【测试】"+caption)
 		if withCharts && err == nil {
 			if trend, err := s.makerTrend(ctx, sym, end, h.Events); err == nil {
 				charts = append(charts, trend)

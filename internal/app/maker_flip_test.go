@@ -120,7 +120,7 @@ func TestMakerTelegramPreview(t *testing.T) {
 		}
 	}
 	now := start.Add(3*time.Minute + 6*time.Second)
-	text, photo := s.MakerTelegramPreview(ctx, now, true)
+	text, photo := s.MakerTelegramPreview(ctx, now, "", true)
 	for _, want := range []string{"BTCUSDT ↓ 下穿 Gamma Flip", "ETHUSDT ↑ 上穿 Gamma Flip", "100.50 USDT", "98.25 USDT", "102.75 USDT", "波动放大", "磁吸效应", "上穿 1 次 · 下穿 1 次", "上穿 0 次 · 下穿 0 次", start.Add(3 * time.Minute).In(alertChartLocation).Format("2006-01-02 15:04")} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %s", want, text)
@@ -133,8 +133,29 @@ func TestMakerTelegramPreview(t *testing.T) {
 	if err != nil || cfg.Width != 1280 || cfg.Height != 2*makerHeight {
 		t.Fatalf("missing two 24h panels: %v %v", cfg, err)
 	}
-	if plain, img := s.MakerTelegramPreview(ctx, now, false); plain != text || len(img) > 0 {
-		t.Fatal("text preview diverged from photo caption")
+	combined, err := png.Decode(bytes.NewReader(photo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, sym := range s.gammaSymbols() {
+		caption, panel := s.MakerTelegramPreview(ctx, now, sym, true)
+		if !strings.HasPrefix(caption, "【测试】"+sym) || caption != strings.Split(text, "\n\n")[i] {
+			t.Fatalf("wrong %s caption: %s", sym, caption)
+		}
+		if plain, img := s.MakerTelegramPreview(ctx, now, sym, false); plain != caption || len(img) > 0 {
+			t.Fatal("text preview diverged from photo caption")
+		}
+		img, err := png.Decode(bytes.NewReader(panel))
+		if err != nil || img.Bounds().Dx() != makerWidth || img.Bounds().Dy() != makerHeight {
+			t.Fatalf("expected one chart for %s: %v", sym, err)
+		}
+		for y := 0; y < makerHeight; y++ {
+			for x := 0; x < makerWidth; x++ {
+				if img.At(x, y) != combined.At(x, y+i*makerHeight) {
+					t.Fatalf("wrong trend for %s at %d,%d", sym, x, y)
+				}
+			}
+		}
 	}
 }
 

@@ -65,7 +65,12 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		if preview := r.URL.Query().Get("preview"); preview == "text" || preview == "trend" {
-			message, photo := s.svc.MakerTelegramPreview(ctx, time.Now(), preview == "trend")
+			symbol := r.URL.Query().Get("symbol")
+			if symbol != "" && symbol != "BTCUSDT" && symbol != "ETHUSDT" {
+				problem(w, 400, errors.New("无效的币对"))
+				return
+			}
+			message, photo := s.svc.MakerTelegramPreview(ctx, time.Now(), symbol, preview == "trend")
 			if preview == "text" {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				_, _ = io.WriteString(w, message)
@@ -117,7 +122,7 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 	case app.ErrMakerSettings, app.ErrMakerTokenMissing, app.ErrMakerAlertChannel:
 		problem(w, 400, err)
 		return
-	case app.ErrMakerBotTest, app.ErrMakerChatTest:
+	case app.ErrMakerBotTest, app.ErrMakerChatTest, app.ErrMakerPartialTest:
 		problem(w, http.StatusBadGateway, err)
 		return
 	case nil:

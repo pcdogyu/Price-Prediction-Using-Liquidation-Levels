@@ -35,8 +35,8 @@ func TestMakerTelegramSettings(t *testing.T) {
 		case "/bot1:" + secret + "/getMe":
 			checks.Add(1)
 		case "/bot1:" + secret + "/sendPhoto":
-			photos.Add(1)
-			file, _, err := r.FormFile("photo")
+			n := photos.Add(1)
+			file, header, err := r.FormFile("photo")
 			if err != nil {
 				t.Error("missing attachment")
 				w.WriteHeader(400)
@@ -45,11 +45,15 @@ func TestMakerTelegramSettings(t *testing.T) {
 			defer file.Close()
 			cfg, err := png.DecodeConfig(file)
 			caption := r.FormValue("caption")
-			if err != nil || cfg.Width != 1280 || cfg.Height != 1536 || !strings.Contains(caption, "BTCUSDT") ||
-				!strings.Contains(caption, "ETHUSDT") || !strings.Contains(caption, "测试") {
+			symbol, other := "BTCUSDT", "ETHUSDT"
+			if n == 2 || n == 5 {
+				symbol, other = other, symbol
+			}
+			if err != nil || cfg.Width != 1280 || cfg.Height != 768 || header.Filename != symbol+"-24h.png" ||
+				!strings.HasPrefix(caption, "【测试】"+symbol) || strings.Contains(caption, other) {
 				t.Error("invalid group test image or caption")
 			}
-			if r.FormValue("chat_id") != "-44" {
+			if r.FormValue("chat_id") != "-44" && !(r.FormValue("chat_id") == "-46" && symbol == "BTCUSDT") {
 				http.Error(w, secret, 403)
 				return
 			}
@@ -123,7 +127,7 @@ func TestMakerTelegramSettings(t *testing.T) {
 	request("POST", `{"test":"token","token":"2:`+secret+`"}`, 502)
 	request("POST", `{"test":"chat","chat_id":"-44"}`, 200)
 	request("POST", `{"test":"chat","chat_id":"-45"}`, 502)
-	if checks.Load() != 2 || sends.Load() != 2 || request("GET", "", 200) != active {
+	if checks.Load() != 2 || sends.Load() != 3 || request("GET", "", 200) != active {
 		t.Fatal("unexpected test calls or subscription changes")
 	}
 	// A single complete GEX observation per five-minute bar suffices to
@@ -149,13 +153,16 @@ func TestMakerTelegramSettings(t *testing.T) {
 			t.Fatal("wrong preview type or missing data not indicated")
 		}
 	}
-	if photos.Load() != 0 || sends.Load() != 2 {
+	if photos.Load() != 0 || sends.Load() != 3 {
 		t.Fatal("preview sent a message")
 	}
 	request("POST", `{"test":"chat","chat_id":"-44"}`, 200)
 	request("POST", `{"test":"chat","chat_id":"-45"}`, 502)
-	if photos.Load() != 2 || sends.Load() != 3 || request("GET", "", 200) != active {
-		t.Fatal("expected a single photo per test and text fallback only on failure")
+	if got := request("POST", `{"test":"chat","chat_id":"-46"}`, 502); !strings.Contains(got, "BTC 测试消息已发送") {
+		t.Fatal("partial success should be reported without resending BTC")
+	}
+	if photos.Load() != 5 || sends.Load() != 5 || request("GET", "", 200) != active {
+		t.Fatal("expected separate photos per symbol and text fallback only on failure")
 	}
 	request("DELETE", "", 200)
 	draft = request("POST", `{"token":"1:`+secret+`"}`, 200)

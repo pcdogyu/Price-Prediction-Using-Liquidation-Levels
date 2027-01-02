@@ -314,7 +314,7 @@
     for(const c of controls)c.disabled=true;
     result.className='';
     result.textContent=test?'正在测试…':read?'正在读取设置…':field||reuse?'正在保存…':'正在关闭…';
-    const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),18000);
+    const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),test&&!isToken?65000:18000);
     try{
       const res=await fetch(base+'api/v1/market-maker/telegram',{...opts,signal:ctrl.signal});
       const v=await res.json().catch(()=>null);
@@ -326,7 +326,7 @@
       }
       if(test){
         result.className='up';
-        result.textContent=isToken?'验证成功，机器人 Token 有效。':'测试消息已发送，请在群组中查看。';
+        result.textContent=isToken?'验证成功，机器人 Token 有效。':'BTC 和 ETH 测试消息已分别发送，请在群组中查看。';
         return;
       }
       showSettings(v,field);
