@@ -34,8 +34,8 @@
 </details>
 <section class="surface mm-telegram" aria-labelledby="tg-heading">
 <div class="mm-sub"><h3 id="tg-heading">Telegram 穿越通知</h3><small id="tg-state" role="status">正在读取设置…</small></div>
-<p>两项都保存后自动启用。BTC 或 ETH 确认上穿或下穿 Gamma Flip 时，机器人会推送该币对的 1 分钟 K 线截图，标出穿越时的 Flip 价和确认收盘价，并附上时间和预计效应。仅推送新记录，关闭页面后仍生效。</p>
-<p>预览最近一次穿越的 K 线截图（不会推送）　<a href="{{BASE}}api/v1/alerts/telegram-chart?kind=maker&amp;symbol=ETHUSDT" target="_blank" rel="noopener">ETH</a> · <a href="{{BASE}}api/v1/alerts/telegram-chart?kind=maker&amp;symbol=BTCUSDT" target="_blank" rel="noopener">BTC</a></p>
+<p>保存两项设置后自动启用。BTC 或 ETH 上穿或下穿 Gamma Flip 时，机器人会推送确认时间、方向、Flip 价、1 分钟收盘价和预计效应，并附上该币种的 1 分钟 K 线图和过去 24 小时的趋势图。仅推送新记录，关闭页面后仍生效。</p>
+<p>预览（不会推送）　<a href="{{BASE}}api/v1/market-maker/telegram?preview=text" target="_blank" rel="noopener">测试消息</a> · <a href="{{BASE}}api/v1/market-maker/telegram?preview=trend" target="_blank" rel="noopener">BTC 和 ETH 最近 24 小时趋势图</a>　最近一次穿越图　<a href="{{BASE}}api/v1/alerts/telegram-chart?kind=maker&amp;symbol=BTCUSDT" target="_blank" rel="noopener">BTC</a> · <a href="{{BASE}}api/v1/alerts/telegram-chart?kind=maker&amp;symbol=ETHUSDT" target="_blank" rel="noopener">ETH</a></p>
 <form id="tg-token-form" autocomplete="off">
 <label for="tg-token">机器人 Token</label>
 <input id="tg-token" type="password" autocomplete="new-password" maxlength="256" spellcheck="false" placeholder="输入机器人 Token" required disabled>
@@ -49,7 +49,7 @@
 <input id="tg-chat" type="text" autocomplete="off" maxlength="20" pattern="-?[1-9][0-9]{0,18}" placeholder="填写数字 ID，保留负号" required disabled>
 <button type="submit" aria-label="保存群组 ID" disabled>保存</button>
 <button type="button" aria-label="测试群组 ID" aria-describedby="tg-chat-hint" id="tg-chat-test" disabled>测试</button>
-<small id="tg-chat-hint">测试会使用已保存的 Token 向此群组发送一条消息。请先将机器人加入群组并允许发言。</small>
+<small id="tg-chat-hint">测试会向此群组发送 BTC 和 ETH 近 7 天内各自最近一次穿越的详情及最近 24 小时趋势图。请先允许机器人在群内发送文字和图片。</small>
 <small id="tg-chat-result" role="status"></small>
 </form>
 <div class="tg-footer"><p>设置仅对当前账号生效。测试不会保存改动。</p>

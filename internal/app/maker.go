@@ -191,16 +191,10 @@ func (s *Service) makerAsset(ctx context.Context, sym string, cutoff time.Time, 
 		return a, err
 	}
 	a.Latest = makerFlow(rows, end, 1)
-	closes := map[int64]*float64{}
-	for _, r := range rows {
-		if r.Close != nil {
-			closes[r.At+minuteMS] = r.Close
-		}
-	}
 	var last *float64
 	for _, m := range makerPeriods {
 		f := makerFlow(rows, end, m)
-		start := closes[f.Start]
+		start := makerCloseAt(rows, f.Start)
 		if start != nil && f.Net != nil {
 			v := *f.Net - *start
 			f.Change = &v
@@ -232,9 +226,30 @@ func (s *Service) makerAsset(ctx context.Context, sym string, cutoff time.Time, 
 	if err != nil {
 		return a, err
 	}
-	curve, err := s.store.MakerCurve(ctx, sym, from, end, step*minuteMS)
+	a.Bars, err = s.makerBars(ctx, sym, rows, from, end, step)
 	if err != nil {
 		return a, err
+	}
+	// The table has its own 3/7-day window. Only replay the older portion
+	// for longer charts; never extend the table or the notification window.
+	historyFrom := end - a.Crossings.Minutes*minuteMS
+	if from < historyFrom {
+		older, err := s.makerCrossHistory(ctx, sym, time.UnixMilli(from).UTC(), time.UnixMilli(historyFrom).UTC())
+		if err != nil {
+			return a, err
+		}
+		addTrendCrosses(a.Bars, older.Events)
+	}
+	addTrendCrosses(a.Bars, a.Crossings.Events)
+	return a, nil
+}
+
+// The dashboard and Telegram charts share the same snapshot, gap and settlement rules.
+func (s *Service) makerBars(ctx context.Context, sym string, rows []store.MakerPoint, from, end, step int64) ([]MakerFlow, error) {
+	bars := make([]MakerFlow, 0, (end-from)/(step*minuteMS))
+	curve, err := s.store.MakerCurve(ctx, sym, from, end, step*minuteMS)
+	if err != nil {
+		return nil, err
 	}
 	price, level := curve[-1], curve[-1]
 	for t := from; t < end; t += step * minuteMS {
@@ -258,24 +273,21 @@ func (s *Service) makerAsset(ctx context.Context, sym string, cutoff time.Time, 
 			f.Net = point.Net
 			f.Snapshots = true
 		}
-		if v := closes[t]; v != nil && f.Net != nil && !f.Snapshots {
+		if v := makerCloseAt(rows, t); v != nil && f.Net != nil && !f.Snapshots {
 			d := *f.Net - *v
 			f.Change = &d
 		}
-		a.Bars = append(a.Bars, f)
+		bars = append(bars, f)
 	}
-	// The table has its own 3/7-day window. Only replay the older portion
-	// for longer charts; never extend the table or the notification window.
-	historyFrom := end - a.Crossings.Minutes*minuteMS
-	if from < historyFrom {
-		older, err := s.makerCrossHistory(ctx, sym, time.UnixMilli(from).UTC(), time.UnixMilli(historyFrom).UTC())
-		if err != nil {
-			return a, err
-		}
-		addTrendCrosses(a.Bars, older.Events)
+	return bars, nil
+}
+
+func makerCloseAt(rows []store.MakerPoint, end int64) *float64 {
+	i := sort.Search(len(rows), func(i int) bool { return rows[i].At >= end-minuteMS })
+	if i < len(rows) && rows[i].At == end-minuteMS {
+		return rows[i].Close
 	}
-	addTrendCrosses(a.Bars, a.Crossings.Events)
-	return a, nil
+	return nil
 }
 
 func (s *Service) Maker(ctx context.Context, cutoff time.Time, span int64) (*MakerReport, error) {

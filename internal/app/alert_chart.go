@@ -113,6 +113,14 @@ func renderAlertChartPNG(candles []domain.MarketCandle, at time.Time, referenceP
 }
 
 func renderKlinePNG(candles []domain.MarketCandle, at time.Time, referencePrice float64, side, symbol string, history []domain.AlertTimelineItem, liquidationMap *engine.MapResult, flip float64) ([]byte, error) {
+	img, err := renderKlineImage(candles, at, referencePrice, side, symbol, history, liquidationMap, flip)
+	if err != nil {
+		return nil, err
+	}
+	return chartPNG(img)
+}
+
+func renderKlineImage(candles []domain.MarketCandle, at time.Time, referencePrice float64, side, symbol string, history []domain.AlertTimelineItem, liquidationMap *engine.MapResult, flip float64) (*image.RGBA, error) {
 	if len(candles) == 0 {
 		return nil, errors.New("no candles available for alert chart")
 	}
@@ -220,6 +228,10 @@ func renderKlinePNG(candles []domain.MarketCandle, at time.Time, referencePrice 
 		drawDashedHorizontal(img, pricePlot.Min.X, pricePlot.Max.X, y, color.RGBA{R: 76, G: 117, B: 145, A: 210})
 	}
 
+	return img, nil
+}
+
+func chartPNG(img image.Image) ([]byte, error) {
 	var out bytes.Buffer
 	if err := png.Encode(&out, img); err != nil {
 		return nil, err

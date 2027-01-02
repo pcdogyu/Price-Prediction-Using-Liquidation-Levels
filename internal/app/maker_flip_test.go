@@ -90,6 +90,54 @@ func TestAddTrendCrosses(t *testing.T) {
 	}
 }
 
+func TestMakerTelegramPreview(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(filepath.Join(t.TempDir(), "preview.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Service{store: st}
+	start := time.Now().UTC().Truncate(24 * time.Hour).Add(90 * time.Hour)
+	// Confirm a BTC reversal in one chart bucket. ETH's last crossing is
+	// older than the chart window and must not count towards today's total.
+	for _, sym := range s.gammaSymbols() {
+		at, prices := start, []float64{99, 101, 98.25}
+		if sym == "ETHUSDT" {
+			at, prices = start.Add(-25*time.Hour), []float64{99, 102.75}
+		}
+		flip := 100.5
+		if err := st.SaveGamma(ctx, domain.GammaView{Symbol: sym, Time: at, State: "ok", FlipState: "ok", GammaFlip: &flip, FlipAboveSign: 1}); err != nil {
+			t.Fatal(err)
+		}
+		for i, price := range prices {
+			if err := st.UpsertCandles(ctx, []domain.Candle{{Exchange: "binance", Symbol: sym, Time: at.Add(time.Duration(i) * time.Minute), Close: price}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.SaveGEX(ctx, domain.GEXMinute{Symbol: sym, Start: start.Add(2 * time.Minute).UnixMilli(), Close: &flip}, domain.GEXBaseline{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := start.Add(3*time.Minute + 6*time.Second)
+	text, photo := s.MakerTelegramPreview(ctx, now, true)
+	for _, want := range []string{"BTCUSDT ↓ 下穿 Gamma Flip", "ETHUSDT ↑ 上穿 Gamma Flip", "100.50 USDT", "98.25 USDT", "102.75 USDT", "波动放大", "磁吸效应", "上穿 1 次 · 下穿 1 次", "上穿 0 次 · 下穿 0 次", start.Add(3 * time.Minute).In(alertChartLocation).Format("2006-01-02 15:04")} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in %s", want, text)
+		}
+	}
+	if strings.Contains(text, "101.00") {
+		t.Fatal("included an older BTC crossing")
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(photo))
+	if err != nil || cfg.Width != 1280 || cfg.Height != 2*makerHeight {
+		t.Fatalf("missing two 24h panels: %v %v", cfg, err)
+	}
+	if plain, img := s.MakerTelegramPreview(ctx, now, false); plain != text || len(img) > 0 {
+		t.Fatal("text preview diverged from photo caption")
+	}
+}
+
 func TestMakerCrosses(t *testing.T) {
 	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	level := 100.
@@ -181,7 +229,7 @@ func (m *makerTestSender) SendPhoto(ctx context.Context, token, chat string, pho
 		return errors.New("upload failed")
 	}
 	cfg, err := png.DecodeConfig(bytes.NewReader(photo))
-	if err != nil || cfg.Width != 1280 || cfg.Height != 720 || !strings.HasPrefix(caption, strings.TrimSuffix(name, "-1m.png")+" ") {
+	if err != nil || cfg.Width != 1280 || cfg.Height != 720+makerHeight || !strings.HasPrefix(caption, strings.TrimSuffix(name, "-1m.png")+" ") {
 		m.t.Fatal("invalid maker chart or caption")
 	}
 	if m.photos == nil {
@@ -204,6 +252,9 @@ func TestMakerTelegramDelivery(t *testing.T) {
 	start := time.Now().UTC().Truncate(24 * time.Hour).Add(33 * time.Hour)
 	level := 100.
 	for _, sym := range s.gammaSymbols() {
+		if err := st.SaveGEX(ctx, domain.GEXMinute{Symbol: sym, Start: start.Add(time.Minute).UnixMilli(), Close: &level}, domain.GEXBaseline{}); err != nil {
+			t.Fatal(err)
+		}
 		if err := st.SaveGamma(ctx, domain.GammaView{Symbol: sym, Time: start, State: "ok", FlipState: "ok", GammaFlip: &level, FlipAboveSign: 1}); err != nil {
 			t.Fatal(err)
 		}

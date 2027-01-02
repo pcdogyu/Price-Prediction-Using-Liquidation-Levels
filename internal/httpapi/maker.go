@@ -64,6 +64,19 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.Method {
 	case http.MethodGet:
+		if preview := r.URL.Query().Get("preview"); preview == "text" || preview == "trend" {
+			message, photo := s.svc.MakerTelegramPreview(ctx, time.Now(), preview == "trend")
+			if preview == "text" {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				_, _ = io.WriteString(w, message)
+			} else if len(photo) > 0 {
+				w.Header().Set("Content-Type", "image/png")
+				_, _ = w.Write(photo)
+			} else {
+				problem(w, 503, errors.New("暂无可用的 24 小时趋势图"))
+			}
+			return
+		}
 	case http.MethodPost:
 		var in struct {
 			Token     string `json:"token"`

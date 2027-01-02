@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -167,25 +168,71 @@ func (s *Service) TestMakerTelegram(ctx context.Context, user, field, token, cha
 		if bot.CheckToken(ctx, token) != nil {
 			return ErrMakerBotTest
 		}
-	} else if bot.Send(ctx, token, chat, "做市商 · Gamma Flip 穿越通知测试\n机器人可以向此群组发送消息。") != nil {
-		return ErrMakerChatTest
+	} else {
+		message, photo := s.MakerTelegramPreview(ctx, time.Now(), true)
+		if len(photo) > 0 && bot.SendPhoto(ctx, token, chat, photo, "gamma-flip-24h.png", message) == nil {
+			return nil
+		}
+		if bot.Send(ctx, token, chat, message+"\n\n24 小时趋势图暂不可用。") != nil {
+			return ErrMakerChatTest
+		}
 	}
 	return nil
 }
 
 func makerCrossMessage(symbol string, c MakerCross) string {
-	direction := "上穿"
+	direction := "↑ 上穿"
 	if c.Direction < 0 {
-		direction = "下穿"
+		direction = "↓ 下穿"
 	}
-	effect := "方向未知"
+	effect := "暂无法判断"
 	if c.Effect > 0 {
 		effect = "磁吸效应"
 	} else if c.Effect < 0 {
 		effect = "波动放大"
 	}
-	at := time.UnixMilli(c.At).In(time.FixedZone("CST", 8*3600))
-	return fmt.Sprintf("%s %s Gamma Flip\n北京时间 %s\nFlip 价 %.2f USDT · 1 分钟确认收盘价 %.2f USDT\n穿越后预计%s", symbol, direction, at.Format("2006-01-02 15:04"), c.Flip, c.Price, effect)
+	at := time.UnixMilli(c.At).In(alertChartLocation)
+	return fmt.Sprintf("%s %s Gamma Flip\n确认时间　%s（北京时间）\nFlip 价　%.2f USDT\n1 分钟收盘价　%.2f USDT\n预计效应　%s", symbol, direction, at.Format("2006-01-02 15:04"), c.Flip, c.Price, effect)
+}
+
+// MakerTelegramPreview uses the same payload as the group test, without claiming
+// events or reading any subscription. Each symbol has its own latest crossing.
+func (s *Service) MakerTelegramPreview(ctx context.Context, now time.Time, withCharts bool) (string, []byte) {
+	end := now.UTC().Add(-5 * time.Second).Truncate(time.Minute)
+	parts := []string{"【测试】Gamma Flip 穿越汇总\n以下为近 7 天内各币种最近一次穿越。"}
+	var charts []image.Image
+	for _, sym := range s.gammaSymbols() {
+		h, err := s.makerPageCrossings(ctx, sym, end)
+		switch {
+		case err != nil || h.Compared == 0:
+			parts = append(parts, sym+" · 暂无有效的穿越数据")
+		case len(h.Events) == 0:
+			parts = append(parts, sym+" · 近 7 天未确认穿越")
+		default:
+			up, down := 0, 0
+			for _, e := range h.Events {
+				if e.At > end.Add(-24*time.Hour).UnixMilli() {
+					if e.Direction > 0 {
+						up++
+					} else {
+						down++
+					}
+				}
+			}
+			parts = append(parts, makerCrossMessage(sym, h.Events[len(h.Events)-1])+
+				fmt.Sprintf("\n近 24 小时　上穿 %d 次 · 下穿 %d 次", up, down))
+		}
+		if withCharts && err == nil {
+			if trend, err := s.makerTrend(ctx, sym, end, h.Events); err == nil {
+				charts = append(charts, trend)
+			}
+		}
+	}
+	var photo []byte
+	if len(charts) > 0 {
+		photo, _ = stackMakerCharts(charts...)
+	}
+	return strings.Join(parts, "\n\n"), photo
 }
 
 func (s *Service) makerTelegramLoop(ctx context.Context) {
@@ -222,7 +269,18 @@ func (s *Service) makerCrossChart(ctx context.Context, symbol string, event Make
 	if !view.Candles[len(view.Candles)-1].Time.Equal(at) {
 		return nil, errors.New("missing confirmation candle")
 	}
-	return renderKlinePNG(view.Candles, at, event.Price, "", symbol, nil, nil, event.Flip)
+	kline, err := renderKlineImage(view.Candles, at, event.Price, "", symbol, nil, nil, event.Flip)
+	if err != nil {
+		return nil, err
+	}
+	// A missing trend must not suppress the confirmation chart.
+	h, err := s.makerCrossHistory(ctx, symbol, end.Add(-24*time.Hour), end)
+	if err == nil {
+		if trend, err := s.makerTrend(ctx, symbol, end, h.Events); err == nil {
+			return stackMakerCharts(kline, trend)
+		}
+	}
+	return chartPNG(kline)
 }
 
 func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender makerSender) error {
@@ -263,7 +321,7 @@ func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender ma
 					message := makerCrossMessage(sym, event)
 					if chartErr == nil && sender.SendPhoto(ctx, token, v.ChatID, photo, sym+"-1m.png", message) == nil {
 						status = "sent"
-					} else if sender.Send(ctx, token, v.ChatID, message+"\n1 分钟 K 线截图暂不可用") == nil {
+					} else if sender.Send(ctx, token, v.ChatID, message+"\n图表暂不可用。") == nil {
 						status = "text_only"
 					}
 				}

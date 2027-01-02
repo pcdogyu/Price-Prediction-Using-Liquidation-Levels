@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/authn"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
@@ -27,11 +29,30 @@ func TestMakerTelegramSettings(t *testing.T) {
 	}
 	rand.Read(b)
 	secret := hex.EncodeToString(b)
-	var checks, sends atomic.Int32
+	var checks, sends, photos atomic.Int32
 	bot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bot1:" + secret + "/getMe":
 			checks.Add(1)
+		case "/bot1:" + secret + "/sendPhoto":
+			photos.Add(1)
+			file, _, err := r.FormFile("photo")
+			if err != nil {
+				t.Error("missing attachment")
+				w.WriteHeader(400)
+				return
+			}
+			defer file.Close()
+			cfg, err := png.DecodeConfig(file)
+			caption := r.FormValue("caption")
+			if err != nil || cfg.Width != 1280 || cfg.Height != 1536 || !strings.Contains(caption, "BTCUSDT") ||
+				!strings.Contains(caption, "ETHUSDT") || !strings.Contains(caption, "测试") {
+				t.Error("invalid group test image or caption")
+			}
+			if r.FormValue("chat_id") != "-44" {
+				http.Error(w, secret, 403)
+				return
+			}
 		case "/bot1:" + secret + "/sendMessage":
 			sends.Add(1)
 			if r.FormValue("chat_id") != "-44" || !strings.Contains(r.FormValue("text"), "测试") {
@@ -104,6 +125,37 @@ func TestMakerTelegramSettings(t *testing.T) {
 	request("POST", `{"test":"chat","chat_id":"-45"}`, 502)
 	if checks.Load() != 2 || sends.Load() != 2 || request("GET", "", 200) != active {
 		t.Fatal("unexpected test calls or subscription changes")
+	}
+	// A single complete GEX observation per five-minute bar suffices to
+	// plot the net series even when a symbol has no confirmed crossings.
+	for _, sym := range []string{"BTCUSDT", "ETHUSDT"} {
+		for i := 1; i <= 6; i++ {
+			v := float64(i)
+			at := time.Now().UTC().Truncate(time.Minute).Add(-time.Duration(i) * time.Minute)
+			if err := st.SaveGEX(t.Context(), domain.GEXMinute{Symbol: sym, Start: at.UnixMilli(), Close: &v}, domain.GEXBaseline{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, kind := range []string{"text", "trend"} {
+		r := httptest.NewRequest("GET", "/api/v1/market-maker/telegram?preview="+kind, nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		w := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(w, r)
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), secret) {
+			t.Fatal("unexpected preview response")
+		}
+		if kind == "text" && !strings.Contains(w.Body.String(), "暂无有效的穿越数据") || kind == "trend" && w.Header().Get("Content-Type") != "image/png" {
+			t.Fatal("wrong preview type or missing data not indicated")
+		}
+	}
+	if photos.Load() != 0 || sends.Load() != 2 {
+		t.Fatal("preview sent a message")
+	}
+	request("POST", `{"test":"chat","chat_id":"-44"}`, 200)
+	request("POST", `{"test":"chat","chat_id":"-45"}`, 502)
+	if photos.Load() != 2 || sends.Load() != 3 || request("GET", "", 200) != active {
+		t.Fatal("expected a single photo per test and text fallback only on failure")
 	}
 	request("DELETE", "", 200)
 	draft = request("POST", `{"token":"1:`+secret+`"}`, 200)
