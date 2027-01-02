@@ -1,4 +1,4 @@
-.mm{max-width:1580px;font-variant-numeric:tabular-nums;--spot:#df9a34;--curve:var(--buy)}
+.mm{max-width:none;font-variant-numeric:tabular-nums;--spot:#df9a34;--curve:var(--buy)}
 .mm [hidden]{display:none!important}
 .mm h2,.mm h3,.mm p,.mm dl,.mm dd{margin:0}
 .mm .page-heading,.mm-top,.mm-actions,.mm-head,.mm-title,.mm-sub{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -31,7 +31,9 @@
   .mm-pain{grid-area:3/2}
 }
 .mm-main{display:grid;grid-template-columns:minmax(460px, .9fr) minmax(0,1.1fr);gap:24px;border-top:1px solid var(--line)}
-.mm-main>div{min-width:0}
+.mm-main>*{min-width:0}
+.mm-chart{grid-column:1/-1}
+.mm-main>.crossings{padding:0;border:0}
 .mm h3,.mm summary{font-size:15px;font-weight:650}
 .mm-sub{min-height:36px;margin-bottom:8px;gap:6px}
 .mm .mm-scroll{overflow:auto}
@@ -72,6 +74,10 @@
 .mm .crossings summary small{display:inline-flex;gap:4px 12px;align-items:baseline;flex-wrap:wrap}
 .mm .crossings summary b{color:var(--text);font-weight:600}
 .mm .crossings .mm-history{max-height:252px}
+@media(min-width:1121px){
+  .mm .crossings summary{padding-top:6px}
+  .mm .crossings .mm-history{max-height:396px}
+}
 .mm .crossings time{font-variant-numeric:tabular-nums}
 .mm .crossings .empty{padding-top:10px}
 .mm-telegram form{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin:16px 0 10px}

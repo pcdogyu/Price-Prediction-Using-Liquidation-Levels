@@ -75,14 +75,14 @@
       '<dl class="mm-grid">'+metric('正 GEX · Call',detail(a.Positive))+metric('负 GEX · Put',detail(a.Negative))+metric('Gamma 翻转点',fmt(a.Flip))+metric('Gamma 墙',fmt(a.Wall))+metric('看涨墙',fmt(a.CallWall))+metric('看跌墙',fmt(a.PutWall))+
       metric('持仓量 · '+id,compact(a.OI))+metric('持仓 Put/Call',fmt(a.PCR,3))+flipRegime(a)+
       metric('平值 IV · 24h',num(a.IV)?fmt(a.IV*100)+'%':'—')+metric('预计波幅 · 24h',num(a.Move)?'±'+fmt(a.Move):'—')+metric('最大痛点'+picker,'<span class="pain">'+fmt(a.Pain?.[pain[id]])+'</span>','mm-pain')+'</dl>'+
-      '<div class="mm-main"><div><div class="mm-sub"><h3>多周期流向</h3>'+
+      '<div class="mm-main"><div class="mm-chart"><div class="mm-sub"><h3>敞口、权利金与标的价格</h3><small>每 '+period(report.Step)+' · '+a.Bars.filter(b=>num(b.Premium)).length+'/'+a.Bars.length+' 根权利金柱完整</small></div>'+figure('trend',id+' 净 GEX、GEX 变化、权利金净额和标的价格，Gamma Flip 及上穿下穿')+
+      '<div class="price-key"><span class="index-line">标的价格</span><span class="flip-line">Gamma Flip</span><span class="up"></span><span class="down"></span>'+
+      '<select class="cross-mode" aria-label="'+id+' 穿越标记口径"><option value="index">指数价交点</option><option value="close" '+(crossModes[id]==='close'?'selected':'')+'>1 分钟确认</option></select></div></div>'+
+      '<div><div class="mm-sub"><h3>多周期流向</h3>'+
       '<small class="flow-key"><span class="up">← 净流入</span><span class="down">净流出 →</span></small>'+
       '<select class="mode" aria-label="'+id+' GEX 口径">'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(modes[id]===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
       '<div class="mm-scroll flows">'+table(a)+'</div><p class="mm-foot"><span>最近 1 分钟权利金 '+detail(a.Latest?.Premium)+'</span><span>24h 成交量 <b>'+compact(day.Volume)+' '+id+'</b></span><span>成交 Put/Call <b>'+fmt(day.VolumePCR,3)+'</b></span></p></div>'+
-      '<div><div class="mm-sub"><h3>敞口、权利金与标的价格</h3><small>每 '+period(report.Step)+' · '+a.Bars.filter(b=>num(b.Premium)).length+'/'+a.Bars.length+' 根权利金柱完整</small></div>'+figure('trend',id+' 净 GEX、GEX 变化、权利金净额和标的价格，Gamma Flip 及上穿下穿')+
-      '<div class="price-key"><span class="index-line">标的价格</span><span class="flip-line">Gamma Flip</span><span class="up"></span><span class="down"></span>'+
-      '<select class="cross-mode" aria-label="'+id+' 穿越标记口径"><option value="index">指数价交点</option><option value="close" '+(crossModes[id]==='close'?'selected':'')+'>1 分钟确认</option></select></div></div></div>'+
-      crossingHistory(a)+
+      crossingHistory(a)+'</div>'+
       '<details class="distribution"><summary>行权价与到期日分布 <small>'+(a.Levels?.length||0)+' 个行权价 · '+(a.Expiries?.length||0)+' 个到期日</small></summary><div class="mm-dist">'+figure('strikes',id+' 按行权价的净 GEX')+figure('expiryPlot',id+' 按到期日的净 GEX')+'</div></details>'+
       '<details class="archive"><summary>365 天历史回补 <small>'+load+' · '+(a.Archive?.length||0)+' 天可查样本</small></summary>'+
       '<p>按 UTC 日汇总可查询合约，可能缺少已到期合约。样本单列，只有成交笔数核对一致的完整分钟才补入上表。'+(p.Updated?' 最近检查 '+stamp(p.Updated):'')+'</p><div class="mm-scroll mm-history"></div></details></section>';
@@ -91,7 +91,7 @@
     return '<figure><canvas tabindex="0" class="'+cls+'" aria-label="'+label+'，左右键查看明细"></canvas><figcaption></figcaption></figure>';
   }
   function archive(a){
-    $(a.Coin).querySelector('.mm-history').innerHTML=a.Archive?.length?
+    $(a.Coin).querySelector('.archive .mm-history').innerHTML=a.Archive?.length?
       '<table><thead><tr><th>日期</th><th>合约数</th><th>成交量</th><th>主动买入</th><th>主动卖出</th><th>样本净额</th></tr></thead><tbody>'+
       a.Archive.map(d=>'<tr><td>'+new Date(d.At).toISOString().slice(0,10)+'</td><td>'+d.Contracts+'</td><td>'+compact(d.Calls+d.Puts)+'</td><td>'+compact(d.Buy)+'</td><td>'+compact(d.Sell)+'</td><td>'+detail(d.Buy-d.Sell)+'</td></tr>').join('')+'</tbody></table>':'<p>暂无已核验的日样本。</p>';
   }
@@ -232,7 +232,7 @@
   const plots=new ResizeObserver(entries=>entries.forEach(e=>e.target.redraw?.()));
   function render(data){
     const first=!report;
-    const opened=new Set([...document.querySelectorAll('.mm-asset details[open]')].map(d=>d.parentNode.id+d.className));
+    const opened=new Set([...document.querySelectorAll('.mm-asset details[open]')].map(d=>d.closest('.mm-asset').id+d.className));
     const active=document.activeElement, parent=active?.closest('.mm-asset');
     const selector=parent&&active.className?'.'+active.className:parent&&active.tagName==='SUMMARY'?'.'+active.parentNode.className+' summary':null;
     report=data;plots.disconnect();
