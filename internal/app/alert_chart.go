@@ -97,28 +97,15 @@ func (s *Service) TelegramChartPreview(ctx context.Context, symbol string, maker
 	return r.alertChartTask(symbol, "", time.Time{}, 0).Photo(ctx)
 }
 
-// alertChartHistory reads every retained alert and signal page needed for the
-// current candle window. The old single-page read silently dropped records when
-// a busy symbol had more than 200 historical items, so unrelated historical ◆,
-// aggressive, and steady markers disappeared from the chart.
+// History is optional. A busy tenant database must not block the K-line
+// attachment or the following notifications.
 func (rtm *alertRuntime) alertChartHistory(ctx context.Context, symbol string, from time.Time) ([]domain.AlertTimelineItem, error) {
 	if rtm.store == nil {
 		return nil, nil
 	}
-	rows := []domain.AlertTimelineItem{}
-	cursor := ""
-	for {
-		page, err := rtm.store.AlertTimeline(ctx, symbol, "", 200, cursor)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, page.Rows...)
-		if page.NextCursor == "" || (len(page.Rows) > 0 && page.Rows[len(page.Rows)-1].EventAt.Before(from)) {
-			break
-		}
-		cursor = page.NextCursor
-	}
-	return rows, nil
+	read, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return rtm.store.AlertChartMarkers(read, symbol, from)
 }
 
 func renderAlertChartPNG(candles []domain.MarketCandle, at time.Time, referencePrice float64, side, symbol string, history []domain.AlertTimelineItem, liquidationMap *engine.MapResult) ([]byte, error) {

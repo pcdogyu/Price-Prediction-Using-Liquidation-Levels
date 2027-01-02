@@ -209,11 +209,19 @@ func TestAlertChartHistoryKeepsAllRowsInWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for i, other := range []struct {
+		sym string
+		at  time.Time
+	}{{"WBTCUSDT", base}, {"BTCUSDT", base.Add(-206 * time.Minute)}} {
+		if _, err := st.SaveLiquidationAlert(ctx, domain.LiquidationAlert{ID: fmt.Sprintf("skip-%d", i), Symbol: other.sym, TriggeredAt: other.at, Side: "long", TradeSide: "long", UpdatedAt: other.at}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rows, err := svc.alerts.alertChartHistory(ctx, "BTCUSDT", base.Add(-205*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 410 {
+	if len(rows) != 410 || rows[0].Signal == nil || rows[0].Signal.ReferencePrice != 100 || rows[1].Alert == nil || rows[1].Alert.Side != "long" {
 		t.Fatalf("chart history rows = %d, want all 410 alerts and signals", len(rows))
 	}
 }

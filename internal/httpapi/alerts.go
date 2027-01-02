@@ -296,6 +296,21 @@ func (s *Server) alertTimeline(w http.ResponseWriter, r *http.Request) {
 // the masked Telegram settings in one poll.
 func (s *Server) alertOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := s.alertContext(r)
+	if r.URL.Query().Get("view") == "notifications" {
+		settings, err := s.svc.AlertSettingsForContext(ctx)
+		if err != nil {
+			problem(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		notifications, webhook, err := s.svc.AlertNotificationStatus(ctx)
+		if err != nil {
+			problem(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"notifications": notifications, "webhook": webhook}, "settings": settings})
+		return
+	}
 	view, err := s.svc.Alerts(ctx)
 	if err != nil {
 		problem(w, http.StatusServiceUnavailable, err)

@@ -10,6 +10,16 @@ import (
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/store"
 )
 
+// AlertNotificationStatus avoids history queries for the five-second status
+// poll on the notification settings page.
+func (s *Service) AlertNotificationStatus(ctx context.Context) (domain.NotificationStatus, domain.WebhookStatus, error) {
+	r, err := s.alertRuntimeForContext(ctx)
+	if err != nil {
+		return domain.NotificationStatus{}, domain.WebhookStatus{}, err
+	}
+	return r.notificationStatus(), r.webhookStatus(), nil
+}
+
 // Alerts returns the alert page payload: live monitoring rows, the newest alerts and
 // signals, the effective thresholds and the notification status.
 func (s *Service) Alerts(ctx context.Context) (domain.AlertsView, error) {

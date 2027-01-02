@@ -655,12 +655,18 @@
     if (overviewBusy) return;
     overviewBusy = true;
     try {
-      const response = await fetch(base + 'api/v1/alerts', { cache: 'no-store', credentials: 'same-origin' });
+      const response = await fetch(base + 'api/v1/alerts' + (page === 'alerts-notifications' ? '?view=notifications' : ''), { cache: 'no-store', credentials: 'same-origin' });
       if (response.status === 401) { location.assign(base); return; }
       const packet = await readJSON(response);
       if (!response.ok) throw new Error(packet.detail || 'HTTP ' + response.status);
       const data = packet.data;
       clearError();
+      if (page === 'alerts-notifications') {
+        renderSettings(packet.settings);
+        renderNotifyStatus(data.notifications);
+        renderWebhookStatus(data.webhook);
+        return;
+      }
       alertWatchScopeLabel = data.watch_scope_label || '';
       metrics(data);
       monitorRows(data.monitor);

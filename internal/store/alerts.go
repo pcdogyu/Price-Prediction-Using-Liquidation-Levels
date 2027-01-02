@@ -585,6 +585,41 @@ func (s *Store) TradeSignals(ctx context.Context, symbol, kind string, limit int
 	return out, nil
 }
 
+// AlertChartMarkers reads only the points drawn on the 1m chart. Exact symbol
+// and time bounds use both symbol indexes without paginating or counting the
+// entire audit log. A substring match would also mix BTCUSDT with WBTCUSDT.
+func (s *Store) AlertChartMarkers(ctx context.Context, symbol string, from time.Time) ([]domain.AlertTimelineItem, error) {
+	rows, err := s.alerts().QueryContext(ctx, `
+ SELECT 'alert' AS kind,trigger_ts AS ts,side,COALESCE(json_extract(payload,'$.reference_price'),0) FROM liquidation_alerts
+ WHERE symbol=?1 AND trigger_ts>=?2
+ UNION ALL
+ SELECT kind,created_ts AS ts,side,COALESCE(json_extract(payload,'$.reference_price'),0) FROM trade_signals
+ WHERE symbol=?1 AND created_ts>=?2 AND kind IN ('aggressive','steady')
+ ORDER BY ts DESC`, strings.ToUpper(strings.TrimSpace(symbol)), from.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.AlertTimelineItem
+	for rows.Next() {
+		var item domain.AlertTimelineItem
+		var at int64
+		var side string
+		var price float64
+		if err := rows.Scan(&item.Type, &at, &side, &price); err != nil {
+			return nil, err
+		}
+		item.EventAt = time.UnixMilli(at).UTC()
+		if item.Type == "alert" {
+			item.Alert = &domain.LiquidationAlert{Side: side, ReferencePrice: price}
+		} else {
+			item.Signal = &domain.TradeSignal{Side: side, ReferencePrice: price}
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // AlertTimeline merges alert triggers and the signals produced from them into
 // one stable, newest-first cursor stream. kind accepts alert, aggressive,
 // steady, value_area, or an empty value for all record types.
