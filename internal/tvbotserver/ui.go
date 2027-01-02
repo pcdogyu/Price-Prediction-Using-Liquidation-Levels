@@ -2847,6 +2847,7 @@ const tvbotHTML = `<!doctype html>
         <div class="analysis-card"><div class="label">当前显示</div><div class="value" id="symbol-visible-count">-</div></div>
       </div>
       <div class="muted" id="symbol-errors" style="margin:0 0 10px"></div>
+      <p class="muted" id="symbol-catalog-note" role="status" hidden>Gate 模拟盘近 24 小时成交额为 0，暂无排名。下表仅展示合约目录，不能用于按排名下单。</p>
       <div class="symbol-table-wrap">
         <table class="symbol-table symbol-catalog-table">
           <colgroup id="symbol-cols"></colgroup>
@@ -6388,6 +6389,7 @@ const tvbotHTML = `<!doctype html>
       collectSymbolSetErrors(errors, "Gate 实盘", gateLive);
       collectSymbolSetErrors(errors, "Gate 模拟", gateDemo);
       $("symbol-errors").textContent = errors.join(" / ");
+      $("symbol-catalog-note").hidden = !showGateDemoCatalog();
       const columns = currentTableColumnDefs("symbols");
       $("symbol-rows").innerHTML = rows.map((row) => "<tr>" + columns.map((col) => col.cell(row)).join("") + "</tr>").join("") || '<tr><td colspan="' + tableColumnCount("symbols") + '" class="muted">' + escapeHTML(symbolEmptyMessage(keyword)) + '</td></tr>';
     }
@@ -6408,12 +6410,18 @@ const tvbotHTML = `<!doctype html>
       return labels[scope] || labels.top100;
     }
 
+    function showGateDemoCatalog() {
+      return $("symbol-exchange")?.value === "gate" && $("symbol-env")?.value === "demo" &&
+        state.symbols?.gate?.demo?.no_turnover === true;
+    }
+
     function renderMarketTurnoverScope() {
       const scope = marketTurnoverScope();
       const select = $("symbol-turnover-scope");
       if (select && !select.disabled) select.value = scope;
       const label = $("symbol-search-label-text");
-      if (label) label.textContent = scope === "all" ? "搜索全部符合条件币对" : "搜索" + marketTurnoverScopeLabel(scope) + " 币对";
+      if (label) label.textContent = showGateDemoCatalog() ? "搜索 Gate 模拟合约" :
+        scope === "all" ? "搜索全部符合条件币对" : "搜索" + marketTurnoverScopeLabel(scope) + " 币对";
     }
 
     async function saveMarketTurnoverScope() {
@@ -6456,7 +6464,8 @@ const tvbotHTML = `<!doctype html>
       const rows = [];
       groups.forEach((group) => {
         if (exchangeFilter !== group.exchange || envFilter !== group.env) return;
-        const instruments = Array.isArray(group.set.top_instruments) ? group.set.top_instruments : [];
+        const instruments = showGateDemoCatalog() ? group.set.instruments : group.set.top_instruments;
+        if (!Array.isArray(instruments)) return;
         instruments.forEach((instrument) => {
           const configured = symbolConfiguredByLookup(instrument, configuredLookup);
           if (!symbolSearchMatches(symbolSearchFields(group, instrument, configured), terms)) return;

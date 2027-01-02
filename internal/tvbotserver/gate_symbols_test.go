@@ -5,9 +5,84 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotconfig"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbotgate"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/tvbottrading"
 )
+
+func TestGateDemoZeroTurnoverReplacesOldRankingWithoutAllowingOrders(t *testing.T) {
+	srv := newTestServer(t)
+	cfg := srv.ConfigStore.Get()
+	syncDemo := func(turnover string) gateInstrumentSet {
+		t.Helper()
+		resp := emptySymbolsResponse(cfg.Symbols)
+		resp.Gate.Demo.Count = 1
+		resp.Gate.Demo.Instruments = gateSymbolInstrumentsWithTickers(
+			[]gate.Contract{{Name: "BTC_USDT", Status: "trading"}},
+			[]gate.Ticker{{Contract: "BTC_USDT", Volume24hQuote: turnover}},
+		)
+		applyMarketScopeRankings(&resp, cfg.Trading.MarketTurnoverScope)
+		markUnavailableMarketScopeRankings(&resp, cfg.Trading.MarketTurnoverScope)
+		items, err := symbolCatalogCacheItems(resp, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev, err := srv.Orders.ListSymbolCatalogCaches()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.Orders.UpsertSymbolCatalogCaches(preserveSuccessfulSymbolCatalogCaches(items, prev)); err != nil {
+			t.Fatal(err)
+		}
+		cached, err := srv.cachedSymbolsResponse(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cached.Gate.Demo
+	}
+	if set := syncDemo("25"); len(set.TopInstruments) != 1 {
+		t.Fatal("expected an initial ranking")
+	}
+	set := syncDemo("0.00")
+	if set.TickerError != "" || !set.NoTurnover || set.SyncedAt == "" || len(set.Instruments) != 1 ||
+		set.Instruments[0].TurnoverUSDT24h != "0" || set.TopInstruments == nil || len(set.TopInstruments) != 0 {
+		t.Fatalf("expected fresh unranked demo catalog: %+v", set)
+	}
+	decision, err := srv.marketScopeDecision(trading.Signal{TargetExchange: trading.ExchangeGate, TradeEnv: trading.TradeEnvDemo, Coinpair: "BTC"})
+	if err != nil || decision.Available || decision.Allowed {
+		t.Fatalf("unranked catalog qualified for trading: %+v err=%v", decision, err)
+	}
+	if set := syncDemo("100"); set.NoTurnover || len(set.TopInstruments) != 1 || set.TickerError != "" {
+		t.Fatalf("ranking did not resume: %+v", set)
+	}
+}
+
+func TestGateZeroTurnoverRequiresCompleteDemoData(t *testing.T) {
+	contract := gate.Contract{Name: "BTC_USDT", Status: "trading"}
+	for _, raw := range []string{"", "-1", "bad", "NaN", "Inf"} {
+		rows := gateSymbolInstrumentsWithTickers([]gate.Contract{contract}, []gate.Ticker{{Contract: contract.Name, Volume24hQuote: raw}})
+		set := gateInstrumentSet{Demo: true, Instruments: rows}
+		markGateRankingUnavailable(&set, 100)
+		if set.NoTurnover || set.TickerError == "" {
+			t.Errorf("invalid turnover %q accepted as zero", raw)
+		}
+	}
+	zero := gateSymbolInstrument{Symbol: contract.Name, Status: "trading", TurnoverUSDT24h: "0"}
+	for _, set := range []gateInstrumentSet{
+		{Demo: true},
+		{Instruments: []gateSymbolInstrument{zero}},
+		{Demo: true, Instruments: []gateSymbolInstrument{zero, {Symbol: "ETH_USDT", Status: "trading"}}},
+		{Demo: true, Instruments: []gateSymbolInstrument{zero}, TickerError: "timeout"},
+		{Demo: true, Instruments: []gateSymbolInstrument{{Symbol: "OLD_USDT", Status: "delisted", TurnoverUSDT24h: "0"}}},
+	} {
+		markGateRankingUnavailable(&set, 100)
+		if set.NoTurnover || set.TickerError == "" {
+			t.Errorf("expected unavailable ranking: %+v", set)
+		}
+	}
+}
 
 func TestFetchGateInstrumentSetBuildsUSDTCatalogAndTurnoverRanking(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

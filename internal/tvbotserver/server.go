@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -1697,6 +1698,7 @@ type binanceSymbolInstrument struct {
 }
 
 type gateInstrumentSet struct {
+	NoTurnover     bool                   `json:"no_turnover,omitempty"`
 	Env            string                 `json:"env"`
 	Demo           bool                   `json:"demo"`
 	Count          int                    `json:"count"`
@@ -2044,7 +2046,7 @@ func applyGateSetSyncMeta(set *gateInstrumentSet, now time.Time) {
 		return
 	}
 	set.AttemptedAt = now.UTC().Format(time.RFC3339Nano)
-	if strings.TrimSpace(set.Error) == "" && strings.TrimSpace(set.TickerError) == "" && len(set.TopInstruments) > 0 {
+	if strings.TrimSpace(set.Error) == "" && strings.TrimSpace(set.TickerError) == "" && (len(set.TopInstruments) > 0 || set.NoTurnover) {
 		set.SyncedAt = set.AttemptedAt
 	}
 }
@@ -2268,7 +2270,10 @@ func gateSymbolInstrumentsWithTickers(contracts []gate.Contract, tickers []gate.
 			view.StepSize = contract.OrderSizeMin
 		}
 		if ticker, ok := tickerByContract[name]; ok {
-			view.TurnoverUSDT24h = trading.NormalizeFloat(parseGateTickerTurnover(ticker))
+			// Missing or malformed turnover must not look like an explicit zero.
+			if value, valid := parseAnyFloat(ticker.Volume24hQuote); valid && value >= 0 && !math.IsInf(value, 0) {
+				view.TurnoverUSDT24h = strconv.FormatFloat(value, 'f', -1, 64)
+			}
 		}
 		out = append(out, view)
 	}
@@ -2281,14 +2286,6 @@ func gateContractAssets(name string) (string, string) {
 		return strings.TrimSpace(name), "USDT"
 	}
 	return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-}
-
-func parseGateTickerTurnover(ticker gate.Ticker) float64 {
-	value, ok := parseAnyFloat(ticker.Volume24hQuote)
-	if !ok || value < 0 {
-		return 0
-	}
-	return value
 }
 
 func binanceCatalogBaseURL(cfg config.Config, demo bool) string {

@@ -76,10 +76,20 @@ func markBinanceRankingUnavailable(set *binanceInstrumentSet, limit int) {
 }
 
 func markGateRankingUnavailable(set *gateInstrumentSet, limit int) {
-	if set == nil || set.Error != "" || set.TickerError != "" {
+	if set == nil {
+		return
+	}
+	set.NoTurnover = false
+	if set.Error != "" || set.TickerError != "" {
 		return
 	}
 	candidateCount, coverageComplete := gateRankingCoverage(set.Instruments)
+	// A complete, inactive testnet is a fresh catalog, but has no ranking.
+	// Keep rankingSizeComplete strict for order eligibility.
+	if set.Demo && coverageComplete && candidateCount == 0 {
+		set.NoTurnover = true
+		return
+	}
 	if coverageComplete && rankingSizeComplete(candidateCount, len(set.TopInstruments), limit) {
 		return
 	}
@@ -157,7 +167,7 @@ func topGateInstruments(in []gateSymbolInstrument, limit int) []gateSymbolInstru
 	if limit > 0 && len(eligible) > limit {
 		eligible = eligible[:limit]
 	}
-	return append([]gateSymbolInstrument(nil), eligible...)
+	return eligible
 }
 
 func okxRankingCoverage(in []symbolInstrument) (int, bool) {
@@ -196,10 +206,12 @@ func binanceRankingCoverage(in []binanceSymbolInstrument) (int, bool) {
 
 func gateRankingCoverage(in []gateSymbolInstrument) (int, bool) {
 	count := 0
+	hasEligible := false
 	for _, instrument := range in {
 		if !gateInstrumentTrading(instrument) || excludedRankingBase(instrument.BaseAsset, instrument.Symbol) {
 			continue
 		}
+		hasEligible = true
 		turnover, ok := parseAnyFloat(instrument.TurnoverUSDT24h)
 		if !ok || turnover < 0 {
 			return count, false
@@ -208,7 +220,7 @@ func gateRankingCoverage(in []gateSymbolInstrument) (int, bool) {
 			count++
 		}
 	}
-	return count, true
+	return count, hasEligible
 }
 
 func gateInstrumentTrading(instrument gateSymbolInstrument) bool {
