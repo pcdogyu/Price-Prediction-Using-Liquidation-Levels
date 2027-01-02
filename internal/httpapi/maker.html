@@ -34,7 +34,8 @@
 </details>
 <section class="surface mm-telegram" aria-labelledby="tg-heading">
 <div class="mm-sub"><h3 id="tg-heading">Telegram 穿越通知</h3><small id="tg-state" role="status">正在读取设置…</small></div>
-<p>两项都保存后自动启用。BTC 或 ETH 确认上穿或下穿 Gamma Flip 时，机器人会推送时间、价格和穿越后的预计效应。仅推送新记录，关闭页面后仍生效。</p>
+<p>两项都保存后自动启用。BTC 或 ETH 确认上穿或下穿 Gamma Flip 时，机器人会推送该币对的 1 分钟 K 线截图，标出穿越时的 Flip 价和确认收盘价，并附上时间和预计效应。仅推送新记录，关闭页面后仍生效。</p>
+<p>预览最近一次穿越的 K 线截图（不会推送）　<a href="{{BASE}}api/v1/alerts/telegram-chart?kind=maker&amp;symbol=ETHUSDT" target="_blank" rel="noopener">ETH</a> · <a href="{{BASE}}api/v1/alerts/telegram-chart?kind=maker&amp;symbol=BTCUSDT" target="_blank" rel="noopener">BTC</a></p>
 <form id="tg-token-form" autocomplete="off">
 <label for="tg-token">机器人 Token</label>
 <input id="tg-token" type="password" autocomplete="new-password" maxlength="256" spellcheck="false" placeholder="输入机器人 Token" required disabled>
@@ -52,6 +53,7 @@
 <small id="tg-chat-result" role="status"></small>
 </form>
 <div class="tg-footer"><p>设置仅对当前账号生效。测试不会保存改动。</p>
+<button type="button" id="tg-use-alerts" disabled hidden>使用爆仓预警频道并启用</button>
 <button type="button" id="tg-clear" hidden>关闭并清除</button>
 <button type="button" id="tg-retry" hidden>重新读取</button></div>
 </section>

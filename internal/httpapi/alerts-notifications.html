@@ -7,11 +7,14 @@
       <label class="alerts-check"><input id="alerts-notify-aggressive" type="checkbox"><span>激进信号</span></label>
       <label class="alerts-check"><input id="alerts-notify-steady" type="checkbox"><span>稳健信号</span></label>
       <label class="alerts-check"><input id="alerts-notify-value-area" type="checkbox"><span>交易所刷单</span></label>
+      <label class="alerts-check"><input id="alerts-extra-btc" type="checkbox"><span>额外接收 BTCUSDT 爆仓预警及信号</span></label>
       <label for="alerts-token">Bot Token<input id="alerts-token" type="password" placeholder="留空保持现有 Token" autocomplete="new-password" maxlength="128"></label>
       <label for="alerts-chat">Chat ID<input id="alerts-chat" type="text" placeholder="@channel 或 -1001234567890" autocomplete="off" maxlength="64"></label>
       <div class="alerts-settings-actions"><button id="alerts-save" type="submit">保存设置</button><button id="alerts-test" type="button">发送测试消息</button></div>
       <p id="alerts-token-state" class="muted"></p>
     </form>
+    <p class="muted alerts-note">每条预警和信号随附对应币对的 1 分钟 K 线截图。额外接收 BTCUSDT 时，沿用 BTC 阈值和上方勾选的爆仓、激进及稳健类别。已在监控范围内的 BTC 不会重复推送，此选项不改变自动下单范围。</p>
+    <p class="muted alerts-note">预览当前 1 分钟 K 线截图（不会推送）　<a href="{{BASE}}api/v1/alerts/telegram-chart?kind=alert&amp;symbol=ETHUSDT" target="_blank" rel="noopener">ETH</a> · <a href="{{BASE}}api/v1/alerts/telegram-chart?kind=alert&amp;symbol=BTCUSDT" target="_blank" rel="noopener">BTC</a></p>
     <p class="muted alerts-note">Token 只写入服务器数据库，页面与接口只显示掩码；留空保存会保留现有 Token。也可用环境变量 <code>APP_TELEGRAM_BOT_TOKEN</code> 与 <code>APP_TELEGRAM_CHAT_ID</code> 提供默认值。</p>
     </div>
   </section>

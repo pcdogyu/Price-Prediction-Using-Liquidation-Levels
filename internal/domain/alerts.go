@@ -522,6 +522,7 @@ type NotificationSettings struct {
 	NotifyAlerts     bool   `json:"notify_alerts"`
 	NotifyAggressive bool   `json:"notify_aggressive"`
 	NotifySteady     bool   `json:"notify_steady"`
+	NotifyExtraBTC   bool   `json:"notify_extra_btc"`
 	NotifyValueArea  bool   `json:"notify_value_area"`
 	// OrderAlerts, OrderAggressive and OrderSteady are the opening switches. They
 	// retain their original JSON names for API compatibility.
@@ -556,15 +557,16 @@ type OrderSignalSettings struct {
 
 // NotificationStatus reports the state of the Telegram delivery worker.
 type NotificationStatus struct {
-	Enabled       bool       `json:"enabled"`
-	Configured    bool       `json:"configured"`
-	QueueDepth    int        `json:"queue_depth"`
-	Sent          int64      `json:"sent"`
-	Suppressed    int64      `json:"suppressed"`
-	Failed        int64      `json:"failed"`
-	LastAttemptAt *time.Time `json:"last_attempt_at,omitempty"`
-	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
-	LastError     string     `json:"last_error,omitempty"`
+	ExtraBTCActive bool       `json:"extra_btc_active"`
+	Enabled        bool       `json:"enabled"`
+	Configured     bool       `json:"configured"`
+	QueueDepth     int        `json:"queue_depth"`
+	Sent           int64      `json:"sent"`
+	Suppressed     int64      `json:"suppressed"`
+	Failed         int64      `json:"failed"`
+	LastAttemptAt  *time.Time `json:"last_attempt_at,omitempty"`
+	LastSuccessAt  *time.Time `json:"last_success_at,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
 }
 
 // WebhookStatus reports the automatic order webhook queue separately from the

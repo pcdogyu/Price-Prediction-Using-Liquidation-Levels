@@ -66,9 +66,10 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 	case http.MethodPost:
 		var in struct {
-			Token  string `json:"token"`
-			ChatID string `json:"chat_id"`
-			Test   string `json:"test"`
+			Token     string `json:"token"`
+			ChatID    string `json:"chat_id"`
+			Test      string `json:"test"`
+			UseAlerts bool   `json:"use_alerts"`
 		}
 		kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
@@ -77,7 +78,13 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, app.ErrMakerSettings)
 			return
 		}
-		if in.Test == "" {
+		if in.UseAlerts {
+			if in.Test != "" || in.Token != "" || in.ChatID != "" {
+				problem(w, 400, app.ErrMakerSettings)
+				return
+			}
+			err = s.svc.UseAlertTelegramForMaker(ctx, user)
+		} else if in.Test == "" {
 			err = s.svc.SaveMakerTelegram(ctx, user, in.Token, in.ChatID)
 		} else {
 			err = s.svc.TestMakerTelegram(ctx, user, in.Test, in.Token, in.ChatID)
@@ -94,7 +101,7 @@ func (s *Server) makerTelegram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch err {
-	case app.ErrMakerSettings, app.ErrMakerTokenMissing:
+	case app.ErrMakerSettings, app.ErrMakerTokenMissing, app.ErrMakerAlertChannel:
 		problem(w, 400, err)
 		return
 	case app.ErrMakerBotTest, app.ErrMakerChatTest:

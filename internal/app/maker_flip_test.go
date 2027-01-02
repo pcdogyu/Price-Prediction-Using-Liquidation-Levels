@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"image/png"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,6 +162,8 @@ func TestMakerCrosses(t *testing.T) {
 
 type makerTestSender struct {
 	calls       int
+	photos      map[string]int
+	failPhoto   bool
 	token, chat string
 	t           *testing.T
 }
@@ -169,6 +174,21 @@ func (m *makerTestSender) Send(_ context.Context, token, chat, text string) erro
 	}
 	m.calls++
 	return nil
+}
+
+func (m *makerTestSender) SendPhoto(ctx context.Context, token, chat string, photo []byte, name, caption string) error {
+	if m.failPhoto {
+		return errors.New("upload failed")
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(photo))
+	if err != nil || cfg.Width != 1280 || cfg.Height != 720 || !strings.HasPrefix(caption, strings.TrimSuffix(name, "-1m.png")+" ") {
+		m.t.Fatal("invalid maker chart or caption")
+	}
+	if m.photos == nil {
+		m.photos = map[string]int{}
+	}
+	m.photos[name]++
+	return m.Send(ctx, token, chat, caption)
 }
 
 func TestMakerTelegramDelivery(t *testing.T) {
@@ -187,7 +207,7 @@ func TestMakerTelegramDelivery(t *testing.T) {
 		if err := st.SaveGamma(ctx, domain.GammaView{Symbol: sym, Time: start, State: "ok", FlipState: "ok", GammaFlip: &level, FlipAboveSign: 1}); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.UpsertCandles(ctx, []domain.Candle{{Exchange: "binance", Symbol: sym, Time: start, Close: 99}, {Exchange: "binance", Symbol: sym, Time: start.Add(time.Minute), Close: 101}}); err != nil {
+		if err := st.UpsertCandles(ctx, []domain.Candle{{Exchange: "binance", Symbol: sym, Time: start, Open: 100, High: 101, Low: 98, Close: 99}, {Exchange: "binance", Symbol: sym, Time: start.Add(time.Minute), Open: 99, High: 101, Low: 99, Close: 101}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -236,8 +256,18 @@ func TestMakerTelegramDelivery(t *testing.T) {
 	s = &Service{store: st, cfg: s.cfg}
 	poll()
 	v, err = s.MakerTelegram(ctx, "owner")
-	if err != nil || sender.calls != 2 || v.Delivery != "sent" {
+	if err != nil || sender.calls != 2 || sender.photos["BTCUSDT-1m.png"] != 1 || sender.photos["ETHUSDT-1m.png"] != 1 || v.Delivery != "sent" {
 		t.Fatal("expected one delivery per symbol, including after restart")
+	}
+	sender.failPhoto = true
+	if err := st.SaveMakerSubscription(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	poll()
+	v, err = s.MakerTelegram(ctx, "owner")
+	if err != nil || sender.calls != 4 || v.Delivery != "text_only" {
+		t.Fatal("failed uploads should fall back to text once per symbol")
 	}
 	if err := s.DeleteMakerTelegram(ctx, "owner"); err != nil {
 		t.Fatal(err)

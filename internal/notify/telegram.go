@@ -118,7 +118,9 @@ const (
 	PriorityClose
 )
 
-// Task is one queued message. Key groups duplicates, for example all aggressive
+// Task is one queued notification. With both Text and Photo, the worker sends
+// the text first and then the photo using one queue slot and one cooldown.
+// Key groups duplicates, for example all aggressive
 // signals of one symbol, so a burst cannot flood the chat.
 type Task struct {
 	Key          string
@@ -405,6 +407,21 @@ func (d *Dispatcher) deliver(ctx context.Context, task Task) {
 	if !ok {
 		return
 	}
+	// Keep the pair on the same destination and never retry a delivered
+	// text when only the image failed. The text owns the cooldown.
+	if task.Text != "" && task.Photo != nil {
+		message := task
+		message.Photo = nil
+		if !d.deliverOne(ctx, message, token, chatID) {
+			return
+		}
+		task.Key = ""
+		task.Text = ""
+	}
+	d.deliverOne(ctx, task, token, chatID)
+}
+
+func (d *Dispatcher) deliverOne(ctx context.Context, task Task, token, chatID string) bool {
 	// Telegram rate limits a bot to roughly one message per second per chat, so
 	// consecutive messages are spaced out instead of being rejected. Webhooks
 	// deliberately use zero global spacing because their worker pool is bounded
@@ -416,7 +433,7 @@ func (d *Dispatcher) deliver(ctx context.Context, task Task) {
 		if wait := d.minSpacing - time.Since(last); wait > 0 {
 			select {
 			case <-ctx.Done():
-				return
+				return false
 			case <-time.After(wait):
 			}
 		}
@@ -428,7 +445,7 @@ func (d *Dispatcher) deliver(ctx context.Context, task Task) {
 			d.status.Failed++
 			d.status.LastError = prepareErr.Error()
 			d.mu.Unlock()
-			return
+			return false
 		}
 		task.Text = text
 	}
@@ -449,7 +466,7 @@ func (d *Dispatcher) deliver(ctx context.Context, task Task) {
 	if err == nil {
 		for i := 0; i < d.attempts; i++ {
 			if ctx.Err() != nil {
-				return
+				return false
 			}
 			d.mu.Lock()
 			d.status.LastAttemptAt = time.Now().UTC()
@@ -466,7 +483,7 @@ func (d *Dispatcher) deliver(ctx context.Context, task Task) {
 				wait := d.retryWait * time.Duration(1<<i)
 				select {
 				case <-ctx.Done():
-					return
+					return false
 				case <-time.After(wait):
 				}
 			}
@@ -476,9 +493,16 @@ func (d *Dispatcher) deliver(ctx context.Context, task Task) {
 	defer d.mu.Unlock()
 	if err != nil {
 		d.status.Failed++
+		if d.requireChatID && (task.Photo != nil || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "https://")) {
+			// Network errors can contain the full URL, including the bot token.
+			err = errors.New("Telegram 消息发送失败")
+			if task.Photo != nil {
+				err = errors.New("Telegram K 线截图生成或发送失败")
+			}
+		}
 		d.status.LastError = err.Error()
 		d.log.Warn("notification delivery failed", "key", task.Key, "error", err)
-		return
+		return false
 	}
 	d.status.Sent++
 	d.status.LastError = ""
@@ -486,6 +510,7 @@ func (d *Dispatcher) deliver(ctx context.Context, task Task) {
 	if task.Key != "" {
 		d.lastSend[task.Key] = d.status.LastSuccessAt
 	}
+	return true
 }
 
 func (d *Dispatcher) dequeue(task Task) {

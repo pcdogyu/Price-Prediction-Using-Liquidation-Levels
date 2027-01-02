@@ -536,6 +536,7 @@
       $('alerts-notify-alerts').checked = !!settings.notify_alerts;
       $('alerts-notify-aggressive').checked = !!settings.notify_aggressive;
       $('alerts-notify-steady').checked = !!settings.notify_steady;
+      $('alerts-extra-btc').checked = !!settings.notify_extra_btc;
       $('alerts-notify-value-area').checked = settings.notify_value_area !== false;
       settingsLoaded = true;
     }
@@ -581,6 +582,7 @@
     if (!notifications || !target) return;
     const parts = [notifications.enabled ? '推送已启用' : '推送已关闭', notifications.configured ? '凭据就绪' : '缺少 Token 或 Chat ID'];
     parts.push('队列 ' + (notifications.queue_depth || 0), '已发送 ' + (notifications.sent || 0), '已抑制 ' + (notifications.suppressed || 0));
+    if (notifications.extra_btc_active) parts.push('BTCUSDT 仅通知');
     if (notifications.failed) parts.push('失败 ' + notifications.failed);
     if (notifications.last_error) parts.push('最近错误：' + notifications.last_error);
     if (notifications.last_success_at) parts.push('最近成功 ' + when(notifications.last_success_at));
@@ -729,6 +731,7 @@
       notify_alerts: $('alerts-notify-alerts').checked,
       notify_aggressive: $('alerts-notify-aggressive').checked,
       notify_steady: $('alerts-notify-steady').checked,
+      notify_extra_btc: $('alerts-extra-btc').checked,
       notify_value_area: $('alerts-notify-value-area').checked,
       telegram_chat_id: $('alerts-chat').value.trim()
     };

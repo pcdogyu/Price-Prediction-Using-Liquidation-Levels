@@ -42,6 +42,7 @@ type alertRuntime struct {
 
 	mu                  sync.RWMutex
 	settings            domain.NotificationSettings
+	telegramBTC         *alert.Engine
 	envToken            string
 	envChat             string
 	watch               []domain.WatchSymbol
@@ -158,6 +159,7 @@ func (rtm *alertRuntime) restoreSettings(ctx context.Context) {
 	rtm.mu.Lock()
 	stored.TelegramToken = strings.TrimSpace(stored.TelegramToken)
 	rtm.settings = stored
+	rtm.syncTelegramBTCLocked()
 	rtm.mu.Unlock()
 }
 
@@ -300,6 +302,9 @@ func (rtm *alertRuntime) applyStrategySettings(in domain.AlertStrategySettings) 
 	cfg.FilterSettingsSet = true
 	rtm.engine.UpdateConfig(cfg)
 	rtm.mu.Lock()
+	if rtm.telegramBTC != nil {
+		rtm.telegramBTC.UpdateConfig(cfg)
+	}
 	rtm.blockOpen0800To0900 = in.BlockOpen0800To0900
 	rtm.blockOpen1600To1700 = in.BlockOpen1600To1700
 	rtm.blockOpen2130To2230 = in.BlockOpen2130To2230
@@ -502,16 +507,51 @@ func (rtm *alertRuntime) tickLoop(ctx context.Context) {
 		case <-ticker.C:
 			now := time.Now().UTC()
 			storeCtx := context.WithoutCancel(ctx)
-			if rtm.service != nil {
-				cfg := rtm.engine.Config()
-				for _, symbol := range rtm.engine.RadarSymbols() {
-					market := rtm.service.liquidationMarketContext(storeCtx, domain.LiquidationEvent{Symbol: symbol, EventTime: now}, cfg)
-					rtm.engine.UpdateMarketContext(symbol, market)
-				}
+			rtm.tickEngine(storeCtx, rtm.engine, now)
+			if extra := rtm.extraBTC(); extra != nil {
+				rtm.tickEngine(storeCtx, extra, now)
 			}
-			rtm.persist(storeCtx, rtm.engine.Tick(now), true)
 		}
 	}
+}
+
+func (rtm *alertRuntime) tickEngine(ctx context.Context, eng *alert.Engine, now time.Time) {
+	if rtm.service != nil {
+		cfg := eng.Config()
+		for _, symbol := range eng.RadarSymbols() {
+			market := rtm.service.liquidationMarketContext(ctx, domain.LiquidationEvent{Symbol: symbol, EventTime: now}, cfg)
+			eng.UpdateMarketContext(symbol, market)
+		}
+	}
+	rtm.persistFrom(ctx, eng, eng.Tick(now), true)
+}
+
+// Keep supplemental BTC cycles separate so they can never issue order or
+// preclose webhooks, even if a watch-list refresh overlaps a running tick.
+// Caller holds rtm.mu.
+func (rtm *alertRuntime) syncTelegramBTCLocked() {
+	cfg := rtm.settings
+	active := cfg.TelegramEnabled && cfg.NotifyExtraBTC && (cfg.NotifyAlerts || cfg.NotifyAggressive || cfg.NotifySteady)
+	for _, row := range rtm.watch {
+		if strings.EqualFold(row.Symbol, alertGammaBTCAnchor) {
+			active = false
+			break
+		}
+	}
+	if !active {
+		rtm.telegramBTC = nil
+		return
+	}
+	if rtm.telegramBTC == nil {
+		rtm.telegramBTC = alert.New(rtm.engine.Config())
+		rtm.telegramBTC.Watch([]alert.WatchEntry{{Symbol: alertGammaBTCAnchor}})
+	}
+}
+
+func (rtm *alertRuntime) extraBTC() *alert.Engine {
+	rtm.mu.RLock()
+	defer rtm.mu.RUnlock()
+	return rtm.telegramBTC
 }
 
 // applyWatch installs a watch list in the engine and in the runtime snapshot. An
@@ -520,6 +560,7 @@ func (rtm *alertRuntime) applyWatch(entries []alert.WatchEntry, rows []domain.Wa
 	rtm.engine.Watch(entries)
 	rtm.mu.Lock()
 	rtm.watch = append([]domain.WatchSymbol(nil), rows...)
+	rtm.syncTelegramBTCLocked()
 	if !at.IsZero() {
 		rtm.watchAt = at
 	}
@@ -544,8 +585,15 @@ func (rtm *alertRuntime) seedFromHistory(ctx context.Context) {
 	if len(events) == 0 {
 		return
 	}
+	rtm.seedAlerts(context.WithoutCancel(ctx), events)
+}
+
+func (rtm *alertRuntime) seedAlerts(ctx context.Context, events []domain.LiquidationEvent) {
+	if extra := rtm.extraBTC(); extra != nil {
+		rtm.persistFrom(ctx, extra, extra.Seed(events), false)
+	}
 	res := rtm.engine.Seed(events)
-	rtm.persist(context.WithoutCancel(ctx), res, false)
+	rtm.persist(ctx, res, false)
 	if len(res.Alerts) > 0 || len(res.Signals) > 0 {
 		rtm.log.Info("alert engine warm start restored", "events", len(events), "alerts", len(res.Alerts), "signals", len(res.Signals))
 	}
@@ -562,21 +610,31 @@ func rowsToEntries(rows []domain.WatchSymbol) []alert.WatchEntry {
 
 // observe feeds one recorded liquidation into the engine and handles the result.
 func (rtm *alertRuntime) observe(ctx context.Context, event domain.LiquidationEvent) {
-	if rtm.service != nil {
-		market := rtm.service.liquidationMarketContext(ctx, event, rtm.engine.Config())
-		// A missing candle window is a data-readiness problem. Keep the cycle
-		// ARMED and let the tick loop retry the current market context; never
-		// fall back to the legacy threshold-first signal path.
-		rtm.persist(ctx, rtm.engine.ObserveWithContext(event, market), true)
-		return
+	eng := rtm.engine
+	if strings.EqualFold(strings.TrimSpace(event.Symbol), alertGammaBTCAnchor) {
+		if extra := rtm.extraBTC(); extra != nil {
+			eng = extra
+		}
 	}
-	rtm.persist(ctx, rtm.engine.ObserveWithContext(event, alert.MarketContext{}), true)
+	var market alert.MarketContext
+	if rtm.service != nil {
+		market = rtm.service.liquidationMarketContext(ctx, event, eng.Config())
+	}
+	// Keep cycles armed while the tick loop retries missing market data.
+	rtm.persistFrom(ctx, eng, eng.ObserveWithContext(event, market), true)
 }
 
 // persist stores the rows an engine call produced and hands the enabled categories
 // to the Telegram worker. Rows restored during the restart warm-up are stored
 // without notifying, because their moment already passed.
 func (rtm *alertRuntime) persist(ctx context.Context, res alert.Result, allowNotify bool) {
+	rtm.persistFrom(ctx, rtm.engine, res, allowNotify)
+}
+
+func (rtm *alertRuntime) persistFrom(ctx context.Context, eng *alert.Engine, res alert.Result, allowNotify bool) {
+	if eng != rtm.engine && eng != rtm.extraBTC() {
+		return
+	}
 	for _, item := range res.Alerts {
 		if allowNotify {
 			// Capture the live decision once when the alert is produced. The store
@@ -589,7 +647,7 @@ func (rtm *alertRuntime) persist(ctx context.Context, res alert.Result, allowNot
 			rtm.log.Error("store liquidation alert failed", "symbol", item.Symbol, "error", err)
 			continue
 		}
-		if created {
+		if created && eng == rtm.engine {
 			rtm.submitAlertWebhook(item, allowNotify)
 		}
 		if created {
@@ -616,7 +674,9 @@ func (rtm *alertRuntime) persist(ctx context.Context, res alert.Result, allowNot
 			continue
 		}
 		status, message := rtm.submitSignal(item, allowNotify)
-		rtm.submitSignalWebhook(item, allowNotify)
+		if eng == rtm.engine {
+			rtm.submitSignalWebhook(item, allowNotify)
+		}
 		if err = rtm.store.MarkTradeSignalNotified(ctx, item.ID, status, message); err != nil && ctx.Err() == nil {
 			rtm.log.Warn("record signal notification status failed", "id", item.ID, "error", err)
 		}
@@ -630,10 +690,12 @@ func (rtm *alertRuntime) submitAlertNotification(item domain.LiquidationAlert, a
 	if !rtm.categoryEnabled("alert") {
 		return "muted", "Telegram 通知未启用或预警类别已关闭"
 	}
-	if !rtm.notifier.Submit(notify.Task{Key: "alert|" + item.Symbol + "|" + item.Side, Text: alertMessage(item)}) {
+	task := rtm.alertChartTask(item.Symbol, item.Side, item.TriggeredAt, item.ReferencePrice)
+	task.Key = "alert|" + item.Symbol + "|" + item.Side
+	task.Text = alertMessage(item)
+	if !rtm.notifier.Submit(task) {
 		return "suppressed", "已抑制：冷却期内、未配置或队列已满"
 	}
-	rtm.submitChart(item.Symbol, item.Side, item.TriggeredAt, item.ReferencePrice)
 	return "queued", ""
 }
 
@@ -1075,25 +1137,13 @@ func (rtm *alertRuntime) submitSignal(signal domain.TradeSignal, allowNotify boo
 	if signal.Kind == domain.SignalValueArea {
 		key += "|" + signal.ID
 	}
-	task := notify.Task{Key: key, Text: signalMessage(signal)}
+	task := rtm.alertChartTask(signal.Symbol, signal.Side, signal.CreatedAt, signal.ReferencePrice)
+	task.Key = key
+	task.Text = signalMessage(signal)
 	if !rtm.notifier.Submit(task) {
 		return "suppressed", "已抑制：冷却期内、未配置或队列已满"
 	}
-	rtm.submitChart(signal.Symbol, signal.Side, signal.CreatedAt, signal.ReferencePrice)
 	return "queued", ""
-}
-
-// submitChart queues the K-line image immediately after its corresponding text
-// task. The dispatcher renders it after the text has been delivered, preserving
-// the two-message order while keeping exchange I/O out of liquidation ingestion.
-func (rtm *alertRuntime) submitChart(symbol, side string, at time.Time, referencePrice float64) {
-	if rtm.service == nil {
-		rtm.log.Warn("alert chart skipped: service unavailable", "symbol", symbol)
-		return
-	}
-	if !rtm.notifier.Submit(rtm.alertChartTask(symbol, side, at, referencePrice)) {
-		rtm.log.Warn("alert chart notification suppressed", "symbol", symbol, "side", side)
-	}
 }
 
 // snapshotSettings returns the masked settings view. The bot token itself is never
@@ -1128,6 +1178,7 @@ func (rtm *alertRuntime) updateSettings(ctx context.Context, in domain.Notificat
 		NotifyAggressive:     in.NotifyAggressive,
 		NotifySteady:         in.NotifySteady,
 		NotifyValueArea:      in.NotifyValueArea,
+		NotifyExtraBTC:       in.NotifyExtraBTC,
 		OrderAlerts:          in.OrderAlerts,
 		OrderAggressive:      in.OrderAggressive,
 		OrderSteady:          in.OrderSteady,
@@ -1163,6 +1214,7 @@ func (rtm *alertRuntime) updateSettings(ctx context.Context, in domain.Notificat
 	}
 	out.UpdatedAt = time.Now().UTC()
 	rtm.settings = out
+	rtm.syncTelegramBTCLocked()
 	rtm.mu.Unlock()
 	if err := rtm.store.SaveAlertSettings(ctx, out); err != nil {
 		return domain.NotificationSettings{}, err
@@ -1213,7 +1265,7 @@ func (rtm *alertRuntime) sendTest(ctx context.Context) error {
 func (rtm *alertRuntime) notificationStatus() domain.NotificationStatus {
 	settings := rtm.snapshotSettings()
 	status, depth := rtm.notifier.Snapshot()
-	out := domain.NotificationStatus{Enabled: settings.TelegramEnabled, Configured: settings.HasToken && settings.TelegramChatID != "", QueueDepth: depth, Sent: status.Sent, Suppressed: status.Suppressed, Failed: status.Failed, LastError: status.LastError}
+	out := domain.NotificationStatus{ExtraBTCActive: rtm.extraBTC() != nil, Enabled: settings.TelegramEnabled, Configured: settings.HasToken && settings.TelegramChatID != "", QueueDepth: depth, Sent: status.Sent, Suppressed: status.Suppressed, Failed: status.Failed, LastError: status.LastError}
 	if !status.LastAttemptAt.IsZero() {
 		at := status.LastAttemptAt.UTC()
 		out.LastAttemptAt = &at

@@ -46,7 +46,6 @@ func (rtm *alertRuntime) currentAlertChartTask(symbol, side string, markerAt tim
 
 func (rtm *alertRuntime) alertChartTaskWindow(symbol, side string, markerAt time.Time, referencePrice float64, until time.Time, captionLabel string) notify.Task {
 	return notify.Task{
-		Key:          "kline-photo|" + symbol + "|" + side,
 		PhotoName:    "kline.png",
 		PhotoCaption: fmt.Sprintf("%s 1m K线 · %s %s", symbol, captionLabel, markerAt.In(alertChartLocation).Format("2006-01-02 15:04:05 UTC+8")),
 		Photo: func(ctx context.Context) ([]byte, error) {
@@ -78,6 +77,26 @@ func (rtm *alertRuntime) alertChartTaskWindow(symbol, side string, markerAt time
 	}
 }
 
+// TelegramChartPreview renders the actual attachment without sending anything
+// or advancing a delivery cursor. Never mark a synthetic alert on a live chart.
+func (s *Service) TelegramChartPreview(ctx context.Context, symbol string, maker bool) ([]byte, error) {
+	if maker {
+		h, err := s.makerPageCrossings(ctx, symbol, time.Now().UTC().Truncate(time.Minute))
+		if err != nil {
+			return nil, err
+		}
+		if len(h.Events) == 0 {
+			return nil, errors.New("no recent Gamma Flip crossing")
+		}
+		return s.makerCrossChart(ctx, symbol, h.Events[len(h.Events)-1])
+	}
+	r, err := s.alertRuntimeForContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return r.alertChartTask(symbol, "", time.Time{}, 0).Photo(ctx)
+}
+
 // alertChartHistory reads every retained alert and signal page needed for the
 // current candle window. The old single-page read silently dropped records when
 // a busy symbol had more than 200 historical items, so unrelated historical ◆,
@@ -103,6 +122,10 @@ func (rtm *alertRuntime) alertChartHistory(ctx context.Context, symbol string, f
 }
 
 func renderAlertChartPNG(candles []domain.MarketCandle, at time.Time, referencePrice float64, side, symbol string, history []domain.AlertTimelineItem, liquidationMap *engine.MapResult) ([]byte, error) {
+	return renderKlinePNG(candles, at, referencePrice, side, symbol, history, liquidationMap, 0)
+}
+
+func renderKlinePNG(candles []domain.MarketCandle, at time.Time, referencePrice float64, side, symbol string, history []domain.AlertTimelineItem, liquidationMap *engine.MapResult, flip float64) ([]byte, error) {
 	if len(candles) == 0 {
 		return nil, errors.New("no candles available for alert chart")
 	}
@@ -132,6 +155,10 @@ func renderAlertChartPNG(candles []domain.MarketCandle, at time.Time, referenceP
 		low = math.Min(low, referencePrice-pricePadding)
 		high = math.Max(high, referencePrice+pricePadding)
 	}
+	if flip > 0 {
+		low = math.Min(low, flip-pricePadding)
+		high = math.Max(high, flip+pricePadding)
+	}
 	includeLiquidationPrices(&low, &high, liquidationMap)
 
 	grid := color.RGBA{R: 213, G: 223, B: 232, A: 255}
@@ -144,6 +171,13 @@ func renderAlertChartPNG(candles []domain.MarketCandle, at time.Time, referenceP
 		drawVertical(img, x, pricePlot.Min.Y, volumePlot.Max.Y, grid)
 	}
 	drawChartAxes(img, symbol, pricePlot, volumePlot, candles, low, high)
+	if flip > 0 {
+		purple := color.RGBA{R: 116, G: 65, B: 193, A: 255}
+		drawText(img, pricePlot.Min.X+350, 12, fmt.Sprintf("GAMMA FLIP %.2f  CLOSE %.2f", flip, referencePrice), 2, purple)
+		drawText(img, pricePlot.Min.X+350, 30, at.Add(time.Minute).In(alertChartLocation).Format("2006-01-02 15:04 UTC+8"), 1, purple)
+	} else {
+		drawChartLegend(img, pricePlot.Max.X-295, 12)
+	}
 
 	step := float64(pricePlot.Dx()) / float64(len(candles))
 	bodyWidth := int(math.Max(2, math.Min(10, step*0.68)))
@@ -173,11 +207,14 @@ func renderAlertChartPNG(candles []domain.MarketCandle, at time.Time, referenceP
 		}
 	}
 
+	if flip > 0 {
+		drawDashedHorizontal(img, pricePlot.Min.X, pricePlot.Max.X, priceY(flip, low, high, pricePlot), color.RGBA{R: 116, G: 65, B: 193, A: 255})
+	}
 	drawCoinGlassTopLiquidations(img, liquidationMap, pricePlot, low, high)
 	drawHistoricalSignals(img, history, candles, pricePlot, low, high, step)
 
 	markerAt := nearestCandleIndex(candles, at)
-	if markerAt >= 0 {
+	if markerAt >= 0 && !at.IsZero() {
 		x := pricePlot.Min.X + int((float64(markerAt)+0.5)*step)
 		drawDashedVertical(img, x, pricePlot.Min.Y, volumePlot.Max.Y, color.RGBA{R: 197, G: 133, B: 10, A: 255})
 		markerPrice := referencePrice
@@ -305,7 +342,6 @@ func drawChartAxes(img *image.RGBA, symbol string, pricePlot, volumePlot image.R
 		title := strings.ToUpper(symbol) + " 1M KLINE UTC+8"
 		drawText(img, pricePlot.Min.X, 12, title, 2, ink)
 	}
-	drawChartLegend(img, pricePlot.Max.X-295, 12)
 }
 
 func drawChartLegend(img *image.RGBA, x, y int) {

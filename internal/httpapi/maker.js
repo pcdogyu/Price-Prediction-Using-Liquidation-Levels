@@ -290,19 +290,20 @@
     if(!field||field==='token')token.value='';
     token.placeholder=hasToken?'已保存，输入新 Token 可替换':'输入机器人 Token';
     clear.hidden=!hasToken&&!v.chat_id;
+    $('tg-use-alerts').hidden=!clear.hidden;
     retry.hidden=true;
-    const delivery={sent:'最近推送成功',failed:'最近推送失败，请检查设置和群组权限',sending:'最近一次推送尚未确认'}[v.delivery];
-    state.className=v.delivery==='failed'?'error':enabled?'up':'';
+    const delivery={sent:'最近图文推送成功',text_only:'最近仅发送文字，截图未送达',failed:'最近推送失败，请检查设置和群组权限',sending:'最近一次推送尚未确认'}[v.delivery];
+    state.className=['failed','text_only'].includes(v.delivery)?'error':enabled?'up':'';
     state.textContent=enabled?'已启用'+(delivery?' · '+stamp(v.attempt_at)+' '+delivery:''):
       hasToken?'未启用 · 待保存群组 ID':v.chat_id?'未启用 · 待保存机器人 Token':'未启用';
   }
   async function telegram(action,button,field){
     if(panel.hasAttribute('aria-busy'))return;
-    const test=action==='test',read=action==='read',isToken=field==='token';
+    const test=action==='test',read=action==='read',reuse=action==='reuse',isToken=field==='token';
     const result=field?$('tg-'+field+'-result'):state,focus=document.activeElement;
-    const opts={method:read?'GET':field?'POST':'DELETE',cache:'no-store'};
-    if(field){
-      const body=isToken?{token:token.value.trim()}:{chat_id:chat.value.trim()};
+    const opts={method:read?'GET':field||reuse?'POST':'DELETE',cache:'no-store'};
+    if(field||reuse){
+      const body=reuse?{use_alerts:true}:isToken?{token:token.value.trim()}:{chat_id:chat.value.trim()};
       if(test)body.test=field;
       opts.headers={'Content-Type':'application/json'};
       opts.body=JSON.stringify(body);
@@ -312,7 +313,7 @@
     const controls=panel.querySelectorAll('input,button');
     for(const c of controls)c.disabled=true;
     result.className='';
-    result.textContent=test?'正在测试…':read?'正在读取设置…':field?'正在保存…':'正在关闭…';
+    result.textContent=test?'正在测试…':read?'正在读取设置…':field||reuse?'正在保存…':'正在关闭…';
     const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),18000);
     try{
       const res=await fetch(base+'api/v1/market-maker/telegram',{...opts,signal:ctrl.signal});
@@ -334,7 +335,7 @@
       if(field){
         result.className='up';
         result.textContent=isToken?'机器人 Token 已保存。':'群组 ID 已保存。';
-      }else if(!read)state.textContent='已关闭并清除';
+      }else if(!read&&!reuse)state.textContent='已关闭并清除';
     }catch(e){
       result.className='error';
       result.textContent=e.name==='AbortError'?'请求超时，请确认结果后重试':'网络异常，请重试';
@@ -353,6 +354,7 @@
     test.onclick=()=>{if(field==='token'||input.reportValidity())telegram('test',test,field)};
     input.oninput=()=>{$('tg-'+field+'-result').textContent=''};
   }
+  $('tg-use-alerts').onclick=()=>telegram('reuse',$('tg-use-alerts'));
   clear.onclick=()=>{if(confirm('关闭穿越通知并清除已保存的 Token 和群组 ID？'))telegram('clear',clear)};
   retry.onclick=()=>telegram('read',retry);
   telegram('read',retry);

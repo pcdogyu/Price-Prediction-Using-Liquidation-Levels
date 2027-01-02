@@ -14,6 +14,7 @@ import (
 
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/authn"
 	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/config"
+	"github.com/pcdogyu/price-prediction-liquidation-levels/internal/domain"
 )
 
 func TestMakerTelegramSettings(t *testing.T) {
@@ -68,6 +69,15 @@ func TestMakerTelegramSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	request("POST", `{"use_alerts":true}`, 400)
+	if err := st.SaveAlertSettingsForTenant(t.Context(), cfg.AuthUsername, domain.NotificationSettings{TelegramEnabled: true, TelegramToken: "1:" + secret, TelegramChatID: "-44"}); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", `{"use_alerts":true,"chat_id":"-41"}`, 400)
+	if got := request("POST", `{"use_alerts":true}`, 200); !strings.Contains(got, `"chat_id":"-44"`) || strings.Contains(got, `"enabled_at":0`) {
+		t.Fatal("failed to activate saved channel")
+	}
+	request("DELETE", "", 200)
 	request("POST", `{"token":"bad","chat_id":"-42"}`, 400)
 	request("POST", `{"token":"1:`+secret+`","chat_id":"-42","user":"other"}`, 400)
 	request("POST", `{}`, 400)

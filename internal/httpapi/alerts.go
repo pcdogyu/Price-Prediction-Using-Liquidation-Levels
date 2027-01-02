@@ -133,6 +133,28 @@ func (s *Server) registerAlerts(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/alerts/settings/test", postOnly(s.alertSettingsTest))
 	mux.HandleFunc("/api/v1/alerts/trigger", postOnly(s.alertTrigger))
 	mux.HandleFunc("/api/v1/alerts/notify", postOnly(s.alertNotify))
+	mux.HandleFunc("/api/v1/alerts/telegram-chart", getOnly(s.telegramChart))
+}
+
+func (s *Server) telegramChart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if user, ok := s.unifiedUser(r); !ok || user == "" {
+		problem(w, 401, errors.New("请先登录"))
+		return
+	}
+	q := r.URL.Query()
+	symbol, kind := q.Get("symbol"), q.Get("kind")
+	if (symbol != "BTCUSDT" && symbol != "ETHUSDT") || (kind != "alert" && kind != "maker") {
+		problem(w, 400, errors.New("无效的币对或通知类型"))
+		return
+	}
+	photo, err := s.svc.TelegramChartPreview(s.alertContext(r), symbol, kind == "maker")
+	if err != nil {
+		problem(w, 503, errors.New("暂无可用的 K 线或近期穿越记录"))
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	_, _ = w.Write(photo)
 }
 
 func (s *Server) alertContext(r *http.Request) context.Context {
@@ -730,6 +752,15 @@ func (s *Server) alertSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var fields map[string]json.RawMessage
 	if err = json.Unmarshal(body, &fields); err == nil {
+		if _, ok := fields["notify_extra_btc"]; !ok {
+			in.NotifyExtraBTC = current.NotifyExtraBTC
+		}
+		if _, ok := fields["order_value_area"]; !ok {
+			in.OrderValueArea = current.OrderValueArea
+		}
+		if _, ok := fields["order_value_area_close"]; !ok {
+			in.OrderValueAreaClose = current.OrderValueAreaClose
+		}
 		if _, ok := fields["order_alerts"]; !ok {
 			in.OrderAlerts = current.OrderAlerts
 		}

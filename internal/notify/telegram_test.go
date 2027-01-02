@@ -257,6 +257,23 @@ func TestDispatcherDeliversPhotoAfterText(t *testing.T) {
 	}
 }
 
+func TestDispatcherPairedChartFailureDoesNotResendText(t *testing.T) {
+	sender := &photoOrderSender{}
+	d := newTestDispatcher(sender, openSettings(), time.Minute)
+	task := Task{Key: "alert|BTCUSDT|long", Text: "alert", Photo: func(context.Context) ([]byte, error) { return nil, errors.New("no candles") }}
+	d.deliver(t.Context(), task)
+	status, _ := d.Snapshot()
+	if len(sender.snapshot()) != 1 || sender.snapshot()[0] != "text" || status.Failed != 1 || status.Sent != 1 || d.Submit(task) {
+		t.Fatal("failed screenshot must preserve text delivery and cooldown")
+	}
+	task.Key = "aggressive|BTCUSDT"
+	task.Photo = func(context.Context) ([]byte, error) { return []byte("png"), nil }
+	d.deliver(t.Context(), task)
+	if strings.Join(sender.snapshot(), ",") != "text,text,photo" {
+		t.Fatal("same-side signal lost its photo")
+	}
+}
+
 // TestDispatcherReportsFailuresAfterRetries keeps a broken Telegram from blocking the
 // pipeline while still telling the page what went wrong.
 func TestDispatcherReportsFailuresAfterRetries(t *testing.T) {

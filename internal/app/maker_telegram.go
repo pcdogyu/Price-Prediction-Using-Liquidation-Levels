@@ -21,6 +21,7 @@ var (
 	makerBotToken        = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
 	makerChat            = regexp.MustCompile(`^-?[1-9][0-9]{0,18}$`)
 	ErrMakerSettings     = errors.New("请检查机器人 Token 或数字群组 ID")
+	ErrMakerAlertChannel = errors.New("请先在爆仓预警中保存并启用机器人和数字群组 ID")
 	ErrMakerTokenMissing = errors.New("请先保存机器人 Token")
 	ErrMakerBotTest      = errors.New("无法验证机器人，请检查 Token 和网络连接")
 	ErrMakerChatTest     = errors.New("测试消息发送失败，请检查已保存的 Token、群组 ID 和机器人发言权限")
@@ -63,6 +64,22 @@ func (s *Service) makerCipher(create bool) (cipher.AEAD, error) {
 
 func (s *Service) MakerTelegram(ctx context.Context, user string) (store.MakerSubscription, error) {
 	return s.store.MakerSubscription(ctx, user)
+}
+
+// Use only this tenant's explicitly saved destination. Never let a browser
+// redirect a stored bot to a supplied chat, or inherit environment credentials.
+func (s *Service) UseAlertTelegramForMaker(ctx context.Context, user string) error {
+	if strings.TrimSpace(user) == "" {
+		return ErrMakerSettings
+	}
+	v, found, err := s.store.AlertSettingsForTenant(ctx, user)
+	if err != nil {
+		return err
+	}
+	if !found || !v.TelegramEnabled || v.TelegramToken == "" || !makerChat.MatchString(v.TelegramChatID) {
+		return ErrMakerAlertChannel
+	}
+	return s.SaveMakerTelegram(ctx, user, v.TelegramToken, v.TelegramChatID)
 }
 
 func (s *Service) SaveMakerTelegram(ctx context.Context, user, token, chat string) error {
@@ -188,7 +205,27 @@ func (s *Service) makerTelegramLoop(ctx context.Context) {
 	}
 }
 
-func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender notify.Sender) error {
+type makerSender interface {
+	notify.Sender
+	notify.PhotoSender
+}
+
+// A crossing is confirmed at the end of a minute. Use that closed candle,
+// not the next minute or a later quote. No tenant's signal history is shared.
+func (s *Service) makerCrossChart(ctx context.Context, symbol string, event MakerCross) ([]byte, error) {
+	end := time.UnixMilli(event.At).UTC()
+	view, err := s.localAlertKlines(ctx, symbol, "1m", alertChartCandleLimit, end)
+	if err != nil {
+		return nil, err
+	}
+	at := end.Add(-time.Minute)
+	if !view.Candles[len(view.Candles)-1].Time.Equal(at) {
+		return nil, errors.New("missing confirmation candle")
+	}
+	return renderKlinePNG(view.Candles, at, event.Price, "", symbol, nil, nil, event.Flip)
+}
+
+func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender makerSender) error {
 	users, err := s.store.MakerSubscribers(ctx, s.cfg.AuthUsername)
 	if err != nil || len(users) == 0 {
 		return err
@@ -201,6 +238,8 @@ func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender no
 			return err
 		}
 		for _, event := range h.Events {
+			var photo []byte
+			var chartErr error
 			for _, user := range users {
 				v, err := s.store.MakerSubscription(ctx, user)
 				if err != nil {
@@ -217,8 +256,16 @@ func (s *Service) sendMakerCrosses(ctx context.Context, now time.Time, sender no
 					continue
 				}
 				status := "failed"
-				if token, err := s.makerToken(v); err == nil && sender.Send(ctx, token, v.ChatID, makerCrossMessage(sym, event)) == nil {
-					status = "sent"
+				if token, err := s.makerToken(v); err == nil {
+					if photo == nil && chartErr == nil {
+						photo, chartErr = s.makerCrossChart(ctx, sym, event)
+					}
+					message := makerCrossMessage(sym, event)
+					if chartErr == nil && sender.SendPhoto(ctx, token, v.ChatID, photo, sym+"-1m.png", message) == nil {
+						status = "sent"
+					} else if sender.Send(ctx, token, v.ChatID, message+"\n1 分钟 K 线截图暂不可用") == nil {
+						status = "text_only"
+					}
 				}
 				if err := s.store.MakerDelivery(ctx, v, status); err != nil {
 					return err

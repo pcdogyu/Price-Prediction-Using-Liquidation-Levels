@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS alert_tenant_strategy_settings(tenant_id TEXT PRIMARY
 		return err
 	}
 	for _, table := range []string{"alert_settings", "alert_tenant_settings"} {
+		if !s.hasColumn(ctx, table, "notify_extra_btc") {
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN notify_extra_btc INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+		}
 		for _, column := range []string{"notify_value_area", "order_alerts", "order_aggressive", "order_steady", "order_value_area", "order_alerts_close", "order_aggressive_close", "order_steady_close", "order_value_area_close"} {
 			if s.hasColumn(ctx, table, column) {
 				continue
@@ -107,6 +112,11 @@ CREATE TABLE IF NOT EXISTS alert_tenant_strategy_settings(tenant_id TEXT PRIMARY
 		return err
 	}
 	for _, table := range []string{"alert_settings", "alert_tenant_settings"} {
+		if !hasColumnOn(ctx, db, table, "notify_extra_btc") {
+			if _, err := db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN notify_extra_btc INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+		}
 		for _, column := range []string{"notify_value_area", "order_alerts", "order_aggressive", "order_steady", "order_value_area", "order_alerts_close", "order_aggressive_close", "order_steady_close", "order_value_area_close"} {
 			if hasColumnOn(ctx, db, table, column) {
 				continue
@@ -878,26 +888,26 @@ func (s *Store) WatchSymbols(ctx context.Context) ([]domain.WatchSymbol, error) 
 // bot token never leaves this function unmasked to other layers than the notifier.
 func (s *Store) AlertSettings(ctx context.Context) (domain.NotificationSettings, bool, error) {
 	var out domain.NotificationSettings
-	var enabled, alerts, aggressive, steady, valueArea, orderAlerts, orderAggressive, orderSteady, orderValueArea, orderAlertsClose, orderAggressiveClose, orderSteadyClose, orderValueAreaClose int
+	var enabled, alerts, aggressive, steady, valueArea, extraBTC, orderAlerts, orderAggressive, orderSteady, orderValueArea, orderAlertsClose, orderAggressiveClose, orderSteadyClose, orderValueAreaClose int
 	var token, chatID string
 	var updated int64
-	err := s.alerts().QueryRowContext(ctx, `SELECT telegram_enabled,telegram_token,telegram_chat_id,notify_alerts,notify_aggressive,notify_steady,notify_value_area,order_alerts,order_aggressive,order_steady,order_value_area,order_alerts_close,order_aggressive_close,order_steady_close,order_value_area_close,updated_ts FROM alert_settings WHERE id=1`).
-		Scan(&enabled, &token, &chatID, &alerts, &aggressive, &steady, &valueArea, &orderAlerts, &orderAggressive, &orderSteady, &orderValueArea, &orderAlertsClose, &orderAggressiveClose, &orderSteadyClose, &orderValueAreaClose, &updated)
+	err := s.alerts().QueryRowContext(ctx, `SELECT telegram_enabled,telegram_token,telegram_chat_id,notify_alerts,notify_aggressive,notify_steady,notify_value_area,notify_extra_btc,order_alerts,order_aggressive,order_steady,order_value_area,order_alerts_close,order_aggressive_close,order_steady_close,order_value_area_close,updated_ts FROM alert_settings WHERE id=1`).
+		Scan(&enabled, &token, &chatID, &alerts, &aggressive, &steady, &valueArea, &extraBTC, &orderAlerts, &orderAggressive, &orderSteady, &orderValueArea, &orderAlertsClose, &orderAggressiveClose, &orderSteadyClose, &orderValueAreaClose, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, false, nil
 	}
 	if err != nil {
 		return out, false, err
 	}
-	out = domain.NotificationSettings{TelegramEnabled: enabled != 0, TelegramToken: token, TelegramChatID: chatID, NotifyAlerts: alerts != 0, NotifyAggressive: aggressive != 0, NotifySteady: steady != 0, NotifyValueArea: valueArea != 0, OrderAlerts: orderAlerts != 0, OrderAggressive: orderAggressive != 0, OrderSteady: orderSteady != 0, OrderValueArea: orderValueArea != 0, OrderAlertsClose: orderAlertsClose != 0, OrderAggressiveClose: orderAggressiveClose != 0, OrderSteadyClose: orderSteadyClose != 0, OrderValueAreaClose: orderValueAreaClose != 0, UpdatedAt: time.UnixMilli(updated).UTC()}
+	out = domain.NotificationSettings{TelegramEnabled: enabled != 0, TelegramToken: token, TelegramChatID: chatID, NotifyAlerts: alerts != 0, NotifyAggressive: aggressive != 0, NotifySteady: steady != 0, NotifyValueArea: valueArea != 0, NotifyExtraBTC: extraBTC != 0, OrderAlerts: orderAlerts != 0, OrderAggressive: orderAggressive != 0, OrderSteady: orderSteady != 0, OrderValueArea: orderValueArea != 0, OrderAlertsClose: orderAlertsClose != 0, OrderAggressiveClose: orderAggressiveClose != 0, OrderSteadyClose: orderSteadyClose != 0, OrderValueAreaClose: orderValueAreaClose != 0, UpdatedAt: time.UnixMilli(updated).UTC()}
 	return out, true, nil
 }
 
 // SaveAlertSettings stores the settings as the single row the alert page manages.
 func (s *Store) SaveAlertSettings(ctx context.Context, in domain.NotificationSettings) error {
-	_, err := s.alerts().ExecContext(ctx, `INSERT INTO alert_settings(id,telegram_enabled,telegram_token,telegram_chat_id,notify_alerts,notify_aggressive,notify_steady,notify_value_area,order_alerts,order_aggressive,order_steady,order_value_area,order_alerts_close,order_aggressive_close,order_steady_close,order_value_area_close,updated_ts) VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET telegram_enabled=excluded.telegram_enabled,telegram_token=excluded.telegram_token,telegram_chat_id=excluded.telegram_chat_id,notify_alerts=excluded.notify_alerts,notify_aggressive=excluded.notify_aggressive,notify_steady=excluded.notify_steady,notify_value_area=excluded.notify_value_area,order_alerts=excluded.order_alerts,order_aggressive=excluded.order_aggressive,order_steady=excluded.order_steady,order_value_area=excluded.order_value_area,order_alerts_close=excluded.order_alerts_close,order_aggressive_close=excluded.order_aggressive_close,order_steady_close=excluded.order_steady_close,order_value_area_close=excluded.order_value_area_close,updated_ts=excluded.updated_ts`,
-		boolInt(in.TelegramEnabled), in.TelegramToken, in.TelegramChatID, boolInt(in.NotifyAlerts), boolInt(in.NotifyAggressive), boolInt(in.NotifySteady), boolInt(in.NotifyValueArea), boolInt(in.OrderAlerts), boolInt(in.OrderAggressive), boolInt(in.OrderSteady), boolInt(in.OrderValueArea), boolInt(in.OrderAlertsClose), boolInt(in.OrderAggressiveClose), boolInt(in.OrderSteadyClose), boolInt(in.OrderValueAreaClose), time.Now().UTC().UnixMilli())
+	_, err := s.alerts().ExecContext(ctx, `INSERT INTO alert_settings(id,telegram_enabled,telegram_token,telegram_chat_id,notify_alerts,notify_aggressive,notify_steady,notify_value_area,notify_extra_btc,order_alerts,order_aggressive,order_steady,order_value_area,order_alerts_close,order_aggressive_close,order_steady_close,order_value_area_close,updated_ts) VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET telegram_enabled=excluded.telegram_enabled,telegram_token=excluded.telegram_token,telegram_chat_id=excluded.telegram_chat_id,notify_alerts=excluded.notify_alerts,notify_aggressive=excluded.notify_aggressive,notify_steady=excluded.notify_steady,notify_value_area=excluded.notify_value_area,notify_extra_btc=excluded.notify_extra_btc,order_alerts=excluded.order_alerts,order_aggressive=excluded.order_aggressive,order_steady=excluded.order_steady,order_value_area=excluded.order_value_area,order_alerts_close=excluded.order_alerts_close,order_aggressive_close=excluded.order_aggressive_close,order_steady_close=excluded.order_steady_close,order_value_area_close=excluded.order_value_area_close,updated_ts=excluded.updated_ts`,
+		boolInt(in.TelegramEnabled), in.TelegramToken, in.TelegramChatID, boolInt(in.NotifyAlerts), boolInt(in.NotifyAggressive), boolInt(in.NotifySteady), boolInt(in.NotifyValueArea), boolInt(in.NotifyExtraBTC), boolInt(in.OrderAlerts), boolInt(in.OrderAggressive), boolInt(in.OrderSteady), boolInt(in.OrderValueArea), boolInt(in.OrderAlertsClose), boolInt(in.OrderAggressiveClose), boolInt(in.OrderSteadyClose), boolInt(in.OrderValueAreaClose), time.Now().UTC().UnixMilli())
 	return err
 }
 
@@ -909,18 +919,18 @@ func (s *Store) AlertSettingsForTenant(ctx context.Context, tenantID string) (do
 		return s.AlertSettings(ctx)
 	}
 	var out domain.NotificationSettings
-	var enabled, alerts, aggressive, steady, valueArea, orderAlerts, orderAggressive, orderSteady, orderValueArea, orderAlertsClose, orderAggressiveClose, orderSteadyClose, orderValueAreaClose int
+	var enabled, alerts, aggressive, steady, valueArea, extraBTC, orderAlerts, orderAggressive, orderSteady, orderValueArea, orderAlertsClose, orderAggressiveClose, orderSteadyClose, orderValueAreaClose int
 	var token, chatID string
 	var updated int64
-	err := s.alerts().QueryRowContext(ctx, `SELECT telegram_enabled,telegram_token,telegram_chat_id,notify_alerts,notify_aggressive,notify_steady,notify_value_area,order_alerts,order_aggressive,order_steady,order_value_area,order_alerts_close,order_aggressive_close,order_steady_close,order_value_area_close,updated_ts FROM alert_tenant_settings WHERE tenant_id=?`, tenantID).
-		Scan(&enabled, &token, &chatID, &alerts, &aggressive, &steady, &valueArea, &orderAlerts, &orderAggressive, &orderSteady, &orderValueArea, &orderAlertsClose, &orderAggressiveClose, &orderSteadyClose, &orderValueAreaClose, &updated)
+	err := s.alerts().QueryRowContext(ctx, `SELECT telegram_enabled,telegram_token,telegram_chat_id,notify_alerts,notify_aggressive,notify_steady,notify_value_area,notify_extra_btc,order_alerts,order_aggressive,order_steady,order_value_area,order_alerts_close,order_aggressive_close,order_steady_close,order_value_area_close,updated_ts FROM alert_tenant_settings WHERE tenant_id=?`, tenantID).
+		Scan(&enabled, &token, &chatID, &alerts, &aggressive, &steady, &valueArea, &extraBTC, &orderAlerts, &orderAggressive, &orderSteady, &orderValueArea, &orderAlertsClose, &orderAggressiveClose, &orderSteadyClose, &orderValueAreaClose, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, false, nil
 	}
 	if err != nil {
 		return out, false, err
 	}
-	out = domain.NotificationSettings{TelegramEnabled: enabled != 0, TelegramToken: token, TelegramChatID: chatID, NotifyAlerts: alerts != 0, NotifyAggressive: aggressive != 0, NotifySteady: steady != 0, NotifyValueArea: valueArea != 0, OrderAlerts: orderAlerts != 0, OrderAggressive: orderAggressive != 0, OrderSteady: orderSteady != 0, OrderValueArea: orderValueArea != 0, OrderAlertsClose: orderAlertsClose != 0, OrderAggressiveClose: orderAggressiveClose != 0, OrderSteadyClose: orderSteadyClose != 0, OrderValueAreaClose: orderValueAreaClose != 0, UpdatedAt: time.UnixMilli(updated).UTC()}
+	out = domain.NotificationSettings{TelegramEnabled: enabled != 0, TelegramToken: token, TelegramChatID: chatID, NotifyAlerts: alerts != 0, NotifyAggressive: aggressive != 0, NotifySteady: steady != 0, NotifyValueArea: valueArea != 0, NotifyExtraBTC: extraBTC != 0, OrderAlerts: orderAlerts != 0, OrderAggressive: orderAggressive != 0, OrderSteady: orderSteady != 0, OrderValueArea: orderValueArea != 0, OrderAlertsClose: orderAlertsClose != 0, OrderAggressiveClose: orderAggressiveClose != 0, OrderSteadyClose: orderSteadyClose != 0, OrderValueAreaClose: orderValueAreaClose != 0, UpdatedAt: time.UnixMilli(updated).UTC()}
 	return out, true, nil
 }
 
@@ -930,9 +940,9 @@ func (s *Store) SaveAlertSettingsForTenant(ctx context.Context, tenantID string,
 	if tenantID == "" {
 		return s.SaveAlertSettings(ctx, in)
 	}
-	_, err := s.alerts().ExecContext(ctx, `INSERT INTO alert_tenant_settings(tenant_id,telegram_enabled,telegram_token,telegram_chat_id,notify_alerts,notify_aggressive,notify_steady,notify_value_area,order_alerts,order_aggressive,order_steady,order_value_area,order_alerts_close,order_aggressive_close,order_steady_close,order_value_area_close,updated_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(tenant_id) DO UPDATE SET telegram_enabled=excluded.telegram_enabled,telegram_token=excluded.telegram_token,telegram_chat_id=excluded.telegram_chat_id,notify_alerts=excluded.notify_alerts,notify_aggressive=excluded.notify_aggressive,notify_steady=excluded.notify_steady,notify_value_area=excluded.notify_value_area,order_alerts=excluded.order_alerts,order_aggressive=excluded.order_aggressive,order_steady=excluded.order_steady,order_value_area=excluded.order_value_area,order_alerts_close=excluded.order_alerts_close,order_aggressive_close=excluded.order_aggressive_close,order_steady_close=excluded.order_steady_close,order_value_area_close=excluded.order_value_area_close,updated_ts=excluded.updated_ts`,
-		tenantID, boolInt(in.TelegramEnabled), in.TelegramToken, in.TelegramChatID, boolInt(in.NotifyAlerts), boolInt(in.NotifyAggressive), boolInt(in.NotifySteady), boolInt(in.NotifyValueArea), boolInt(in.OrderAlerts), boolInt(in.OrderAggressive), boolInt(in.OrderSteady), boolInt(in.OrderValueArea), boolInt(in.OrderAlertsClose), boolInt(in.OrderAggressiveClose), boolInt(in.OrderSteadyClose), boolInt(in.OrderValueAreaClose), time.Now().UTC().UnixMilli())
+	_, err := s.alerts().ExecContext(ctx, `INSERT INTO alert_tenant_settings(tenant_id,telegram_enabled,telegram_token,telegram_chat_id,notify_alerts,notify_aggressive,notify_steady,notify_value_area,notify_extra_btc,order_alerts,order_aggressive,order_steady,order_value_area,order_alerts_close,order_aggressive_close,order_steady_close,order_value_area_close,updated_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(tenant_id) DO UPDATE SET telegram_enabled=excluded.telegram_enabled,telegram_token=excluded.telegram_token,telegram_chat_id=excluded.telegram_chat_id,notify_alerts=excluded.notify_alerts,notify_aggressive=excluded.notify_aggressive,notify_steady=excluded.notify_steady,notify_value_area=excluded.notify_value_area,notify_extra_btc=excluded.notify_extra_btc,order_alerts=excluded.order_alerts,order_aggressive=excluded.order_aggressive,order_steady=excluded.order_steady,order_value_area=excluded.order_value_area,order_alerts_close=excluded.order_alerts_close,order_aggressive_close=excluded.order_aggressive_close,order_steady_close=excluded.order_steady_close,order_value_area_close=excluded.order_value_area_close,updated_ts=excluded.updated_ts`,
+		tenantID, boolInt(in.TelegramEnabled), in.TelegramToken, in.TelegramChatID, boolInt(in.NotifyAlerts), boolInt(in.NotifyAggressive), boolInt(in.NotifySteady), boolInt(in.NotifyValueArea), boolInt(in.NotifyExtraBTC), boolInt(in.OrderAlerts), boolInt(in.OrderAggressive), boolInt(in.OrderSteady), boolInt(in.OrderValueArea), boolInt(in.OrderAlertsClose), boolInt(in.OrderAggressiveClose), boolInt(in.OrderSteadyClose), boolInt(in.OrderValueAreaClose), time.Now().UTC().UnixMilli())
 	return err
 }
 

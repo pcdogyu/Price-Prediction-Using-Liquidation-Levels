@@ -186,7 +186,7 @@ func (s *Service) ensureTenantAlertRuntime(ctx context.Context, tenantID string)
 	// The root store is the shared market source. Only the derived alert and
 	// signal rows produced with this tenant's strategy are written to rtm.store.
 	if events, historyErr := s.store.RecentLiquidationEvents(ctx, time.Now().UTC().Add(-(rtm.engine.Config().Window + rtm.cfg.Quiet)), 60000); historyErr == nil && len(events) > 0 {
-		rtm.persist(context.WithoutCancel(ctx), rtm.engine.Seed(events), false)
+		rtm.seedAlerts(context.WithoutCancel(ctx), events)
 	}
 	s.alertTenants[tenantID] = rtm
 	startCtx := s.alertContext
@@ -468,7 +468,7 @@ func (rtm *alertRuntime) updateSettingsForTenant(ctx context.Context, tenantID s
 	if !found {
 		current = rtm.defaultSettings()
 	}
-	out := domain.NotificationSettings{TelegramEnabled: in.TelegramEnabled, NotifyAlerts: in.NotifyAlerts, NotifyAggressive: in.NotifyAggressive, NotifySteady: in.NotifySteady, NotifyValueArea: in.NotifyValueArea, OrderAlerts: in.OrderAlerts, OrderAggressive: in.OrderAggressive, OrderSteady: in.OrderSteady, OrderValueArea: in.OrderValueArea, OrderAlertsClose: in.OrderAlertsClose, OrderAggressiveClose: in.OrderAggressiveClose, OrderSteadyClose: in.OrderSteadyClose, OrderValueAreaClose: in.OrderValueAreaClose, TelegramChatID: strings.TrimSpace(in.TelegramChatID), TelegramToken: strings.TrimSpace(current.TelegramToken)}
+	out := domain.NotificationSettings{TelegramEnabled: in.TelegramEnabled, NotifyAlerts: in.NotifyAlerts, NotifyAggressive: in.NotifyAggressive, NotifySteady: in.NotifySteady, NotifyValueArea: in.NotifyValueArea, NotifyExtraBTC: in.NotifyExtraBTC, OrderAlerts: in.OrderAlerts, OrderAggressive: in.OrderAggressive, OrderSteady: in.OrderSteady, OrderValueArea: in.OrderValueArea, OrderAlertsClose: in.OrderAlertsClose, OrderAggressiveClose: in.OrderAggressiveClose, OrderSteadyClose: in.OrderSteadyClose, OrderValueAreaClose: in.OrderValueAreaClose, TelegramChatID: strings.TrimSpace(in.TelegramChatID), TelegramToken: strings.TrimSpace(current.TelegramToken)}
 	if out.TelegramChatID != "" && !notify.ValidChatID(out.TelegramChatID) {
 		return domain.NotificationSettings{}, errors.New("Telegram Chat ID 需为数字 ID 或 @频道名")
 	}
@@ -489,6 +489,7 @@ func (rtm *alertRuntime) updateSettingsForTenant(ctx context.Context, tenantID s
 	}
 	rtm.mu.Lock()
 	rtm.settings = out
+	rtm.syncTelegramBTCLocked()
 	rtm.mu.Unlock()
 	return rtm.maskSettings(out), nil
 }
